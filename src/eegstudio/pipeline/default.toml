@@ -1,0 +1,81 @@
+[conversion]
+converter = "" # Or NK_CONVERTER environment variable; external licensed executable
+timeout_seconds = 1800
+log_encoding = "gb18030"
+
+[quality]
+saturation_fraction = 0.01
+raw_abs_max_uv = 5000
+raw_step_max_uv = 1000
+pre_highpass_hz = 0.5
+pre_notch = true
+pre_notch_q = 30
+window_seconds = 2
+step_seconds = 1
+recovery_updates = 3
+adaptive = false
+baseline_seconds = 60
+history_seconds = 300
+robust_z = 5.0
+correlation_min = 0.4
+flat_tolerance_uv = 0.05
+flat_seconds = 2
+std_min_uv = 0.1
+abs_max_uv = 1000
+step_max_uv = 200
+line_hz = 50
+line_harmonics = true
+line_max_hz = 100
+line_halfwidth_hz = 1
+line_ratio_max = 0.3
+suggest_bad_fraction = 0.2
+
+[repair]
+drop_manual_bad_channels = false
+interpolate = false
+asr = false
+interpolation_max_bad = 2
+interpolation_min_good = 4
+asr_calibration_seconds = 60
+asr_cutoff = 20.0
+asr_max_fraction = 0.25
+
+[labels]
+unpaired_max_duration_seconds = 900
+onset_pattern = '(?<![A-Za-z0-9_])SA[0-9*+\-]*(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?:seizure|sezure)s?(?![A-Za-z0-9_])|癫痫|癲癇|发作|發作'
+end_pattern = 'epc|end'
+uncertain_pattern = '\?|？|疑似|可能|否认|无发作|未见|history|\bno\b|\bnot\b|疑问'
+pair_max_seconds = 600
+preictal_seconds = 1800
+horizon_seconds = 300
+interictal_distance_seconds = 14400
+require_observed_context = false
+exclude_preictal_after_seizure_seconds = 0
+
+[processing]
+channels = ["Fp1", "Fp2", "F3", "F4", "C3", "C4", "P3", "P4", "O1", "O2", "F7", "F8", "T3", "T4", "T5", "T6", "Fz", "Cz", "Pz", "T1", "T2", "PG1", "PG2"]
+reference = "preserve" # preserve, average, or linked_ears (A1/A2)
+robust_window_seconds = 10 # reference = "robust": trailing window used to judge channels once per second
+robust_z = 5.0 # robust z (over channels) above which a channel is left out of the reference
+robust_iterations = 3
+output_hz = 250
+highpass_hz = 0.5
+highpass_order = 2
+lowpass_pass_hz = 40
+lowpass_stop_hz = 100
+pass_loss_db = 1
+stop_attenuation_db = 60
+notch_hz = [50]
+notch_harmonics = true # Add multiples up to lowpass_stop_hz, strictly below input Nyquist
+notch_q = 30
+chunk_seconds = 60
+warmup_seconds = 30
+settling_relative_tolerance = 0.0001
+settling_probe_seconds = 120
+physical_min_uv = -5000
+physical_max_uv = 5000
+auto_physical_range = true # Expand only overflowing records, then rewrite and verify
+
+[windows]
+length_seconds = 30
+stride_seconds = 30

@@ -1,0 +1,51 @@
+import json
+
+import numpy as np
+import pytest
+
+from eegstudio.cli import main
+from eegstudio.ingest.scalp_record import ScalpRecord
+from nkfile import EEG_LAYOUT, SEEG_ONLY_LAYOUT, SEEG_SCALP_LAYOUT, write_recording
+
+
+@pytest.fixture()
+def root(tmp_path):
+    r = tmp_path / "src"
+    write_recording(r, "EEGREC", EEG_LAYOUT, seed=1, fs=500, samples=5000)
+    write_recording(r, "SCALPSEEG", SEEG_SCALP_LAYOUT, seed=2, fs=500, samples=5000)
+    write_recording(r, "SEEGONLY", SEEG_ONLY_LAYOUT, seed=3, fs=500, samples=5000)
+    return r
+
+
+def test_survey_confirm_extract_process_end_to_end(root, tmp_path, capsys):
+    plan = tmp_path / "plan.json"
+    assert main(["ingest-survey", str(root), "--out", str(plan)]) == 0
+    assert "3 records, 3 layouts" in capsys.readouterr().out
+    assert main(["ingest-extract", str(plan), "--out", str(tmp_path / "rec")]) == 0  # nothing confirmed yet: everything skipped
+    assert not (tmp_path / "rec" / "EEGREC").exists()
+    with pytest.raises(SystemExit):  # --by is required
+        main(["ingest-confirm", str(plan), "--all-defaults"])
+    assert main(["ingest-confirm", str(plan), "--by", "tester"]) == 2  # neither --layout nor --all-defaults
+    assert main(["ingest-confirm", str(plan), "--by", "tester", "--all-defaults"]) == 0
+    assert main(["ingest-extract", str(plan), "--out", str(tmp_path / "rec")]) == 0
+    manifest = json.loads((tmp_path / "rec" / "ingest_manifest.json").read_text(encoding="utf-8"))["results"]
+    assert manifest["EEGREC"] == "done" and manifest["SCALPSEEG"] == "done" and manifest["SEEGONLY"].startswith("skipped")
+    with ScalpRecord(tmp_path / "rec" / "EEGREC") as s:
+        assert s.samples == 5000 and len(s.names) == 25
+    out = tmp_path / "proc"
+    assert main(["process", str(tmp_path / "rec" / "EEGREC"), "--out", str(out), "--reference", "average", "--interpolate"]) == 0
+    proc = np.load(out / "processed.npy")
+    assert proc.shape == (19, 2500) and np.isfinite(proc).all()  # 500 Hz in, 250 Hz out
+    rep = json.loads((out / "report.json").read_text(encoding="utf-8"))
+    assert rep["causal"] is True
+
+
+def test_confirming_a_single_layout_with_ekg(root, tmp_path):
+    plan = tmp_path / "plan.json"
+    main(["ingest-survey", str(root), "--out", str(plan)])
+    d = json.loads(plan.read_text(encoding="utf-8"))
+    fp = next(r["layout"] for r in d["records"] if r["id"] == "SCALPSEEG")
+    assert main(["ingest-confirm", str(plan), "--by", "tester", "--layout", fp, "--include-aux", "EKG"]) == 0
+    assert main(["ingest-extract", str(plan), "--out", str(tmp_path / "rec"), "--only", "SCALPSEEG"]) == 0
+    with ScalpRecord(tmp_path / "rec" / "SCALPSEEG") as s:
+        assert "EKG" in s.names and len(s.names) == 20

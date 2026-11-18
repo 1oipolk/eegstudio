@@ -202,3 +202,5 @@ final with blocks, flag, text and a translucent tint across the channels.
   machine/session where the tool will be used.
 - Display notes: the raw left pane overlaps heavily at a fixed 100 uV row scale (slow drifts of hundreds of uV) -> per-channel auto-gain
   and a high-pass for display are needed in P3.
+
+P1 and P2 results: see `p1_p2_findings.md`.

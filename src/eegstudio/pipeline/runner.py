@@ -1,0 +1,279 @@
+"""Compose the steps: quality fit (first round), streaming run, residual check (second round), snapshots and on-demand preview.
+
+Facts measured in P0 that shape this module (docs/p0_findings.md): linear filter steps, masks and the average reference can be
+previewed from a window with 10-20 s of warm-up; **ASR cannot** (its state is the calibration done on the first clean data), so the
+calibration is stored as a fitted state and injected into previews. Snapshots S2..S6 can be tapped; S7 is the stored final signal.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from .engine.channel_quality import ResidualChannelHandler, classify_rows, final_quality, intervals, raw_detector
+from .engine.quality import CausalQuality, initial_rows
+from .engine.signal import split_design
+from .steps import Asr, Block, HpNotch, LpDecimate, MaskTracker, Reference, Repair, Step
+
+SNAPSHOTS = {"S1": "原始（质量掩码为叠加层）", "S2": "坏道置零/插值", "S3": "高通 + 陷波", "S4": "去伪迹 (ASR)", "S5": "重参考",
+             "S6": "低通 + 降采样", "S7": "残余复检（最终）"}
+
+
+# ------------------------------------------------------------------------------------------------ first round
+def diagnostic_detector(fs, names, config, limits=None):
+    return CausalQuality(fs, names, dict(config["quality"], raw_extreme_guard=True), limits, highpass_hz=config["quality"].get("pre_highpass_hz", .5))
+
+
+def residual_detector(config, names):
+    # already filtered: do not notch twice or read processed values as ADC rails
+    return CausalQuality(config["processing"]["output_hz"], names, dict(config["quality"], pre_notch=False))
+
+
+def adc_limits(gains_uv_per_count) -> list[tuple[float, float, float]]:
+    """ADC rail limits per channel for the saturation test: +-32768 counts, tolerance one count."""
+    return [(-32768 * g, 32767 * g, g) for g in gains_uv_per_count]
+
+
+@dataclass
+class QcFit:
+    masks: list[dict]  # raw hard faults (invalid/unknown): channels are quarantined through the whole chain
+    calibration: list[dict]  # additional distrust (suspect included): excluded from ASR calibration and interpolation donors
+
+
+def fit_qc(read, samples: int, fs: float, names: list[str], config: dict, limits=None, chunk_seconds: float = 60.0, progress=None) -> QcFit:
+    """First quality round over the whole record, streamed in chunks (the decisions do not depend on the chunk size).
+    ``read(a, b)`` returns a (channels, n) float array in uV."""
+    raw = raw_detector(fs, names, config, limits)
+    diag = diagnostic_detector(fs, names, config, limits)
+    raw_rows = initial_rows(names, config["quality"]["window_seconds"])
+    diag_rows = initial_rows(names, config["quality"]["window_seconds"])
+    step = max(1, round(fs * chunk_seconds))
+    for a in range(0, samples, step):
+        x = read(a, min(samples, a + step))
+        raw_rows.extend(raw.feed(x))
+        diag_rows.extend(diag.feed(x))
+        if progress:
+            progress(min(1.0, (a + step) / samples))
+    classify_rows(raw_rows, hard=True)
+    classify_rows(diag_rows)
+    return QcFit(intervals(raw_rows), intervals(diag_rows, ("invalid", "unknown", "suspect")))
+
+
+# ------------------------------------------------------------------------------------------------ the pipeline
+class Pipeline:
+    """Steps S1-S6 for one record. ``process`` takes consecutive chunks of any size and returns the decimated signal."""
+
+    def __init__(self, fs: float, names: list[str], config: dict, masks: list[dict], calibration: list[dict], asr_state: dict | None = None,
+                 taps: tuple[str, ...] = ()):
+        self.fs, self.names, self.cfg = fs, list(names), config
+        p = config["processing"]
+        pre, post, factor, settling = split_design(fs, p)
+        self.factor, self.settling_seconds = factor, settling
+        self.settling_samples = round(settling * fs)
+        self.actions: list[dict] = []
+        self.filter_resets: list[dict] = []
+        n = len(names)
+        self.tracker = MaskTracker(fs, names, masks, calibration)
+        self.repair = Repair(names, config["repair"], fs, self.actions)
+        self.hp = HpNotch(pre, n)
+        self.asr = Asr(names, config, fs, self.settling_samples, calibration) if config["repair"]["asr"] else None
+        if self.asr is not None:
+            self.asr.load_state(asr_state)
+        self.reref = Reference(p["reference"], names, fs, self.actions, p.get("robust_window_seconds", 10.0), p.get("robust_z", 5.0),
+                               p.get("robust_iterations", 3))
+        self.lp = LpDecimate(post, n, factor, p["reference"])
+        self.steps: list[Step] = [self.tracker, self.repair, self.hp] + ([self.asr] if self.asr else []) + [self.reref, self.lp]
+        self.taps = {t: [] for t in taps}
+
+    @property
+    def causal(self) -> bool:
+        return all(s.causal for s in self.steps if s.enabled)
+
+    def describe(self) -> list[dict]:
+        return [s.describe() for s in self.steps]
+
+    def _tap(self, key: str, x: np.ndarray) -> None:
+        if key in self.taps:
+            self.taps[key].append(x.copy())
+
+    def process(self, x: np.ndarray) -> np.ndarray:
+        if x.ndim != 2 or len(x) != len(self.names):
+            raise ValueError("channel geometry mismatch")
+        if not np.isfinite(x).all():
+            raise ValueError("non-finite input: explicit segmentation is required before processing")
+        out = []
+        for b in self.tracker.blocks(x):
+            if b.changed.any():  # quarantine entry/recovery: reset filter states of the changed channels
+                self.lp.reset(b.changed)
+                self.hp.reset(b.changed)
+                if self.asr:
+                    self.asr.on_change(b.start)
+                affected = self.names if self.cfg["processing"]["reference"] in ("average", "robust") else [self.names[i] for i in np.flatnonzero(b.changed)]
+                from .engine.repair import add_interval
+                add_interval(self.filter_resets, b.start / self.fs, (b.start + self.settling_samples) / self.fs, "filter_recovery", affected)
+            self._tap("S1", b.x)
+            b = self.repair.process(b)
+            self._tap("S2", b.x)
+            b = self.hp.process(b)
+            self._tap("S3", b.x)
+            if self.asr:
+                b = self.asr.process(b)
+            self._tap("S4", b.x)
+            b = self.reref.process(b)
+            self._tap("S5", b.x)
+            y = self.lp.process(b)
+            self._tap("S6", y)
+            out.append(y)
+            if self.asr:
+                self.asr.observe(b, self.tracker)
+        return np.concatenate(out, axis=1) if out else np.empty((len(self.names), 0))
+
+    def snapshot(self, key: str) -> np.ndarray:
+        parts = self.taps[key]
+        return np.concatenate(parts, axis=1) if parts else np.empty((len(self.names), 0))
+
+    def report(self) -> dict:
+        counts = dict(interpolated=self.repair.counts["interpolated"], masked_placeholder=self.repair.counts["masked_placeholder"])
+        if self.asr:
+            counts.update(self.asr.counts)
+        robust = dict(zip(self.names, (self.reref.excluded_samples / self.fs).tolist())) if self.reref.mode == "robust" else None
+        return dict(methods=self.cfg, seconds={k: v / self.fs for k, v in counts.items()}, actions=self.actions, robust_reference_excluded_seconds=robust,
+                    asr_masks=self.asr.masks if self.asr else [], filter_resets=self.filter_resets,
+                    filter_settling_seconds=self.settling_seconds, causal=self.causal, steps=self.describe(),
+                    processing_order="protect_interpolate_highpass_notch_asr_reference_lowpass_decimate",
+                    asr_state_at_end=bool(self.asr and (self.asr.asr.active or self.asr.asr.excess)),
+                    asr_status=("disabled" if not self.asr else "ready" if self.asr.asr.reference is not None else "insufficient_past_clean_data"))
+
+
+class ResidualStage(Step):
+    """Second round on the final signal: residual anomalies become masks and are zeroed/interpolated forward in time."""
+    name, label = "residual", "残余复检（第二轮）"
+
+    def __init__(self, names, config, protected=(), warmup_seconds=0.0):
+        self.config = config
+        out_fs = config["processing"]["output_hz"]
+        self.detector = residual_detector(config, names)
+        self.handler = ResidualChannelHandler(names, out_fs, config["repair"], protected, warmup_seconds)
+        self.rows = initial_rows(names, config["quality"]["window_seconds"])
+
+    def process(self, y: np.ndarray) -> np.ndarray:
+        rows = self.detector.feed(y)
+        out = self.handler.apply(y, rows)
+        self.rows.extend(rows)
+        return out
+
+
+# ------------------------------------------------------------------------------------------------ whole record
+@dataclass
+class Fitted:
+    """Everything a preview needs besides the raw signal."""
+    names: list[str]
+    fs: float
+    config: dict
+    masks: list[dict]
+    calibration: list[dict]
+    asr: dict | None
+
+    def to_json(self) -> dict:
+        return dict(names=self.names, fs=self.fs, config=self.config, masks=self.masks, calibration=self.calibration, asr=self.asr)
+
+    @classmethod
+    def from_json(cls, d: dict) -> "Fitted":
+        return cls(d["names"], d["fs"], d["config"], d["masks"], d["calibration"], d["asr"])
+
+
+@dataclass
+class RunResult:
+    signal: np.ndarray  # final (S7) signal, float32, (channels, n_out)
+    fitted: Fitted
+    report: dict
+    quality_masks: list[dict]
+    quality_flags: list[dict]
+    residual_rows: list[dict] = field(default_factory=list)
+
+
+def run_record(read, samples: int, fs: float, names: list[str], config: dict, *, limits=None, qc: QcFit | None = None, chunk_seconds: float | None = None,
+               protect_residual: bool = True, taps: tuple[str, ...] = (), progress=None, out=None) -> RunResult:
+    """Fit the first quality round (unless ``qc`` is given), stream the record through S1-S6 and the residual stage.
+
+    ``out``: optional preallocated (channels, n_out) float32 array (e.g. a memmap) that receives the final signal.
+    """
+    p = config["processing"]
+    chunk = max(1, round(fs * (chunk_seconds or p["chunk_seconds"])))
+    if qc is None:
+        qc = fit_qc(read, samples, fs, names, config, limits, progress=(lambda f: progress(0.4 * f)) if progress else None)
+    pipe = Pipeline(fs, names, config, qc.masks, qc.calibration, taps=taps)
+    settling = pipe.settling_seconds
+    protected = []
+    if protect_residual:
+        protected = [dict(x, end=x["end"] + settling) for x in qc.masks]
+    stage = ResidualStage(names, config, protected, max(p["warmup_seconds"], settling) if protect_residual else 0.0)
+    factor = pipe.factor
+    n_out = (samples + factor - 1) // factor
+    final = out if out is not None else np.empty((len(names), n_out), np.float32)
+    pos = 0
+    for a in range(0, samples, chunk):
+        y = stage.process(pipe.process(read(a, min(samples, a + chunk))))
+        final[:, pos:pos + y.shape[1]] = y
+        pos += y.shape[1]
+        if progress:
+            progress(0.4 + 0.6 * min(1.0, (a + chunk) / samples))
+    if pos != n_out:
+        raise RuntimeError(f"output length {pos} != expected {n_out}")
+    report = pipe.report()
+    report["residual_handler_actions"] = stage.handler.actions
+    duration = samples / fs
+    warmup = max(p["warmup_seconds"], settling)
+    classify_rows(stage.rows)  # as the legacy Stage 3 did before summarising: the warm-up rows have no severity yet
+    masks, flags = final_quality(names, [], duration, qc.masks, stage.rows, dict(report, actions=report["actions"] + stage.handler.actions), warmup)
+    fitted = Fitted(list(names), fs, copy.deepcopy(config), qc.masks, qc.calibration, pipe.asr.fitted_state() if pipe.asr else None)
+    res = RunResult(final, fitted, report, masks, flags, stage.rows)
+    res.taps = {k: pipe.snapshot(k) for k in taps}  # type: ignore[attr-defined]
+    return res
+
+
+# ------------------------------------------------------------------------------------------------ on-demand preview
+def _shift(rows: list[dict], a: float, b: float) -> list[dict]:
+    out = []
+    for r in rows:
+        if r["end"] <= a or r["start"] >= b:
+            continue
+        out.append(dict(r, start=max(r["start"], a) - a, end=min(r["end"], b) - a))
+    return out
+
+
+def preview(read, samples: int, fitted: Fitted, t0: float, t1: float, keys=("S1", "S2", "S3", "S4", "S5", "S6"), warmup: float = 20.0) -> dict[str, np.ndarray]:
+    """Snapshot signals for [t0, t1) seconds, computed from a window that starts ``warmup`` seconds earlier.
+
+    S1-S5 are at the input rate, S6 at the output rate. The window starts on a whole second (and a multiple of the decimation
+    factor) so the update grid matches the full run; the stored masks are shifted into the window and the stored ASR calibration
+    is injected. The first ``settling`` seconds of any window are not reliable; ``warmup`` must cover them.
+    """
+    fs = fitted.fs
+    cfg = fitted.config
+    _, _, factor, settling = split_design(fs, cfg["processing"])
+    grid = max(1, round(fs))
+    unit = grid * factor // math.gcd(grid, factor)
+    a = max(0, int(math.floor((t0 - warmup) * fs / unit)) * unit)
+    b = min(samples, int(math.ceil(t1 * fs)))
+    pipe = Pipeline(fs, fitted.names, cfg, _shift(fitted.masks, a / fs, b / fs), _shift(fitted.calibration, a / fs, b / fs), fitted.asr, taps=tuple(keys))
+    pipe.process(read(a, b))
+    lo, hi = int(round(t0 * fs)) - a, int(round(t1 * fs)) - a
+    out = {}
+    for k in keys:
+        arr = pipe.snapshot(k)
+        out[k] = arr[:, lo // factor: -(-hi // factor)] if k == "S6" else arr[:, lo:hi]
+    return out
+
+
+def save_result(res: RunResult, folder: str | Path) -> None:
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    np.save(folder / "processed.npy", res.signal)
+    (folder / "fitted.json").write_text(json.dumps(res.fitted.to_json(), ensure_ascii=False), encoding="utf-8")
+    (folder / "report.json").write_text(json.dumps(res.report, ensure_ascii=False, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o)), encoding="utf-8")
+    (folder / "quality.json").write_text(json.dumps(dict(masks=res.quality_masks, flags=res.quality_flags), ensure_ascii=False), encoding="utf-8")
