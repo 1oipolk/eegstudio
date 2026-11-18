@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Shapes
 import EegStudio 1.0
 
 Rectangle {
@@ -114,7 +115,8 @@ Rectangle {
                     if (backend.tool === "analysis") backend.setSelectionFraction(pane.index, Math.max(0, Math.min(pressX, m.x)) / plot.width, Math.min(plot.width, Math.max(pressX, m.x)) / plot.width)
                     else if (backend.tool === "browse") { backend.drag(pane.index, m.x - lastX, plot.width); lastX = m.x }
                 }
-                onReleased: (m) => { if (!moved) backend.setCursorFraction(pane.index, m.x / plot.width, 0) }
+                onReleased: (m) => { if (!moved) backend.setCursorFraction(pane.index, m.x / plot.width, 0)
+                    else if (backend.tool === "analysis") { tabs.currentIndex = 2; analysis.run() } }
             }
             PinchHandler { id: pinch; target: null
                 property real prev: 1
@@ -174,6 +176,7 @@ Rectangle {
                     TabBar { id: tabs; objectName: "tabs"; Layout.fillWidth: true
                         TabButton { text: "坏道清单"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 80 }
                         TabButton { text: "通道"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 80 }
+                        TabButton { text: "分析"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 80 }
                     }
                     StackLayout { Layout.fillWidth: true; Layout.fillHeight: true; currentIndex: tabs.currentIndex
                         // bad stretches
@@ -221,12 +224,74 @@ Rectangle {
                                 }
                             }
                         }
+
+                        // selection analysis: PSD (A/B), spectrograms, band table
+                        Flickable { id: anaFlick; objectName: "analysisTab"; clip: true; contentWidth: width; contentHeight: anaCol.height + 8
+                            ScrollBar.vertical: ScrollBar { }
+                            Column { id: anaCol; x: 6; y: 4; width: anaFlick.width - 16; spacing: 4
+                                Flow { width: parent.width; spacing: 4
+                                    CB { text: analysis.busy ? "分析中…" : "分析选区/视图"; enabled: !analysis.busy; onClicked: analysis.run() }
+                                    CC { implicitWidth: 128; model: analysis.channelNames; onActivated: { analysis.setChannel(currentText); analysis.run() } }
+                                    CL { text: "窗" }
+                                    CC { implicitWidth: 72; model: analysis.windowChoices; currentIndex: 1; onActivated: { analysis.setParam("window", currentText); analysis.run() } }
+                                    CL { text: "≤Hz" }
+                                    CC { implicitWidth: 78; model: analysis.fmaxChoices; currentIndex: 1; onActivated: { analysis.setParam("fmax", currentText); analysis.run() } }
+                                }
+                                Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#41546a"; text: analysis.message }
+                                Item { id: psdBox; width: parent.width; height: analysis.data.sides ? 170 : 0; visible: height > 0
+                                    Rectangle { id: psdFrame; x: 30; y: 4; width: parent.width - 36; height: 140; color: "white"; border.color: "#c9d3db"
+                                        Repeater { model: analysis.data.yTicks ? analysis.data.yTicks : []
+                                            Item { y: psdFrame.height * (1 - modelData.f); width: psdFrame.width
+                                                Rectangle { width: parent.width; height: 1; color: "#eef2f5" }
+                                                Text { x: -28; y: -7; width: 26; horizontalAlignment: Text.AlignRight; font.pixelSize: 9; color: "#6b7a89"; text: modelData.v.toFixed(0) } } }
+                                        Repeater { model: analysis.data.xTicks ? analysis.data.xTicks : []
+                                            Item { x: psdFrame.width * modelData.f
+                                                Rectangle { width: 1; height: psdFrame.height; color: "#eef2f5" }
+                                                Text { y: psdFrame.height + 1; x: -8; font.pixelSize: 9; color: "#6b7a89"; text: modelData.v.toFixed(0) } } }
+                                        Repeater { model: analysis.data.sides ? analysis.data.sides : []
+                                            Shape { anchors.fill: parent
+                                                ShapePath { strokeColor: modelData.color; strokeWidth: 1.5; fillColor: "transparent"
+                                                    PathPolyline { path: modelData.points.map(p => Qt.point(p.x * psdFrame.width, (1 - p.y) * psdFrame.height)) } } } }
+                                    }
+                                    Text { x: 30; y: 154; font.pixelSize: 9; color: "#6b7a89"; text: "Hz  ·  " + (analysis.data.unit ? analysis.data.unit : "") }
+                                }
+                                Repeater { model: analysis.data.sides ? analysis.data.sides : []
+                                    Column { width: anaCol.width; spacing: 1
+                                        Row { spacing: 4
+                                            Rectangle { width: 10; height: 10; y: 2; color: modelData.color }
+                                            Text { font.pixelSize: 11; color: "#243746"; text: modelData.label + " · " + modelData.rows + " 通道 · 时频图（" + modelData.specRange[0].toFixed(0) + "…" + modelData.specRange[1].toFixed(0) + " dB）" } }
+                                        Image { width: parent.width; height: 90; fillMode: Image.Stretch; smooth: false; cache: false; source: modelData.specSource }
+                                    } }
+                                Rectangle { width: parent.width; height: analysis.data.table ? (analysis.data.table.length + 1) * 20 : 0; visible: height > 0; color: "#f7f9fb"; border.color: "#c9d3db"
+                                    Column { anchors.fill: parent
+                                        Row { height: 20; Text { width: 92; x: 4; text: "指标"; font.pixelSize: 11; font.bold: true }
+                                            Text { width: 58; text: "A"; font.pixelSize: 11; font.bold: true }
+                                            Text { width: 58; text: analysis.data.two ? "B" : ""; font.pixelSize: 11; font.bold: true }
+                                            Text { width: 58; text: analysis.data.two ? "B−A" : ""; font.pixelSize: 11; font.bold: true } }
+                                        Repeater { model: analysis.data.table ? analysis.data.table : []
+                                            Row { height: 20; Text { width: 92; x: 4; text: modelData.name; font.pixelSize: 11; color: "#243746" }
+                                                Text { width: 58; text: modelData.a; font.pixelSize: 11 }
+                                                Text { width: 58; text: modelData.b; font.pixelSize: 11 }
+                                                Text { width: 58; text: modelData.delta; font.pixelSize: 11; color: "#a0522d" } } }
+                                    } }
+                                Text { visible: analysis.data.table !== undefined; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"
+                                    text: "频带功率为 dB（re 1 µV²）；RMS 为 µV；工频占比 = 50 Hz 及倍频带内功率 / 1 Hz 以上总功率。分析用各信号源原样的数据（含当前导联），不含显示滤波。" }
+                                Repeater { model: analysis.data.notes ? analysis.data.notes : []
+                                    Text { width: anaCol.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#a0522d"; text: modelData } }
+                                CB { text: analysis.overviewProgress >= 0 ? "频谱概览计算中 " + Math.round(analysis.overviewProgress * 100) + " %（点击取消）" : "计算全程频谱概览"
+                                    onClicked: analysis.overviewProgress >= 0 ? analysis.cancelOverview() : analysis.runOverview() }
+                                Text { visible: analysis.overviewInfo !== ""; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: analysis.overviewInfo }
+                            }
+                        }
                     }
                 }
             }
         }
 
         // overview of the whole record: mask density, label blocks, current view
+        Image { id: specStrip; Layout.fillWidth: true; Layout.preferredHeight: visible ? 30 : 0; visible: analysis.overviewRevision > 0; fillMode: Image.Stretch; smooth: false; cache: false
+            source: analysis.overviewRevision > 0 ? "image://analysis/ov_" + analysis.overviewRevision : ""
+            Text { x: 3; y: 1; font.pixelSize: 9; color: "white"; text: "频谱概览（上：γ … 下：δ，各频带分别着色）" } }
         Item { id: overview; Layout.fillWidth: true; height: 44
             Rectangle { anchors.fill: parent; color: "#eef2f5" }
             Repeater { model: backend.overview.density ? backend.overview.density : []

@@ -77,7 +77,13 @@ def open_viewer(record_dir: str, processed_dir: str, cache_dir: str | None = Non
     backend = ViewerBackend(vm, steps, load_overrides(ov_path), operator, on_overrides=lambda o: __import__("eegstudio.viewer_core.quality_view", fromlist=["x"]).save_overrides(ov_path, o))
     view = QQuickView()
     view.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
+    from .analysis_backend import AnalysisBackend
+    analysis = AnalysisBackend(backend, cache_dir=cache)
+    backend.stateChanged.connect(analysis.changed)
     view.engine().rootContext().setContextProperty("backend", backend)
+    view.engine().rootContext().setContextProperty("analysis", analysis)
+    view.engine().addImageProvider("analysis", analysis.images)
+    view._analysis = analysis  # keep the Python objects alive with the window
     view.setSource(QUrl.fromLocalFile(str(Path(__file__).parent / "qml" / "Viewer.qml")))
     if view.status() != QQuickView.Status.Ready:
         raise SystemExit("QML errors: " + "; ".join(e.toString() for e in view.errors()))
