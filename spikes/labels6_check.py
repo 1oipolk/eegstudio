@@ -1,6 +1,6 @@
 """P6/P7 real-window check of labelling, adjudication and detector scans on a 10-minute cut with INVENTED doctor lines (small window, D3D11 default adapter).
 
-    .venv/Scripts/python.exe -X utf8 spikes/make_short_record.py out/ingest/records/DC0382IU 7000 600 out/ingest/records/DC0382IU_demo demo   (once)
+    .venv/Scripts/python.exe -X utf8 spikes/make_short_record.py out/ingest/records/DC0382IU 7000 600 out/ingest/cuts/DC0382IU_demo demo   (once)
     .venv/Scripts/python.exe -X utf8 -u spikes/labels6_check.py
 """
 import json
@@ -24,7 +24,7 @@ from eegstudio.labels.rules import Candidate  # noqa: E402
 from eegstudio.ui import wave_item  # noqa: E402
 from eegstudio.ui.app import open_app  # noqa: E402
 
-REC = ROOT / "out/ingest/records/DC0382IU_demo"
+REC = ROOT / "out/ingest/cuts/DC0382IU_demo"
 WORK = ROOT / "out/prep_work/labels"
 OUT = ROOT / "out"
 results = []
@@ -141,7 +141,7 @@ def main():
     pump(app, 1.5)
     root = view.rootObject()
     dpr = view.devicePixelRatio()
-    find(root, "pages").setProperty("currentIndex", 1)
+    find(root, "pages").setProperty("currentIndex", 2)
     pump(app, 0.8)  # the page must be laid out before anything on it can be clicked
     click(view, find(root, "judgeTab"))
     pump(app, 0.6)

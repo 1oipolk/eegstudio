@@ -13,14 +13,17 @@ from dataclasses import dataclass, field
 
 from ..pipeline.config import defaults
 
-RULES_VERSION = 2  # 1 = legacy patterns, 2 = + EEGs / Ss
+RULES_VERSION = 3  # 1 = legacy patterns, 2 = + EEGs / Ss, 3 = + categories of the doctor's marks
 
 
 def default_rules() -> dict:
     d = defaults()["labels"]
     extra = r"(?<![A-Za-z0-9_])(?:EEGs|Ss)(?![A-Za-z0-9_])"
-    return dict(version=RULES_VERSION, onset_pattern=d["onset_pattern"] + "|" + extra, end_pattern="epc|end|(?:" + d["end_pattern"] + ")",
-                uncertain_pattern=d["uncertain_pattern"], pair_max_seconds=float(d["pair_max_seconds"]))
+    rules = dict(version=RULES_VERSION, onset_pattern=d["onset_pattern"] + "|" + extra, end_pattern="epc|end|(?:" + d["end_pattern"] + ")",
+                 uncertain_pattern=d["uncertain_pattern"], pair_max_seconds=float(d["pair_max_seconds"]))
+    from .doctor import default_categories  # (doctor imports this module: import late)
+    rules["categories"] = default_categories(rules)
+    return rules
 
 
 @dataclass

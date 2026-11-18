@@ -42,10 +42,9 @@ def test_time_parsing_and_formatting():
 
 def test_viewer_shows_the_store_tracks_and_selection(tmp_path):
     lb, viewer = make(tmp_path)
-    assert sorted((l.start, l.end, l.kind) for l in viewer.vm.labels) == [(100.0, 140.0, "span"), (300.0, None, "start"), (400.0, None, "end"), (410.0, None, "end")]
-    assert all(l.track == "doctor" and l.status == "pending" for l in viewer.vm.labels)
-    end_only = [l for l in viewer.vm.labels if l.kind == "end"]
-    assert len(end_only) == 2 and all(l.end is None for l in end_only)  # end-only flags are drawn at their time
+    docs = [l for l in viewer.vm.labels if l.track == "doctor"]
+    assert sorted((l.start, l.end, l.kind) for l in docs) == [(100.0, None, "line"), (140.0, None, "line"), (300.0, None, "line"), (400.0, None, "line"), (410.0, None, "line")]
+    assert all(l.color and l.category in ("onset", "end") for l in docs)  # lines, coloured by category; no block for the doctor's marks
     cid = lb.queue[0]["id"]
     lb.select(cid)
     assert lb.selected["id"] == cid and next(l for l in viewer.vm.labels if l.id == cid).selected
@@ -190,3 +189,57 @@ def test_scan_needs_a_selection_for_the_selection_scope(tmp_path):
     lb, _ = make(tmp_path)
     lb.startScan("selection")
     assert "框选" in lb.message and not lb.scanning
+
+
+def test_doctor_list_follows_the_waveform_and_back(tmp_path):
+    lb, viewer = make(tmp_path)
+    rows = lb.doctorLines
+    assert [r["time"] for r in rows] == [100.0, 140.0, 300.0, 400.0, 410.0] and rows[0]["categoryName"] == "发作起点词" and rows[0]["candidate"] and not rows[0]["selected"]
+    assert {c["id"] for c in lb.doctorCategories if c["count"]} == {"onset", "end"}
+    lb.jumpToLine(rows[2]["id"])  # a click on a list row
+    vp = viewer.vm.vp(0)
+    assert (vp.t0 + vp.t1) / 2 == pytest.approx(300.0) and viewer.vm.cursor == 300.0 and lb.doctorLineIndex == 2
+    assert next(l for l in viewer.vm.labels if l.id == rows[2]["id"]).selected and lb.selected["id"] == rows[2]["id"]
+    lb.select(rows[0]["id"])  # a click on a mark in the waveform
+    assert lb.doctorLineIndex == 0 and lb.selected["judgeable"] is True
+    lb.select(rows[1]["id"])  # the paired end mark selects the candidate it belongs to, and is itself highlighted
+    assert lb.selected["id"] == rows[0]["id"] and lb.doctorLineIndex == 1
+    lb.nextLine(1)
+    assert lb.doctorLineIndex == 2
+    lb.nextLine(-1)
+    assert lb.doctorLineIndex == 1
+    lb.jumpToLine(rows[4]["id"])
+    lb.nextLine(1)
+    assert "没有更多" in lb.message
+
+
+def test_doctor_list_filters(tmp_path):
+    lb, viewer = make(tmp_path)
+    lb.setCategoryShown("end", False)
+    assert [r["time"] for r in lb.doctorLines] == [100.0, 300.0] and not any(l.category == "end" for l in viewer.vm.labels if l.track == "doctor")
+    lb.setCategoryShown("end", True)
+    lb.setDoctorSearch("seiz")
+    assert [r["time"] for r in lb.doctorLines] == [100.0]
+    lb.setDoctorSearch("")
+    viewer.vm.jump_to(120.0, span=60.0)
+    lb.setDoctorOnlyView(True)
+    assert [r["time"] for r in lb.doctorLines] == [100.0, 140.0]
+    viewer.vm.jump_to(405.0, span=30.0)
+    viewer.refresh()
+    viewer.paneInfoChanged.emit()
+    assert [r["time"] for r in lb.doctorLines] == [400.0, 410.0]  # the list follows the view while "only the current view" is on
+    lb.setDoctorOnlyView(False)
+    assert len(lb.doctorLines) == 5
+
+
+def test_a_plain_mark_is_not_judgeable(tmp_path):
+    x = np.zeros((3, 250 * 600), np.float32)
+    vm = ViewModel({"S0": ArraySource("S0", "原始", CH, 250.0, x)}, CH, 600.0)
+    viewer = ViewerBackend(vm, [("S0", "原始")])
+    store = LabelStore(tmp_path / "l2", 600.0, [dict(text="IIDa", time_seconds=50.0), dict(text="Stim Start A'1-A'2 2.0 mA", time_seconds=60.0)])
+    lb = LabelBackend(viewer, store, "rec", "scalp", None, tmp_path / "det", "t")
+    row = lb.doctorLines[0]
+    lb.select(row["id"])
+    assert lb.selected["judgeable"] is False and lb.selected["categoryName"] == "发作间期放电/HFO" and lb.pending == 0
+    lb.accept("", "", "")
+    assert lb.store.finals() == []  # a mark that is not an onset/end candidate cannot be accepted

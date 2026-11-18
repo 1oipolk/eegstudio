@@ -28,7 +28,7 @@ def test_onset_words_include_eegs_and_ss_and_end_wins():
 
 def test_rule_set_carries_a_version():
     r = default_rules()
-    assert r["version"] == 2 and "EEGs" in r["onset_pattern"] and r["pair_max_seconds"] == 600
+    assert r["version"] == 3 and "EEGs" in r["onset_pattern"] and len(r["categories"]) >= 12 and r["pair_max_seconds"] == 600
 
 
 def cands(items, cov=((0, 3000),)):
@@ -290,7 +290,7 @@ def test_state_is_written_atomically_and_reloads(tmp_path):
     s.create_draft(2000.0, 2020.0, "x")
     s.mark_uncertain(c[2].id)
     data = json.loads((tmp_path / "p" / "labels.json").read_text(encoding="utf-8"))
-    assert set(data["finals"]) == {fid} and len(data["drafts"]) == 1 and len(data["decisions"]) == 3 and data["rules"]["version"] == 2
+    assert set(data["finals"]) == {fid} and len(data["drafts"]) == 1 and len(data["decisions"]) == 3 and data["rules"]["version"] == 3
     again = LabelStore(tmp_path / "p", 3000.0, LOG)
     assert [f["id"] for f in again.finals()] == [fid] and again.status_of(c[1].id) == "rejected" and again.draft_candidates()[0].text == "x"
     assert not list((tmp_path / "p").glob("*.tmp"))
@@ -302,3 +302,57 @@ def test_grid_snapping(tmp_path):
     d = s.create_draft(10.0013, 20.0049)
     c = s.candidate(d)
     assert (c.start, c.end) == (pytest.approx(10.002), pytest.approx(20.004))
+
+
+# --------------------------------------------------------------------------------------------------------------- the doctor's marks (lines)
+from eegstudio.labels.doctor import category_counts, classify, default_categories, doctor_lines  # noqa: E402
+
+REAL = [("RESET ON", "device"), ("A1+A2 OFF", "device"), ("REC START Bipolar EEG", "device"), ("MARK ON", "device"), ("PAT 0V EEG", "device"),
+        ("Sezure--on", "onset"), ("Sezure--on:M'10-11", "onset"), ("Seizure--L", "onset"), ("EEGs", "onset"), ("EEGs--R", "onset"), ("Ss", "onset"),
+        ("--End", "end"), ("end", "end"), ("END", "end"), ("over", "end"), ("--OFF", "end"), ("over  1min", "end"), ("EEGS end", "end"),
+        ("Stim Start A'5-A'6 2.0 mA", "stim"), ("Stim Stop H'2-H'3 2.0 mA", "stim"), ("Start", "start"), ("START", "start"), ("Start：  P'7-8   I'6-7'→W'1-2", "start"),
+        ("IIDa", "iid"), ("IIDs  //", "iid"), ("IEDa", "iid"), ("SW", "iid"), ("HFOs:I'", "iid"), ("β", "fast"), ("--B'C'     β", "fast"), ("β:N'O'D'I'", "fast"),
+        ("Background", "state"), ("Asleep", "state"), ("Eyes closed", "state"), ("Stage 3", "state"), ("Background  //", "state"),
+        ("Event", "eventkey"), ("LEvent", "eventkey"), ("P_COMMENT", "eventkey"), ("Atifact", "artifact"), ("Artifact ?", "artifact"),
+        ("A'H'E'", "location"), ("N'7-9", "location"), ("RF1后", "location"), ("主诉心慌", "clinical"), ("L", "other"), ("CS", "other"), ("--G", "other")]
+
+
+@pytest.mark.parametrize("text,expected", REAL)
+def test_real_doctor_vocabulary_is_classified(text, expected):
+    assert classify(text, default_categories()) == expected, text
+
+
+def test_onset_and_end_lines_are_the_candidates_markers():
+    lines = doctor_lines(LOG)
+    by_id = {d.id: d for d in lines}
+    markers = {m.id for m in markers_from_log(LOG)}
+    assert len(lines) == len(LOG) and markers <= set(by_id) and all(by_id[i].category in ("onset", "end") for i in markers)  # every line is a mark; markers are lines
+    counts = category_counts(lines)
+    assert counts == {"device": 1, "onset": 4, "end": 4}  # REC START is a device line; seizure, EEGs, seizure, Ss | epc, end, epc, end
+
+
+def test_lines_follow_candidate_status_and_hidden_categories_persist(tmp_path):
+    s = LabelStore(tmp_path / "d", 3000.0, [dict(text="RESET ON", time_seconds=5.0)] + LOG + [dict(text="IIDa", time_seconds=200.0)])
+    s.operator = "t"
+    items = [i for i in s.track_items(("doctor",))]
+    assert all(i["kind"] == "line" and i["end"] is None for i in items)
+    assert "RESET ON" not in [i["text"] for i in items]  # device lines are hidden by default
+    assert next(i for i in items if i["text"] == "IIDa")["status"] == "info" and not next(i for i in items if i["text"] == "IIDa")["candidate"]
+    onset = next(i for i in items if i["text"] == "seizure")
+    end_line = next(i for i in items if i["text"] == "epc")
+    assert onset["status"] == end_line["status"] == "pending" and onset["candidate"] is True
+    s.accept(onset["id"])
+    items = s.track_items(("doctor",))
+    assert next(i for i in items if i["text"] == "seizure")["status"] == "accepted" and next(i for i in items if i["text"] == "epc")["status"] == "accepted"
+    assert s.candidate_for_line(end_line["id"]) == onset["id"] and s.candidate_for_line(onset["id"]) == onset["id"]
+    assert s.candidate_for_line(next(i for i in items if i["text"] == "IIDa")["id"]) is None
+    s.set_category_shown("iid", False)
+    s.set_category_shown("device", True)
+    assert "IIDa" not in [i["text"] for i in s.track_items(("doctor",))] and "RESET ON" in [i["text"] for i in s.track_items(("doctor",))]
+    n_audit = len(s.audit())
+    again = LabelStore(tmp_path / "d", 3000.0, [dict(text="RESET ON", time_seconds=5.0)] + LOG + [dict(text="IIDa", time_seconds=200.0)])
+    assert {c["id"]: c["shown"] for c in again.categories()}["iid"] is False and {c["id"]: c["shown"] for c in again.categories()}["device"] is True
+    assert len(s.audit()) == n_audit  # a display preference is not a labelling decision
+    with pytest.raises(LabelError):
+        s.set_category_shown("nope", True)
+    assert [c["count"] for c in s.categories() if c["id"] == "iid"] == [1]

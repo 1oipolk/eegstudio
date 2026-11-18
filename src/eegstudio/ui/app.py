@@ -110,8 +110,10 @@ def open_viewer(record_dir: str, processed_dir: str, cache_dir: str | None = Non
     return app, view, backend
 
 
-def open_app(record_dir: str, work_dir: str, size=(1100, 680), operator: str = ""):  # pragma: no cover - needs a display
-    """The two-page window: ② preprocessing (cards, run, checks) and ③ the viewer on the result of that page."""
+def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = ""):  # pragma: no cover - needs a display
+    """The window: ① records (a folder of extracted records, EEG and sEEG-file scalp records together, batch processing), ② preprocessing, ③ the viewer with analysis, labelling
+    and the doctor's marks. ``path`` is either one record folder (single-record use; ``work_dir`` is that record's work folder) or a folder of records
+    (``work_dir`` is the project's work root with one sub-folder per record)."""
     os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
     import sys
 
@@ -119,61 +121,90 @@ def open_app(record_dir: str, work_dir: str, size=(1100, 680), operator: str = "
     from PyQt6.QtGui import QGuiApplication
     from PyQt6.QtQuick import QQuickView
 
-    from ..pipeline.session import PrepSession
+    from ..project import Project
     from ..viewer_core.quality_view import save_overrides
     from . import wave_item  # noqa: F401  (registers the QML type)
     from .analysis_backend import AnalysisBackend
+    from .label_backend import LabelBackend
     from .prep_backend import PrepBackend
+    from .project_backend import ProjectBackend
     from .viewer_backend import ViewerBackend
 
     app = QGuiApplication.instance() or QGuiApplication(sys.argv)
-    record = ScalpRecord(record_dir)
-    work = Path(work_dir)
-    cache = work / "viewer_cache"
-    flags = [f.start for f in doctor_flags(record.doctor_events["log"])]
-    session = PrepSession(record, work, flags=flags)
+    path = Path(path)
+    single = (path / "done.json").exists()
+    if single:
+        rid0 = ScalpRecord(path).meta["id"]
+        project = Project(path.parent, work_dir, only=path.name, fixed_work=work_dir)
+    else:
+        project = Project(path, work_dir)
+        first = next((e for e in project.entries() if e.record_type in ("eeg_only", "seeg_with_scalp")), None)
+        if first is None:
+            raise SystemExit(f"no processable record (EEG or sEEG with scalp leads) below {path}")
+        rid0 = first.id
+    cur: dict = {}
+
+    def load(rid: str) -> None:
+        e = project.entry(rid)
+        rec = ScalpRecord(e.path)
+        session = project.open_session(rid, rec)
+        work = project.work_dir(rid)
+        cur.update(id=rid, record=rec, session=session, work=work, cache=work / "viewer_cache", path=str(e.path))
 
     def state():
+        record, session, cache = cur["record"], cur["session"], cur["cache"]
         if session.has_result():
             ov = session.result_dir / "qc_overrides.json"
             return (*build_state(record, session.result_dir, cache), load_overrides(ov), lambda o: save_overrides(ov, o))
         return (*build_raw_state(record, cache), [], None)
 
+    def masks_path():
+        return str(cur["session"].result_dir / "fitted.json") if cur["session"].has_result() else None
+
+    load(rid0)
     vm, steps, overrides, saver = state()
     backend = ViewerBackend(vm, steps, overrides, operator, on_overrides=saver)
-    analysis = AnalysisBackend(backend, cache_dir=cache)
+    analysis = AnalysisBackend(backend, cache_dir=cur["cache"])
     backend.stateChanged.connect(analysis.changed)
-    prep = PrepBackend(session, operator)
-    from .label_backend import LabelBackend
-    labels = LabelBackend(backend, make_store(record, work / "labels"), str(record_dir), "scalp",
-                          str(session.result_dir / "fitted.json") if session.has_result() else None, work / "detections", operator)
+    prep = PrepBackend(cur["session"], operator)
+    labels = LabelBackend(backend, make_store(cur["record"], cur["work"] / "labels"), cur["path"], "scalp", masks_path(), cur["work"] / "detections", operator)
 
-    def masks_for_scans():
-        labels.masks_path = str(session.result_dir / "fitted.json") if session.has_result() else None
+    def open_record(rid: str) -> None:
+        """Hand another record to every page (the previous one is simply left; everything of it is on disk)."""
+        if rid == cur["id"]:
+            return
+        load(rid)
+        vm2, steps2, ov2, saver2 = state()
+        backend.rebind(vm2, steps2, ov2, saver2)
+        analysis.cache_dir = cur["cache"]
+        analysis.rebind()
+        prep.rebind(cur["session"])
+        labels.rebind(make_store(cur["record"], cur["work"] / "labels"), cur["path"], masks_path(), cur["work"] / "detections")
+
+    projects = ProjectBackend(project, open_record, rid0, start_page=1 if single else 0)
 
     def reload():
         try:  # an exception inside a Qt slot would terminate the process: report it on the page instead
             vm2, steps2, ov2, saver2 = state()
             backend.rebind(vm2, steps2, ov2, saver2)
             analysis.rebind()
+            labels.masks_path = masks_path()
+            projects.refresh()
         except Exception as e:
             import traceback
             traceback.print_exc()
             prep.report_error(f"结果已保存，但检查页载入失败：{type(e).__name__}: {e}")
 
     prep.resultReady.connect(reload)
-    prep.resultReady.connect(masks_for_scans)
     prep.operatorChanged.connect(lambda: setattr(backend, "operatorName", prep.operatorName))
     prep.operatorChanged.connect(lambda: setattr(labels, "operatorName", prep.operatorName))
     view = QQuickView()
     view.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
     ctx = view.engine().rootContext()
-    ctx.setContextProperty("backend", backend)
-    ctx.setContextProperty("analysis", analysis)
-    ctx.setContextProperty("prep", prep)
-    ctx.setContextProperty("labels", labels)
+    for name, obj in (("backend", backend), ("analysis", analysis), ("prep", prep), ("labels", labels), ("project", projects)):
+        ctx.setContextProperty(name, obj)
     view.engine().addImageProvider("analysis", analysis.images)
-    view._keep = (backend, analysis, prep, session, labels)  # the Python objects live as long as the window
+    view._keep = (backend, analysis, prep, cur, labels, projects)  # the Python objects live as long as the window
     view.setSource(QUrl.fromLocalFile(str(Path(__file__).parent / "qml" / "Main.qml")))
     if view.status() != QQuickView.Status.Ready:
         raise SystemExit("QML errors: " + "; ".join(e.toString() for e in view.errors()))

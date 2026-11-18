@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 src = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "out/ingest/records/DC0382IU"
 start = float(sys.argv[2]) if len(sys.argv) > 2 else 7000.0
 seconds = float(sys.argv[3]) if len(sys.argv) > 3 else 600.0
-dst = Path(sys.argv[4]) if len(sys.argv) > 4 else ROOT / "out/ingest/records/DC0382IU_10min"
+dst = Path(sys.argv[4]) if len(sys.argv) > 4 else ROOT / "out/ingest/cuts/DC0382IU_10min"
 
 meta = json.loads((src / "meta.json").read_text(encoding="utf-8"))
 fs = float(meta["fs"])

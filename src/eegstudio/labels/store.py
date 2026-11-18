@@ -19,6 +19,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .doctor import DoctorLine, categories_of, category_counts, doctor_lines
 from .rules import Candidate, default_rules, doctor_candidates, markers_from_log
 
 TRACKS = ("doctor", "model", "manual", "final")
@@ -58,6 +59,8 @@ class LabelStore:
         self._redo: list[dict] = []
         self._load_audit()
         self._doctor_cache: list[Candidate] | None = None
+        self._lines_cache: list[DoctorLine] | None = None
+        self.state.setdefault("view", dict(hidden_categories=None))  # display preference of the doctor marks (not a labelling decision: no audit entry)
 
     # ------------------------------------------------------------------ persistence
     def _save(self) -> None:
@@ -140,11 +143,64 @@ class LabelStore:
     def set_doctor_log(self, log: list[dict]) -> None:
         self._log = list(log)
         self._doctor_cache = None
+        self._lines_cache = None
+
+    # ------------------------------------------------------------------ the doctor's marks (lines)
+    def doctor_lines(self) -> list[DoctorLine]:
+        if self._lines_cache is None:
+            self._lines_cache = doctor_lines(self._log, self.rules)
+        return self._lines_cache
+
+    def categories(self) -> list[dict]:
+        """Categories with their count and whether they are shown (the person's choice, else the category default)."""
+        hidden = self.state["view"].get("hidden_categories")
+        counts = category_counts(self.doctor_lines())
+        out = []
+        for c in categories_of(self.rules):
+            shown = (c["id"] not in hidden) if hidden is not None else not c.get("hidden", False)
+            out.append(dict(id=c["id"], name=c["name"], color=c["color"], shown=shown, count=counts.get(c["id"], 0)))
+        return out
+
+    def set_category_shown(self, cid: str, shown: bool) -> None:
+        cats = self.categories()
+        if cid not in {c["id"] for c in cats}:
+            raise LabelError("没有这个类别")
+        hidden = {c["id"] for c in cats if not c["shown"]}
+        (hidden.discard if shown else hidden.add)(cid)
+        self.state["view"]["hidden_categories"] = sorted(hidden)
+        self._save()
+
+    def visible_lines(self) -> list[DoctorLine]:
+        shown = {c["id"] for c in self.categories() if c["shown"]}
+        return [d for d in self.doctor_lines() if d.category in shown]
+
+    def candidate_for_line(self, line_id: str) -> str | None:
+        """The doctor candidate a mark belongs to (the onset line is the candidate; the paired end line belongs to it), else None."""
+        for c in self.doctor_candidates():
+            if c.id == line_id or c.meta.get("end_marker") == line_id:
+                return c.id
+        return None
+
+    def line_items(self) -> list[dict]:
+        """The visible marks as drawable items. An onset / end line that belongs to a candidate carries that candidate's decision status."""
+        cols = {c["id"]: c for c in self.categories()}
+        cand_status = {}
+        for c in self.doctor_candidates():
+            st = "covered" if self.covered_by(c) else self.status_of(c.id)
+            cand_status[c.id] = st
+            if c.meta.get("end_marker"):
+                cand_status[c.meta["end_marker"]] = st
+        out = []
+        for d in self.visible_lines():
+            out.append(dict(id=d.id, track="doctor", kind="line", start=d.time, end=None, text=d.text, status=cand_status.get(d.id, "info"), score=None, uncertain=d.uncertain, badge="",
+                            editable=False, category=d.category, color=cols[d.category]["color"], categoryName=cols[d.category]["name"], candidate=d.id in cand_status))
+        return out
 
     def set_rules(self, rules: dict) -> None:
         """Refresh the doctor candidates with another rule set. Decisions and final events are kept (they are independent objects)."""
         self.state["rules"] = rules
         self._doctor_cache = None
+        self._lines_cache = None
         self._save()
 
     def set_model_candidates(self, cands: list[Candidate], run: dict | None = None) -> None:
@@ -521,20 +577,30 @@ class LabelStore:
         return f"{int(h):02d}:{int(m):02d}:{s:04.1f}"
 
     def track_items(self, tracks=TRACKS) -> list[dict]:
-        """Everything to draw, per track. Hidden: the model track in blind mode."""
+        """Everything to draw, per track. The doctor track is the marks (vertical lines); hidden: the model track in blind mode."""
+        out = list(self.line_items()) if "doctor" in tracks else []
+        out += self.candidate_items(tuple(t for t in tracks if t != "doctor"))
+        if "final" in tracks:
+            out += self.final_items()
+        return sorted(out, key=lambda d: (d["start"] if d["start"] is not None else d["end"]))
+
+    def candidate_items(self, tracks=("doctor", "model", "manual")) -> list[dict]:
         out = []
-        for c in self.doctor_candidates() if "doctor" in tracks else []:
-            out.append(self._item(c, self.covered_by(c)))
+        if "doctor" in tracks:
+            out += [self._item(c, self.covered_by(c)) for c in self.doctor_candidates()]
         if "model" in tracks and not self.blind:
             out += [self._item(c, None) for c in self.model_candidates]
         if "manual" in tracks:
             out += [self._item(c, None, editable=True) for c in self.draft_candidates()]
-        if "final" in tracks:
-            for f in self.state["finals"].values():
-                out.append(dict(id=f["id"], track="final", kind=f["kind"], start=f["start"], end=f["end"], text=f["note"] or f["provenance"].get("text", "") if f.get("provenance") else f["note"],
-                                status="accepted", score=None, uncertain=False, badge="model_auto" if f["decision_source"] == "model_auto" else "", editable=True,
-                                pairing=f["pairing"], by=f["by"], at=f["at"], sources=f["sources"]))
-        return sorted(out, key=lambda d: (d["start"] if d["start"] is not None else d["end"]))
+        return out
+
+    def final_items(self) -> list[dict]:
+        out = []
+        for f in self.state["finals"].values():
+            out.append(dict(id=f["id"], track="final", kind=f["kind"], start=f["start"], end=f["end"], text=f["note"] or f["provenance"].get("text", "") if f.get("provenance") else f["note"],
+                            status="accepted", score=None, uncertain=False, badge="model_auto" if f["decision_source"] == "model_auto" else "", editable=True,
+                            pairing=f["pairing"], by=f["by"], at=f["at"], sources=f["sources"]))
+        return out
 
     def _item(self, c: Candidate, covered: str | None, editable: bool = False) -> dict:
         st = "covered" if covered else self.status_of(c.id)
@@ -542,7 +608,8 @@ class LabelStore:
                     channels=list(c.channels), covered_by=covered)
 
     def queue(self, tracks=("doctor", "model", "manual"), sort: str = "time", include_judged: bool = False) -> list[dict]:
-        items = [i for i in self.track_items(tracks) if i["status"] in (("pending", "uncertain", "rejected", "accepted") if include_judged else ("pending", "uncertain"))]
+        items = [i for i in self.candidate_items(tracks) if i["status"] in (("pending", "uncertain", "rejected", "accepted") if include_judged else ("pending", "uncertain"))]
+        items.sort(key=lambda d: d["start"] if d["start"] is not None else d["end"])
         if sort == "score":
             items.sort(key=lambda i: -(i["score"] if i["score"] is not None else -1))
         return items

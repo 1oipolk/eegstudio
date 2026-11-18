@@ -285,3 +285,18 @@ def test_jump_next_bad_cursor_selection_labels_and_overview(vm):
     vm.set_cursor(None)
     assert vm.render(400, 380).panes[0].cursor_x is None
     assert "split" in pk.status and "时间:链接" in pk.status
+
+
+def test_dense_doctor_marks_cross_the_waveform_only_when_important(vm):
+    from eegstudio.viewer_core.viewmodel import LabelItem
+    stim = [LabelItem("doctor", 5.0 + i * 0.4, None, "Stim", "info", id=f"s{i}", kind="line", color="#2f7fb0", category="stim") for i in range(80)]
+    vm.labels = stim + [LabelItem("doctor", 30.0, None, "Sezure--on", "pending", id="o", kind="line", color="#d0364a", category="onset")]
+    geo = {g["id"]: g for g in vm.render(700, 570).panes[0].labels}
+    assert geo["o"]["through"] is True and geo["s0"]["through"] is False  # 81 marks in view: the stimulation marks stay in the lane
+    assert geo["s0"]["room"] > 0 and all(g["room"] > 0 for g in geo.values())
+    vm.labels = [LabelItem("doctor", 5.0 + i, None, "Stim", "info", id=f"t{i}", kind="line", color="#2f7fb0", category="stim") for i in range(10)]
+    assert all(g["through"] for g in vm.render(700, 570).panes[0].labels)  # few marks: all of them are drawn through
+    vm.labels[3].selected = True
+    vm.labels += [LabelItem("doctor", 40.0 + i * 0.1, None, "x", "info", id=f"u{i}", kind="line", category="other") for i in range(70)]
+    geo = {g["id"]: g for g in vm.render(700, 570).panes[0].labels}
+    assert geo["t3"]["through"] is True and geo["t4"]["through"] is False  # a selected mark always crosses

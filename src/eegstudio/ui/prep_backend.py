@@ -252,6 +252,14 @@ class PrepBackend(QObject):
         self._message = "已取消（没有改动已有结果）"
         self._changed()
 
+    def rebind(self, session: PrepSession) -> None:
+        """Another record: its parameter table, result and checks."""
+        self.session = session
+        self._param_errors.clear()
+        self._message = ""
+        self._refresh()
+        self.changed.emit()
+
     def report_error(self, msg: str) -> None:
         self._message = msg
         self.changed.emit()

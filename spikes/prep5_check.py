@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from eegstudio.ui import wave_item  # noqa: E402
 from eegstudio.ui.app import open_app  # noqa: E402
 
-REC = ROOT / "out/ingest/records/DC0382IU_10min"
+REC = ROOT / "out/ingest/cuts/DC0382IU_10min"
 WORK = ROOT / "out/prep_work/cut"
 OUT = ROOT / "out"
 results = []
@@ -170,7 +170,7 @@ def main():
     click(view, find(root, "compareButton"))
     pump(app, 1.0)
     pages = find(root, "pages")
-    check("'compare with previous' opens the viewer on S3 | S4", pages.property("currentIndex") == 1 and list(be.vm.pane_keys) == ["S3", "S4"], f"{list(be.vm.pane_keys)}")
+    check("'compare with previous' opens the viewer on S3 | S4", pages.property("currentIndex") == 2 and list(be.vm.pane_keys) == ["S3", "S4"], f"{list(be.vm.pane_keys)}")
     be.vm.jump_to(300.0, span=60.0)
     be.refresh()
     ok = pump_until(app, lambda: not be._pending and be._pane_info and all(p["notice"] == "" for p in be._pane_info), 90)
@@ -183,7 +183,7 @@ def main():
     check("both panes draw the step snapshots", ok and int((region < 200).any(axis=2).sum()) > 2000, f"{[p['title'] for p in be._pane_info]}")
 
     # E. editing makes the result stale; another order changes the step list after a new run
-    pages.setProperty("currentIndex", 0)
+    pages.setProperty("currentIndex", 1)
     pump(app, 0.3)
     prep.setParam("processing.highpass_hz", 1.0)
     pump(app, 0.2)

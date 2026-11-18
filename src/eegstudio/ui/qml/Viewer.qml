@@ -21,6 +21,8 @@ Rectangle {
         else if (e.key === Qt.Key_Home) backend.fitAll()
         else if (e.key === Qt.Key_BraceLeft) backend.nextBad(-1)
         else if (e.key === Qt.Key_BraceRight) backend.nextBad(1)
+        else if (e.key === Qt.Key_Comma) labels.nextLine(-1)
+        else if (e.key === Qt.Key_Period) labels.nextLine(1)
         else if (e.key === Qt.Key_BracketLeft) labels.selectNext(-1)
         else if (e.key === Qt.Key_BracketRight) labels.selectNext(1)
         else if (e.key === Qt.Key_S && !(e.modifiers & Qt.ControlModifier)) labels.flagAtCursor("start")
@@ -58,12 +60,14 @@ Rectangle {
                 Rectangle {
                     objectName: "lab_" + modelData.id
                     x: modelData.x; y: modelData.lane * root.laneH + 1
-                    width: modelData.flag ? 5 : Math.max(modelData.w, 3); height: root.laneH - 2
+                    width: modelData.kind === "line" ? (modelData.selected ? 4 : 2) : modelData.flag ? 5 : Math.max(modelData.w, 3); height: root.laneH - 2
                     color: modelData.color
                     opacity: modelData.status === "rejected" || modelData.status === "covered" ? 0.3 : modelData.status === "pending" || modelData.status === "uncertain" ? 0.72 : 0.95
-                    border.width: modelData.selected ? 2 : modelData.status === "uncertain" ? 1 : 0; border.color: modelData.selected ? "#101820" : "#ffd24d"
-                    Text { visible: parent.width > 30; anchors.verticalCenter: parent.verticalCenter; x: 3; width: parent.width - 6
+                    border.width: modelData.kind === "line" ? 0 : modelData.selected ? 2 : modelData.status === "uncertain" ? 1 : 0; border.color: modelData.selected ? "#101820" : "#ffd24d"
+                    Text { visible: modelData.kind !== "line" && parent.width > 30; anchors.verticalCenter: parent.verticalCenter; x: 3; width: parent.width - 6
                         elide: Text.ElideRight; font.pixelSize: 10; color: "white"; text: (modelData.badge === "model_auto" ? "⚙ " : "") + modelData.text }
+                    Text { visible: modelData.kind === "line" && modelData.room > 26; anchors.verticalCenter: parent.verticalCenter; x: 5; width: Math.min(modelData.room - 8, 170)
+                        elide: Text.ElideRight; font.pixelSize: 10; font.bold: modelData.selected; color: modelData.color; text: modelData.text }
                     MouseArea { anchors.fill: parent; anchors.margins: -2; onClicked: labels.select(modelData.id) }
                 }
             }
@@ -86,9 +90,10 @@ Rectangle {
             WaveItem { objectName: "wave_" + pane.index + "_1"; anchors.fill: parent; opacity: 0.8 }
             // label spans tinted over all channels, with an edge line at each end
             Repeater { model: pane.info ? pane.info.labels : []
-                Item { x: modelData.x; width: Math.max(modelData.w, 1); height: plot.height
+                Item { visible: modelData.through !== false; x: modelData.x; width: Math.max(modelData.w, 1); height: plot.height
                     Rectangle { anchors.fill: parent; visible: !modelData.flag; color: modelData.color; opacity: modelData.selected ? 0.18 : modelData.status === "rejected" || modelData.status === "covered" ? 0.03 : 0.08 }
-                    Rectangle { width: 1; height: parent.height; color: modelData.color; opacity: 0.7 }
+                    Rectangle { x: modelData.kind === "line" && modelData.selected ? -1 : 0; width: modelData.kind === "line" && modelData.selected ? 3 : 1; height: parent.height; color: modelData.color
+                        opacity: modelData.kind === "line" ? (modelData.selected ? 0.95 : 0.6) : 0.7 }
                     Rectangle { x: parent.width - 1; visible: !modelData.flag; width: 1; height: parent.height; color: modelData.color; opacity: 0.7 }
                 }
             }
@@ -206,10 +211,11 @@ Rectangle {
             Rectangle { objectName: "drawer"; Layout.fillHeight: true; Layout.preferredWidth: 300; Layout.maximumWidth: 300; clip: true; color: "#f7f9fb"
                 ColumnLayout { anchors.fill: parent; spacing: 0
                     TabBar { id: tabs; objectName: "tabs"; Layout.fillWidth: true
-                        TabButton { text: "坏道"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 60 }
-                        TabButton { text: "通道"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 60 }
-                        TabButton { text: "分析"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 70 }
-                        TabButton { objectName: "judgeTab"; text: "判读"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 70 }
+                        TabButton { text: "坏道"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 56 }
+                        TabButton { text: "通道"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 56 }
+                        TabButton { text: "分析"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 56 }
+                        TabButton { objectName: "judgeTab"; text: "判读"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 56 }
+                        TabButton { objectName: "doctorTab"; text: "医生"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 56 }
                     }
                     StackLayout { Layout.fillWidth: true; Layout.fillHeight: true; currentIndex: tabs.currentIndex
                         // bad stretches
@@ -357,7 +363,7 @@ Rectangle {
                                         property string key: labels.selected.id + "|" + labels.selected.startText + "|" + labels.selected.endText
                                         onKeyChanged: { startField.text = labels.selected.startText ? labels.selected.startText : ""; endField.text = labels.selected.endText ? labels.selected.endText : "" }
                                         Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 12; font.bold: true; color: "#243746"
-                                            text: (labels.selected.trackName ? labels.selected.trackName : "") + " · " + (labels.selected.statusText ? labels.selected.statusText : "") + (labels.selected.badge === "model_auto" ? " · ⚙ 模型自动" : "") }
+                                            text: (labels.selected.trackName ? labels.selected.trackName : "") + (labels.selected.categoryName ? " · " + labels.selected.categoryName : "") + " · " + (labels.selected.statusText ? labels.selected.statusText : "") + (labels.selected.badge === "model_auto" ? " · ⚙ 模型自动" : "") }
                                         Text { visible: labels.selected.text !== ""; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#5a6b7c"; text: labels.selected.text ? labels.selected.text : "" }
                                         Row { spacing: 4
                                             CL { text: "起"; anchors.verticalCenter: parent.verticalCenter }
@@ -366,10 +372,10 @@ Rectangle {
                                             CT { id: endField; objectName: "endField"; width: 92; selectByMouse: true } }
                                         CT { id: noteField; objectName: "noteField"; width: parent.width; placeholderText: "备注（可选）"; selectByMouse: true }
                                         Flow { width: parent.width; spacing: 4
-                                            CB { objectName: "acceptButton"; text: "接受为最终"; visible: labels.selected.track !== "final"; enabled: labels.selected.status !== "accepted" && labels.selected.status !== "covered"; onClicked: labels.accept(startField.text, endField.text, noteField.text) }
-                                            CB { objectName: "rejectButton"; text: "拒绝"; visible: labels.selected.track !== "final"; enabled: labels.selected.status !== "accepted"; onClicked: labels.reject(noteField.text) }
-                                            CB { text: "不确定"; visible: labels.selected.track !== "final"; enabled: labels.selected.status !== "accepted"; onClicked: labels.markUncertain(noteField.text) }
-                                            CB { text: "恢复待判读"; visible: labels.selected.track !== "final" && (labels.selected.status === "rejected" || labels.selected.status === "uncertain" || labels.selected.status === "accepted"); onClicked: labels.resetSelected() }
+                                            CB { objectName: "acceptButton"; text: "接受为最终"; visible: labels.selected.judgeable === true; enabled: labels.selected.status !== "accepted" && labels.selected.status !== "covered"; onClicked: labels.accept(startField.text, endField.text, noteField.text) }
+                                            CB { objectName: "rejectButton"; text: "拒绝"; visible: labels.selected.judgeable === true; enabled: labels.selected.status !== "accepted"; onClicked: labels.reject(noteField.text) }
+                                            CB { text: "不确定"; visible: labels.selected.judgeable === true; enabled: labels.selected.status !== "accepted"; onClicked: labels.markUncertain(noteField.text) }
+                                            CB { text: "恢复待判读"; visible: labels.selected.judgeable === true && (labels.selected.status === "rejected" || labels.selected.status === "uncertain" || labels.selected.status === "accepted"); onClicked: labels.resetSelected() }
                                             CB { objectName: "saveBounds"; text: "保存边界"; visible: labels.selected.editable === true; onClicked: labels.editSelected(startField.text, endField.text) }
                                             CB { text: "起=游标"; visible: labels.selected.editable === true; onClicked: labels.setBoundaryToCursor("start") }
                                             CB { text: "止=游标"; visible: labels.selected.editable === true; onClicked: labels.setBoundaryToCursor("end") }
@@ -377,7 +383,7 @@ Rectangle {
                                             CB { text: "起 +0.5s"; visible: labels.selected.editable === true; onClicked: labels.nudge("start", 0.5) }
                                             CB { text: "止 −0.5s"; visible: labels.selected.editable === true; onClicked: labels.nudge("end", -0.5) }
                                             CB { text: "止 +0.5s"; visible: labels.selected.editable === true; onClicked: labels.nudge("end", 0.5) }
-                                            CB { objectName: "pairButton"; text: "与下一个终点配对"; visible: labels.selected.kind === "start" && labels.selected.track !== "final"; onClicked: labels.pairWithNextEnd() }
+                                            CB { objectName: "pairButton"; text: "与下一个终点配对"; visible: labels.selected.kind === "start" && labels.selected.judgeable === true; onClicked: labels.pairWithNextEnd() }
                                             CB { text: "删除草稿"; visible: labels.selected.track === "manual"; onClicked: labels.deleteDraft() }
                                             CB { objectName: "revokeButton"; text: "撤销这条最终事件"; visible: labels.selected.track === "final"; onClicked: labels.revoke(labels.selected.id) }
                                             CB { text: "取消配对"; visible: labels.selected.track === "final" && labels.selected.kind === "span"; onClicked: labels.unpair(labels.selected.id) }
@@ -438,6 +444,37 @@ Rectangle {
                                 Repeater { model: labels.audit
                                     Text { width: judgeCol.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#41546a"; text: modelData.at + " " + modelData.who + "：" + modelData.text + (modelData.blind ? "（盲评中）" : "") } }
                             }
+                        }
+
+                        // the doctor's marks: a list that follows the waveform (and the other way round)
+                        ColumnLayout { objectName: "doctorTabContent"; spacing: 3
+                            Flow { Layout.fillWidth: true; Layout.margins: 4; spacing: 4
+                                CB { objectName: "prevLine"; text: "◀ ,"; onClicked: labels.nextLine(-1) }
+                                CB { objectName: "nextLine"; text: ". ▶"; onClicked: labels.nextLine(1) }
+                                CK { objectName: "onlyView"; text: "仅当前视图"; checked: labels.doctorOnlyView; onToggled: { labels.setDoctorOnlyView(checked); checked = Qt.binding(function() { return labels.doctorOnlyView }) } }
+                                CT { objectName: "lineSearch"; implicitWidth: 120; placeholderText: "搜索文字/类别"; onTextEdited: labels.setDoctorSearch(text) }
+                            }
+                            Flow { Layout.fillWidth: true; Layout.leftMargin: 4; Layout.rightMargin: 4; spacing: 2
+                                Repeater { model: labels.doctorCategories
+                                    CK { objectName: "cat_" + modelData.id; visible: modelData.count > 0; implicitWidth: 138; text: modelData.name + " " + modelData.count; checked: modelData.shown; font.pixelSize: 10
+                                        enabled: modelData.count > 0
+                                        contentItem: Row { spacing: 3; leftPadding: parent.indicator ? parent.indicator.width + 4 : 0
+                                            Rectangle { width: 9; height: 9; y: 5; radius: 2; color: modelData.color }
+                                            Text { font.pixelSize: 10; color: modelData.count > 0 ? "#243746" : "#9aa7b4"; text: modelData.name + " " + modelData.count; elide: Text.ElideRight } }
+                                        onToggled: { labels.setCategoryShown(modelData.id, checked); checked = Qt.binding(function() { return modelData.shown }) } } }
+                            }
+                            ListView { id: lineView; objectName: "lineView"; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; model: labels.doctorLines
+                                onCountChanged: if (labels.doctorLineIndex >= 0) positionViewAtIndex(labels.doctorLineIndex, ListView.Contain)
+                                Connections { target: labels; function onChanged() { if (labels.doctorLineIndex >= 0) lineView.positionViewAtIndex(labels.doctorLineIndex, ListView.Contain) } }
+                                delegate: Rectangle { objectName: "line_" + modelData.id; width: lineView.width; height: 34; color: modelData.selected ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "#eef2f5"
+                                    Rectangle { width: 5; height: parent.height; color: modelData.color }
+                                    Text { x: 10; y: 3; font.pixelSize: 11; color: "#243746"; font.bold: modelData.selected; width: parent.width - 14; elide: Text.ElideRight; text: modelData.timeText + "  " + modelData.text }
+                                    Text { x: 10; y: 18; font.pixelSize: 10; color: "#6b7a89"; width: parent.width - 14; elide: Text.ElideRight
+                                        text: modelData.categoryName + (modelData.candidate ? " · 候选：" + modelData.statusText : "") + (modelData.uncertain ? " · 疑似" : "") }
+                                    MouseArea { anchors.fill: parent; onClicked: labels.jumpToLine(modelData.id) } }
+                                Text { visible: labels.doctorLines.length === 0; anchors.centerIn: parent; font.pixelSize: 11; color: "#6b7a89"; text: "没有医生标记（或类别被隐藏）" } }
+                            Text { Layout.fillWidth: true; Layout.margins: 4; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"
+                                text: "医生写的是标记点而不是起止段：波形上每个标记画成一条竖线，颜色是自动判断的类别。点列表跳转到波形，点波形上的标记在这里高亮；“发作起点词/终点词”同时是判读候选。" }
                         }
                     }
                 }

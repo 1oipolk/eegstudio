@@ -28,6 +28,8 @@ LAYER_COLORS = ["#286579", "#d9822b"]
 CLIP_ROWS = 0.9  # a trace is cut at this fraction of its own row height, centred on the row (0.45 row each way)
 MODES = ("single", "split", "overlay", "diff")
 ICA_KINDS = ("ica", "ica_clean")
+MAX_THROUGH_MARKS = 60
+IMPORTANT_MARKS = ("onset", "end", "start")
 
 
 @dataclass
@@ -42,6 +44,8 @@ class LabelItem:
     selected: bool = False
     badge: str = ""  # "model_auto" for a final event decided by a model
     editable: bool = False
+    color: str = ""  # overrides the track colour (doctor marks: the category colour)
+    category: str = ""
 
 
 @dataclass
@@ -308,9 +312,16 @@ class ViewModel:
                 continue
             x0, x1 = (a - vp.t0) / vp.span * width, (b - vp.t0) / vp.span * width
             out.append(dict(id=lab.id, track=lab.track, lane=LANES.index(lab.track) if lab.track in LANES else 0, x=x0, w=max(x1 - x0, 0.0), flag=lab.end is None,
-                            color=TRACK_COLORS.get(lab.track, "#667789"), text=lab.text, status=lab.status, trackName=TRACK_NAMES.get(lab.track, lab.track),
+                            color=lab.color or TRACK_COLORS.get(lab.track, "#667789"), text=lab.text, status=lab.status, trackName=TRACK_NAMES.get(lab.track, lab.track),
                             kind=lab.kind or ("span" if lab.end is not None else "start"), selected=lab.selected, badge=lab.badge, editable=lab.editable, start=lab.start,
-                            end=lab.end if lab.end is not None else lab.start))
+                            end=lab.end if lab.end is not None else lab.start, category=lab.category, room=width))
+        # doctor marks are thin lines: their text may only use the room up to the next mark of that lane
+        marks = sorted((o for o in out if o["track"] == "doctor"), key=lambda o: o["x"])
+        for cur, nxt in zip(marks, marks[1:] + [None]):
+            cur["room"] = (nxt["x"] if nxt else width) - cur["x"]
+        dense = len(marks) > MAX_THROUGH_MARKS  # a forest of lines through the waveform hides the waveform: then only the important marks cross it (all stay in the lane)
+        for o in out:
+            o["through"] = not (dense and o["track"] == "doctor" and o["category"] not in IMPORTANT_MARKS and not o["selected"])
         return out
 
     # ------------------------------------------------------------------ rendering

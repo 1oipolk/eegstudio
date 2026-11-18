@@ -78,7 +78,10 @@ class LabelBackend(QObject):
         self.record_path, self.record_kind, self.masks_path = record_path, record_kind, masks_path
         self.cache_dir = Path(cache_dir)
         self.store.operator = operator
-        self._selected: str = ""
+        self._selected: str = ""  # what the inspector shows (a candidate, a final event, or a plain doctor mark)
+        self._line: str = ""  # the doctor mark that was clicked (highlighted in the list and on the waveform)
+        self._only_view, self._search = False, ""
+        viewer.paneInfoChanged.connect(self._view_moved)
         self._filter, self._sort = "全部", "time"
         self._message = ""
         self._snap: dict = {}
@@ -96,39 +99,78 @@ class LabelBackend(QObject):
         self._restore_scan()
         self._refresh()
 
+    def rebind(self, store: LabelStore, record_path: str, masks_path: str | None, cache_dir) -> None:
+        """Another record: its labels, its detector cache and masks."""
+        operator = self.store.operator
+        self.store, self.record_path, self.masks_path, self.cache_dir = store, record_path, masks_path, Path(cache_dir)
+        self.store.operator = operator
+        self._selected, self._line, self._message = "", "", ""
+        self._scan = None
+        self._restore_scan()
+        self._refresh()
+        self.changed.emit()
+
     # ------------------------------------------------------------------ snapshot
     def _refresh(self) -> None:
         try:
             st = self.store
             q = st.queue(TRACK_FILTERS[self._filter], self._sort, include_judged=False)
             items = st.track_items()
-            sel = next((i for i in items if i["id"] == self._selected), None)
+            cand = st.candidate_items() + st.final_items()
+            sel = next((i for i in cand if i["id"] == self._selected), None) or next((i for i in items if i["id"] == self._selected), None)
             self._snap = dict(
                 queue=[self._row(i) for i in q], selected=self._row(sel) if sel else {}, pending=len(st.pending()), status=SEIZURE_TEXT[st.seizure_status()],
                 finals=[self._row(i) for i in items if i["track"] == "final"], audit=[dict(at=e["at"][11:19], who=e["operator"], text=e["summary"] or e["action"], blind=not e["model_visible"])
                                                                                       for e in reversed(st.audit()[-40:])],
-                review=st.review_complete, blind=st.blind, auto=dict(st.model_auto), can_undo=st.can_undo, can_redo=st.can_redo)
+                review=st.review_complete, blind=st.blind, auto=dict(st.model_auto), can_undo=st.can_undo, can_redo=st.can_redo,
+                categories=st.categories(), lines_all=st.line_items())
             self._sync_viewer(items)
+            self._lines()
         except Exception as e:  # pragma: no cover - defensive: never raise from a getter's data path
             self._message = f"刷新失败：{type(e).__name__}: {e}"
+
+    def _lines(self) -> None:
+        """The doctor list: visible categories, optionally only the marks inside the left pane's view, optionally filtered by text."""
+        vp = self.viewer.vm.vp(0)
+        needle = self._search.strip().lower()
+        rows = []
+        for i in self._snap.get("lines_all", []):
+            if self._only_view and not (vp.t0 <= i["start"] <= vp.t1):
+                continue
+            if needle and needle not in i["text"].lower() and needle not in i["categoryName"].lower():
+                continue
+            rows.append(dict(self._row(i), selected=i["id"] == self._line))
+        self._snap["lines"] = rows
+        self._snap["line_index"] = next((k for k, r in enumerate(rows) if r["selected"]), -1)
+
+    def _view_moved(self) -> None:
+        if self._only_view:
+            self._lines()
+            self.changed.emit()
 
     def _row(self, i: dict) -> dict:
         s, e = i["start"], i["end"]
         t = i["start"] if i["start"] is not None else i["end"]
-        return dict(id=i["id"], track=i["track"], trackName=TRACK_NAMES.get(i["track"], i["track"]), color=TRACK_COLORS.get(i["track"], "#667789"), kind=i["kind"],
-                    startText=fmt_time(s), endText=fmt_time(e), time=t, label=(f"{fmt_time(s)} – {fmt_time(e)}" if i["kind"] == "span" else f"起 {fmt_time(s)}" if i["kind"] == "start"
-                                                                                  else f"止 {fmt_time(e)}"),
-                    status=i["status"], statusText=STATUS_TEXT.get(i["status"], i["status"]), score=-1.0 if i.get("score") is None else float(i["score"]), text=i.get("text", ""),
-                    channels=len(i.get("channels", [])), uncertain=bool(i.get("uncertain")), badge=i.get("badge", ""), editable=bool(i.get("editable")))
+        if i["kind"] == "line":
+            label = f"{fmt_time(t)}  {i['text']}"
+        else:
+            label = (f"{fmt_time(s)} – {fmt_time(e)}" if i["kind"] == "span" else f"起 {fmt_time(s)}" if i["kind"] == "start" else f"止 {fmt_time(e)}")
+        return dict(id=i["id"], track=i["track"], trackName=TRACK_NAMES.get(i["track"], i["track"]), color=i.get("color") or TRACK_COLORS.get(i["track"], "#667789"), kind=i["kind"],
+                    startText=fmt_time(s), endText=fmt_time(e), time=t, timeText=fmt_time(t), label=label, status=i["status"], statusText=STATUS_TEXT.get(i["status"], i["status"]),
+                    score=-1.0 if i.get("score") is None else float(i["score"]), text=i.get("text", ""), channels=len(i.get("channels", [])), uncertain=bool(i.get("uncertain")),
+                    badge=i.get("badge", ""), editable=bool(i.get("editable")), judgeable=i["track"] != "final" and i["status"] != "info", category=i.get("category", ""),
+                    categoryName=i.get("categoryName", ""), candidate=bool(i.get("candidate")))
 
     def _sync_viewer(self, items: list[dict]) -> None:
         labs = []
         for i in items:
             s, e = i["start"], i["end"]
+            sel = i["id"] == self._selected or i["id"] == self._line
+            common = dict(id=i["id"], selected=sel, badge=i.get("badge", ""), editable=bool(i.get("editable")), color=i.get("color", ""), category=i.get("category", ""))
             if s is None:  # end-only flag at the end time
-                labs.append(LabelItem(i["track"], e, None, i["text"], i["status"], i["id"], "end", i["id"] == self._selected, i.get("badge", ""), bool(i.get("editable"))))
+                labs.append(LabelItem(i["track"], e, None, i["text"], i["status"], kind="end", **common))
             else:
-                labs.append(LabelItem(i["track"], s, e, i["text"], i["status"], i["id"], i["kind"], i["id"] == self._selected, i.get("badge", ""), bool(i.get("editable"))))
+                labs.append(LabelItem(i["track"], s, e, i["text"], i["status"], kind=i["kind"], **common))
         self.viewer.vm.labels = labs
         self.viewer.refresh()
 
@@ -154,6 +196,22 @@ class LabelBackend(QObject):
     @pyqtProperty("QVariantList", notify=changed)
     def queue(self):
         return self._g("queue", [])
+
+    @pyqtProperty("QVariantList", notify=changed)
+    def doctorLines(self):
+        return self._g("lines", [])
+
+    @pyqtProperty("QVariantList", notify=changed)
+    def doctorCategories(self):
+        return self._g("categories", [])
+
+    @pyqtProperty(int, notify=changed)
+    def doctorLineIndex(self):
+        return self._g("line_index", -1)
+
+    @pyqtProperty(bool, notify=changed)
+    def doctorOnlyView(self):
+        return self._only_view
 
     @pyqtProperty("QVariantMap", notify=changed)
     def selected(self):
@@ -247,6 +305,11 @@ class LabelBackend(QObject):
         self.store.operator = v
         self.changed.emit()
 
+    def _focus(self, t: float) -> None:
+        """Centre the view on t; when the view is wider than two minutes (the whole record, typically) zoom in to two minutes so that the mark can be seen."""
+        vm = self.viewer.vm
+        vm.jump_to(t, span=min(vm.vp(0).span, 120.0))
+
     # ------------------------------------------------------------------ queue and selection
     @pyqtSlot(str)
     def setFilter(self, name):
@@ -261,8 +324,53 @@ class LabelBackend(QObject):
 
     @pyqtSlot(str)
     def select(self, cid):
-        self._selected = cid
+        """Select by id (a click on a lane mark, a list row, a queue row): a mark that belongs to a candidate selects the candidate."""
+        owner = self.store.candidate_for_line(cid)
+        self._line = cid if any(i["id"] == cid for i in self._snap.get("lines_all", [])) else ""
+        self._selected = owner or cid
         self._changed()
+
+    @pyqtSlot(str, bool)
+    def setCategoryShown(self, cid, shown):
+        try:
+            self.store.set_category_shown(cid, shown)
+        except LabelError as e:
+            self._message = str(e)
+        self._changed()
+
+    @pyqtSlot(bool)
+    def setDoctorOnlyView(self, on):
+        self._only_view = bool(on)
+        self._changed()
+
+    @pyqtSlot(str)
+    def setDoctorSearch(self, text):
+        self._search = text
+        self._changed()
+
+    @pyqtSlot(str)
+    def jumpToLine(self, cid):
+        """A click on a list row: select, put the cursor on the mark and bring it to the middle of the view (the zoom stays)."""
+        row = next((r for r in self._g("lines", []) if r["id"] == cid), None)
+        if row is None:
+            return
+        self.viewer.vm.set_cursor(row["time"])
+        self._focus(row["time"])
+        self.select(cid)
+
+    @pyqtSlot(int)
+    def nextLine(self, direction):
+        rows = self._g("lines", [])
+        if not rows:
+            return
+        cur = self.viewer.vm.cursor if self.viewer.vm.cursor is not None else (self.viewer.vm.vp(0).t0 + self.viewer.vm.vp(0).t1) / 2
+        if self._line:
+            cur = next((r["time"] for r in rows if r["id"] == self._line), cur)
+        pool = [r for r in rows if r["time"] > cur + 1e-6] if direction >= 0 else [r for r in reversed(rows) if r["time"] < cur - 1e-6]
+        if not pool:
+            self._changed("没有更多医生标记了")
+            return
+        self.jumpToLine(pool[0]["id"])
 
     @pyqtSlot(int)
     def selectNext(self, direction):
@@ -273,17 +381,15 @@ class LabelBackend(QObject):
         if nxt is None:
             self._changed("没有更多待判读的候选")
             return
-        self._selected = nxt["id"]
-        self.viewer.vm.jump_to(nxt["start"] if nxt["start"] is not None else nxt["end"])
-        self._changed()
+        self._focus(nxt["start"] if nxt["start"] is not None else nxt["end"])
+        self.select(nxt["id"])
 
     @pyqtSlot(str)
     def jumpTo(self, cid):
-        row = next((r for r in self._g("queue", []) + self._g("finals", []) if r["id"] == cid), None)
+        row = next((r for r in self._g("queue", []) + self._g("finals", []) + self._g("lines", []) if r["id"] == cid), None)
         if row:
-            self._selected = cid
-            self.viewer.vm.jump_to(row["time"])
-            self._changed()
+            self._focus(row["time"])
+            self.select(cid)
 
     # ------------------------------------------------------------------ judging
     @pyqtSlot(str, str, str)

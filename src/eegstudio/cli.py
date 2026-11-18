@@ -1,4 +1,4 @@
-"""Command line: ``eegstudio ingest-survey | ingest-confirm | ingest-extract | ingest-legacy | process | ablate | scan | app``."""
+"""Command line: ``eegstudio ingest-survey | ingest-confirm | ingest-extract | ingest-legacy | process | ablate | scan | project | batch | app``."""
 from __future__ import annotations
 
 import argparse
@@ -142,6 +142,29 @@ def _cmd_scan(a) -> int:
     return 0
 
 
+def _cmd_project(a) -> int:
+    from .project import Project
+    proj = Project(a.records, a.work)
+    rows = proj.table(a.type)
+    state = dict(none="未处理", fresh="已处理", stale="已过期", error="出错")
+    print(f"{len(rows)} records in {a.records}  (work folders in {a.work})")
+    print(f"{'id':<10}{'type':<18}{'fs':>6}{'hours':>7}{'ch':>4}  {'state':<8}{'pending':>8}  {'finals':>6}  onset-words  note")
+    for r in rows:
+        note = "" if r["processable"] else "no scalp leads (sEEG only): not processable"
+        note = note or ("no A1/A2" if not r["hasA1A2"] else "")
+        print(f"{r['id']:<10}{r['typeName']:<18}{r['fs']:>6.0f}{r['hours']:>7.2f}{r['channels']:>4}  {state.get(r['state'], r['state']):<8}{r['pending']:>8}  {r['finals']:>6}  {r['onsetWords']:>11}  {note}")
+    return 0
+
+
+def _cmd_batch(a) -> int:
+    from .project import Project, batch_process
+    proj = Project(a.records, a.work)
+    rep = batch_process(proj, a.ids, record_type=a.type, force=a.force, jobs=a.jobs, progress=lambda f, r: print(f"  {f * 100:5.1f}%  {r['id']:<10} " + (f"error: {r['error']}" if r.get("error") else r.get("skipped", f"{r.get('seconds', 0):.0f} s, {r.get('masks', 0)} masks, {r.get('pending', 0)} checks to confirm")), flush=True))
+    s = rep["summary"]
+    print(f"{s['processed']} processed, {s['skipped']} skipped, {s['failed']} failed; report: {Path(a.work) / 'batch_report.json'}")
+    return 1 if s["failed"] else 0
+
+
 def _cmd_app(a) -> int:  # pragma: no cover - needs a display
     from .ui.app import open_app
     app, view, *_ = open_app(a.record, a.work, operator=a.operator)
@@ -198,6 +221,19 @@ def main(argv=None) -> int:
     sc.add_argument("--threshold", type=float)
     sc.add_argument("--min-channels", type=int, default=0)
     sc.set_defaults(fn=_cmd_scan)
+    pj = sub.add_parser("project", help="list the extracted records of a folder (EEG and sEEG-file scalp records together) with their processing state")
+    pj.add_argument("records")
+    pj.add_argument("--work", required=True)
+    pj.add_argument("--type", choices=["eeg_only", "seeg_with_scalp", "seeg_only"])
+    pj.set_defaults(fn=_cmd_project)
+    bt = sub.add_parser("batch", help="process many records at once (any mix of types); resumable: records with a fresh result are skipped")
+    bt.add_argument("records")
+    bt.add_argument("--work", required=True)
+    bt.add_argument("--type", choices=["eeg_only", "seeg_with_scalp"])
+    bt.add_argument("--ids", nargs="*")
+    bt.add_argument("--force", action="store_true", help="process again even when the result is fresh")
+    bt.add_argument("--jobs", type=int, default=1, help="records processed in parallel (processes)")
+    bt.set_defaults(fn=_cmd_batch)
     ap = sub.add_parser("app", help="open the preprocessing + viewer window for a scalp record")
     ap.add_argument("record")
     ap.add_argument("--work", required=True, help="work folder for parameters, results and confirmations")
