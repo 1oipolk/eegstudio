@@ -15,17 +15,46 @@ MAX_STRIP_VERTICES = 65535
 class MinMaxPyramid:
     """Block-wise min/max of (channels, samples) data, each level ``factor`` times coarser than the previous one."""
 
-    def __init__(self, data: np.ndarray, fs: float, factor: int = 4, min_len: int = 2048):
+    def __init__(self, data: np.ndarray, fs: float, factor: int = 4, min_len: int = 2048, *, first_block: int = 1, scale=None,
+                 chunk: int = 1 << 22, levels: list | None = None):
+        """``data`` may be a float array (copied to float32) or an integer array / memmap that is NOT copied (level 0 is read in place).
+
+        ``scale`` (per channel) is applied to the min/max read from any level, e.g. the uV per ADC count of int16 data.
+        ``first_block``: smallest block stored as a derived level (e.g. 16 for multi-hour records keeps memory small; level 0 is read directly
+        when the view is zoomed in far enough). ``levels``: precomputed derived levels (from ``levels_state``) to skip the build.
+        """
         if data.ndim != 2:
             raise ValueError("data must be (channels, samples)")
-        if factor < 2:
-            raise ValueError("factor must be >= 2")
+        if factor < 2 or first_block < 1:
+            raise ValueError("factor must be >= 2 and first_block >= 1")
         self.fs = float(fs)
         self.samples = data.shape[1]
         self.factor = factor
-        data = np.asarray(data, np.float32)
+        if not np.issubdtype(data.dtype, np.integer):
+            data = np.asarray(data, np.float32)
+        self.scale = None if scale is None else np.asarray(scale, np.float32).reshape(-1, 1)
+        if self.scale is not None and self.scale.shape[0] != data.shape[0]:
+            raise ValueError("scale needs one value per channel")
         self.levels: list[tuple[int, np.ndarray, np.ndarray]] = [(1, data, data)]
+        if levels is not None:
+            self.levels.extend((int(b), lo, hi) for b, lo, hi in levels)
+            return
         block, lo, hi = 1, data, data
+        if first_block > 1:  # first derived level built chunk-wise straight from the (possibly memory-mapped) source
+            n, per = data.shape[1], max(first_block, (chunk // first_block) * first_block)
+            m = -(-n // first_block)
+            lo = np.empty((data.shape[0], m), data.dtype)
+            hi = np.empty((data.shape[0], m), data.dtype)
+            for a in range(0, n, per):
+                part = np.asarray(data[:, a:a + per])
+                pad = (-part.shape[1]) % first_block
+                if pad:
+                    part = np.pad(part, ((0, 0), (0, pad)), mode="edge")
+                r = part.reshape(part.shape[0], -1, first_block)
+                lo[:, a // first_block:a // first_block + r.shape[1]] = r.min(axis=2)
+                hi[:, a // first_block:a // first_block + r.shape[1]] = r.max(axis=2)
+            block = first_block
+            self.levels.append((block, lo, hi))
         while lo.shape[1] > min_len:
             pad = (-lo.shape[1]) % factor  # keep the partial last block: repeating the last value cannot change min/max
             if pad:
@@ -35,6 +64,10 @@ class MinMaxPyramid:
             hi = hi.reshape(hi.shape[0], -1, factor).max(axis=2)
             block *= factor
             self.levels.append((block, lo, hi))
+
+    def levels_state(self) -> list[tuple[int, np.ndarray, np.ndarray]]:
+        """The derived levels (everything except level 0), e.g. to cache on disk and pass back as ``levels=``."""
+        return list(self.levels[1:])
 
     @property
     def channels(self) -> int:
@@ -76,8 +109,11 @@ class MinMaxPyramid:
         # reduceat covers [a_i, a_{i+1}) (and [a_last, end)); the column's own end block b_i-1 can lie one block
         # beyond that, so fold it in explicitly. Equal consecutive starts give the single block, which is correct.
         last_block = b - base - 1
-        out_lo[:, cols] = np.minimum(np.minimum.reduceat(seg_lo, rel, axis=1), seg_lo[:, last_block])
-        out_hi[:, cols] = np.maximum(np.maximum.reduceat(seg_hi, rel, axis=1), seg_hi[:, last_block])
+        lo_cols = np.minimum(np.minimum.reduceat(seg_lo, rel, axis=1), seg_lo[:, last_block]).astype(np.float32)
+        hi_cols = np.maximum(np.maximum.reduceat(seg_hi, rel, axis=1), seg_hi[:, last_block]).astype(np.float32)
+        if self.scale is not None:
+            lo_cols, hi_cols = lo_cols * self.scale, hi_cols * self.scale
+        out_lo[:, cols], out_hi[:, cols] = lo_cols, hi_cols
         return out_lo, out_hi
 
 

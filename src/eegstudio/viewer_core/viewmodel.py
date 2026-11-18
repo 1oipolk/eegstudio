@@ -1,0 +1,381 @@
+"""The viewer's state and what it draws, without Qt. ``ViewModel.render(width, height)`` returns a ``Packet`` that the QML layer only displays.
+
+State: which source each pane shows (raw / step snapshots / final), pane mode (single | split | overlay | diff), linked or independent
+time/cursor/gain, channels (order, hidden, solo, gain), display options (auto/fixed gain, montage, band-pass/notch, bad-segment display),
+quality masks, label tracks, cursor and region selection.
+
+Two ways to get pixels (see ``source.py``): min/max envelopes from pyramids for any span, or real samples for spans up to
+``MAX_SAMPLE_SPAN_S`` (needed for step snapshots, display filters and montages). When a request cannot be met the pane carries a notice
+instead of a wrong picture.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from . import quality_view as qv
+from .display import DisplayFilter, apply_montage, montage_matrix, order_channels
+from .envelope import MAX_STRIP_VERTICES, MinMaxPyramid, strip_vertices
+from .source import NotAvailable, SignalSource
+from .viewport import SplitView, Viewport, classify_wheel
+
+MAX_SAMPLE_SPAN_S = 300.0
+LANES = ["doctor", "model", "manual", "final"]
+TRACK_COLORS = {"doctor": "#d0364a", "model": "#8b4fc4", "manual": "#2e9e5b", "final": "#1b4f9c"}
+TRACK_NAMES = {"doctor": "医生", "model": "模型", "manual": "人工", "final": "最终"}
+LAYER_COLORS = ["#286579", "#d9822b"]
+MODES = ("single", "split", "overlay", "diff")
+
+
+@dataclass
+class LabelItem:
+    track: str
+    start: float
+    end: float | None  # None -> a single flag
+    text: str = ""
+    status: str = "pending"  # pending | accepted | rejected | uncertain
+
+
+@dataclass
+class PaneRender:
+    title: str
+    layers: list[dict]  # each: key, vertices (rows, n, 2), color
+    rows: list[str]
+    centres: list[float]
+    masks: list[dict]
+    labels: list[dict]
+    notice: str = ""
+    cursor_x: float | None = None
+    selection: tuple[float, float] | None = None
+    t0: float = 0.0
+    t1: float = 0.0
+    px_per_uv: list[float] = field(default_factory=list)
+
+
+@dataclass
+class Packet:
+    panes: list[PaneRender]
+    overview: dict
+    status: str
+    needs: list[tuple[str, float, float]]  # (source key, t0, t1) that a worker should ``prepare`` before the next render
+
+
+class ViewModel:
+    def __init__(self, sources: dict[str, SignalSource], names: list[str], duration: float, *, masks_raw=None, masks_final=None, flags_final=None,
+                 labels: list[LabelItem] | None = None, panes: tuple[str, str] | None = None):
+        if not sources:
+            raise ValueError("need at least one source")
+        for k, s in sources.items():
+            missing = [n for n in names if n not in s.names]
+            if missing:
+                raise ValueError(f"source {k} lacks channels {missing}")
+        self.sources, self.names, self.duration = sources, list(names), float(duration)
+        self.masks_raw, self.masks_final, self.flags_final = masks_raw or [], masks_final or [], flags_final or []
+        self.labels = labels or []
+        keys = list(sources)
+        self.pane_keys = list(panes) if panes else [keys[0], keys[-1] if len(keys) > 1 else keys[0]]
+        self.mode = "split" if len(keys) > 1 else "single"
+        fs = max(s.fs for s in sources.values())
+        self.split = SplitView(Viewport(self.duration, fs), Viewport(self.duration, fs))
+        self.order_kind, self.hidden, self.solo, self.channel_gain = "file", set(), set(), {}
+        self.gain_mode, self.montage, self.filter, self.bad_display = "auto", "as_recorded", DisplayFilter(), "as_is"
+        self.show_masks, self.show_flags = True, False
+        self.cursor: float | None = None
+        self.selection: tuple[float, float] | None = None
+        self.tool = "browse"  # browse | annotate | analysis (explicit, so a trackpad drag cannot edit by accident)
+        self.exclude_from_average: set[str] = set()
+        self._amp_cache: dict[tuple, np.ndarray] = {}
+
+    # ------------------------------------------------------------------ simple state
+    def vp(self, pane: int) -> Viewport:
+        return self.split.left if pane == 0 else self.split.right
+
+    def set_step(self, pane: int, key: str) -> None:
+        if key not in self.sources:
+            raise KeyError(key)
+        self.pane_keys[pane] = key
+
+    def compare_with_previous(self, key: str, order: list[str]) -> None:
+        """A = the step before ``key`` in ``order``, B = ``key`` (the "对比上一步" button)."""
+        i = order.index(key)
+        if i == 0:
+            raise ValueError("the first step has no previous step")
+        self.pane_keys = [order[i - 1], key]
+        self.mode = "split"
+
+    def set_mode(self, mode: str) -> None:
+        if mode not in MODES:
+            raise ValueError(f"unknown mode {mode!r}")
+        self.mode = mode
+
+    def set_order(self, kind: str) -> None:
+        order_channels(self.names, kind)
+        self.order_kind = kind
+
+    def toggle_hidden(self, name: str) -> None:
+        self.hidden ^= {name}
+
+    def toggle_solo(self, name: str) -> None:
+        self.solo ^= {name}
+
+    def set_channel_gain(self, name: str, factor: float) -> None:
+        if not (np.isfinite(factor) and 0.05 <= factor <= 50):
+            raise ValueError("channel gain must be between 0.05 and 50")
+        self.channel_gain[name] = factor
+
+    def set_montage(self, kind: str) -> None:
+        montage_matrix(kind, self.names, tuple(self.exclude_from_average))  # validates
+        self.montage = kind
+
+    def set_filter(self, **kw) -> None:
+        f = DisplayFilter(**kw)
+        for s in self.sources.values():
+            f.validate(s.fs)
+        self.filter = f
+
+    def set_bad_display(self, mode: str) -> None:
+        if mode not in ("as_is", "zero", "hide"):
+            raise ValueError(mode)
+        self.bad_display = mode
+
+    def set_cursor(self, t: float | None) -> None:
+        self.cursor = None if t is None else min(max(t, 0.0), self.duration)
+
+    def set_selection(self, a: float | None, b: float | None = None) -> None:
+        self.selection = None if a is None else (min(a, b), max(a, b))
+
+    def jump_to(self, t: float, span: float | None = None) -> None:
+        """Centre both (linked) panes on ``t`` (a bad-channel list entry, a label, the next event...), optionally with a new span."""
+        for p in (0, 1):
+            vp = self.vp(p)
+            if span:
+                vp.set_range(t - span / 2, t + span / 2)
+            else:
+                vp.centre_on(t)
+
+    def next_bad(self, direction: int, channel: str | None = None) -> float | None:
+        """Start of the next/previous hard mask after/before the current view centre (optionally for one channel); None if there is none."""
+        centre = (self.vp(0).t0 + self.vp(0).t1) / 2
+        rows = [r for r in qv.bad_list(self.masks_raw) if channel is None or r["channel"] == channel]
+        if direction > 0:
+            c = [r["start"] for r in rows if r["start"] > centre + 1e-6]
+            return min(c) if c else None
+        c = [r["start"] for r in rows if r["start"] < centre - 1e-6]
+        return max(c) if c else None
+
+    # ------------------------------------------------------------------ input
+    def wheel(self, pane: int, angle_dy=0.0, angle_dx=0.0, pixel_dy=0.0, pixel_dx=0.0, *, ctrl=False, shift=False, alt=False, anchor_frac=0.5):
+        act = classify_wheel(angle_dy, angle_dx, pixel_dy, pixel_dx, ctrl=ctrl, shift=shift, alt=alt)
+        if act is None:
+            return None
+        vp = self.vp(pane)
+        if act.kind == "zoom_time":
+            self.split.zoom_at("left" if pane == 0 else "right", act.amount, vp.t0 + anchor_frac * vp.span)
+        elif act.kind == "pan_time":
+            self.split.pan("left" if pane == 0 else "right", act.amount * vp.span)
+        elif act.kind == "gain":
+            self.split.scale_gain("left" if pane == 0 else "right", act.amount)
+        return act.kind
+
+    # ------------------------------------------------------------------ helpers
+    def _rows(self) -> tuple[list[str], np.ndarray | None]:
+        """Displayed channel names (after the montage) and the montage matrix (None when as recorded)."""
+        if self.montage == "as_recorded":
+            return list(self.names), None
+        out, m = montage_matrix(self.montage, self.names, tuple(self.exclude_from_average))
+        return out, m
+
+    def _visible(self, display_names: list[str]) -> list[int]:
+        order = order_channels(display_names, "clinical" if self.order_kind == "clinical" else "file")
+        idx = [i for i in order if display_names[i] not in self.hidden and (not self.solo or display_names[i] in self.solo)]
+        return idx
+
+    def _amp_reference(self, display_names: list[str], matrix) -> np.ndarray:
+        if self.gain_mode == "fixed":
+            return np.full(len(display_names), 100.0, np.float32)
+        key = (self.montage, tuple(display_names))
+        if key not in self._amp_cache:
+            ref = None
+            for s in self.sources.values():
+                try:
+                    amp = s.robust_amplitude()
+                    ref = np.array([amp[s.names.index(n)] for n in self.names], np.float32)
+                    break
+                except NotAvailable:
+                    continue
+            if ref is None:
+                ref = np.full(len(self.names), 100.0, np.float32)
+            out = ref if matrix is None else (np.abs(matrix) @ ref)
+            self._amp_cache[key] = np.maximum(out, 1.0).astype(np.float32)
+        return self._amp_cache[key]
+
+    def _needs_samples(self) -> bool:
+        return self.montage != "as_recorded" or self.filter.active
+
+    def _margin_span(self, t0: float, t1: float) -> tuple[float, float]:
+        """The span actually loaded for [t0, t1): a margin on each side when a display filter needs context (zero-phase edge effects)."""
+        margin = min(10.0, t1 - t0) if self.filter.active else 0.0
+        return t0 - margin, t1 + margin
+
+    def _samples_for(self, src: SignalSource, t0: float, t1: float, matrix) -> np.ndarray:
+        """Real samples of [t0, t1) in display rows: loaded with a margin, filtered, re-montaged, cropped."""
+        a, b = self._margin_span(t0, t1)
+        x = src.window(a, b)[[src.names.index(n) for n in self.names]]
+        if self.filter.active:
+            x = self.filter.apply(x, src.fs)
+        if matrix is not None:
+            x = apply_montage(x, matrix)
+        i0 = int(round((t0 - a) * src.fs))
+        return x[:, i0:i0 + int(round((t1 - t0) * src.fs))]
+
+
+    def _layer_envelope(self, src: SignalSource, t0, t1, px, matrix, sample_path: bool):
+        if sample_path:
+            arr = self._samples_for(src, t0, t1, matrix)
+            return MinMaxPyramid(arr, src.fs).window(0.0, arr.shape[1] / src.fs, px)
+        lo, hi = src.envelope(t0, t1, px)
+        rows = [src.names.index(n) for n in self.names]
+        return lo[rows], hi[rows]
+
+    def _apply_bad_display(self, lo, hi, rect_masks, px, px_per_uv_rows, display_rows):
+        if self.bad_display == "as_is" or not rect_masks:
+            return lo, hi
+        lo, hi = lo.copy(), hi.copy()
+        for m in rect_masks:
+            if m["status"] not in qv.HARD or m["row"] >= len(display_rows):
+                continue
+            r = display_rows[m["row"]]
+            c0, c1 = int(np.floor(m["x0"] * px)), int(np.ceil(m["x1"] * px))
+            if self.bad_display == "hide":
+                lo[r, c0:c1] = np.nan
+                hi[r, c0:c1] = np.nan
+            else:  # zero: a thin baseline instead of the signal
+                e = 0.6 / max(px_per_uv_rows[m["row"]], 1e-9)
+                lo[r, c0:c1], hi[r, c0:c1] = -e, e
+        return lo, hi
+
+    def _mask_source(self, key: str):
+        if key in ("S0", "S1") or not self.masks_final:
+            return self.masks_raw
+        return self.masks_final + (self.flags_final if self.show_flags else [])
+
+    def _label_geometry(self, vp: Viewport, width: float) -> list[dict]:
+        out = []
+        for lab in self.labels:
+            a, b = lab.start, lab.end if lab.end is not None else lab.start
+            if b < vp.t0 or a > vp.t1:
+                continue
+            x0, x1 = (a - vp.t0) / vp.span * width, (b - vp.t0) / vp.span * width
+            out.append(dict(track=lab.track, lane=LANES.index(lab.track) if lab.track in LANES else 0, x=x0, w=max(x1 - x0, 0.0), flag=lab.end is None,
+                            color=TRACK_COLORS.get(lab.track, "#667789"), text=lab.text, status=lab.status, trackName=TRACK_NAMES.get(lab.track, lab.track)))
+        return out
+
+    # ------------------------------------------------------------------ rendering
+    def _pane_specs(self) -> list[tuple[str, list[str]]]:
+        a, b = self.pane_keys
+        if self.mode == "single":
+            return [(a, [a])]
+        if self.mode == "overlay":
+            return [(f"{self.sources[a].label} + {self.sources[b].label}", [a, b])]
+        if self.mode == "diff":
+            return [(self.sources[a].label, [a]), (f"{self.sources[a].label} − {self.sources[b].label}", ["diff"])]
+        return [(self.sources[a].label, [a]), (self.sources[b].label, [b])]
+
+    def _decide_path(self, srcs: list[SignalSource], diff: bool, t0: float, t1: float) -> tuple[bool, str]:
+        """(use real samples?, notice). Step snapshots and differences need samples; filters and montages need them too but can fall
+        back to the plain envelope with a notice when the span is too long."""
+        must = diff or any(not s.uses_pyramid for s in srcs)
+        want = must or self._needs_samples()
+        if not want:
+            return False, ""
+        if (t1 - t0) <= MAX_SAMPLE_SPAN_S:
+            return True, ""
+        if must:
+            return False, f"放大到 {MAX_SAMPLE_SPAN_S / 60:.0f} 分钟以内才能显示此视图（当前 {(t1 - t0) / 60:.1f} 分钟）"
+        return False, f"显示滤波/导联组合只在 ≤{MAX_SAMPLE_SPAN_S / 60:.0f} 分钟的范围内可用；当前显示未滤波的原始包络"
+
+    def render(self, width: int, height: float) -> Packet:
+        names, matrix = self._rows()
+        vis = self._visible(names)
+        row_h = height / max(len(vis), 1)
+        centres = [(k + 0.5) * row_h for k in range(len(vis))]
+        ref = self._amp_reference(names, matrix)
+        px = max(int(width), 1)
+        panes, needs = [], []
+        for p, (title, keys) in enumerate(self._pane_specs()):
+            vp = self.vp(p)
+            t0, t1 = vp.t0, vp.t1
+            diff = "diff" in keys
+            srcs = [self.sources[self.pane_keys[0]], self.sources[self.pane_keys[1]]] if diff else [self.sources[k] for k in keys]
+            use_samples, notice = self._decide_path(srcs, diff, t0, t1)
+            layers, rect_masks = [], []
+            if not (notice and (diff or any(not s.uses_pyramid for s in srcs))):
+                key0 = srcs[0].key
+                masks = self._mask_source(key0) if self.show_masks else []
+                rect_masks = qv.visible_masks(masks, [names[i] for i in vis], t0, t1) if masks else []
+                try:
+                    if use_samples:
+                        a, b = self._margin_span(t0, t1)
+                        pending = [s for s in srcs if not s.ready(a, b, True)]
+                        for s in pending:
+                            needs.append((s.key, a, b))
+                        if pending:
+                            raise _Pending
+                    if diff:
+                        sa, sb = srcs
+                        if sa.fs != sb.fs:
+                            notice = "两个步骤的采样率不同，无法逐点相减（请比较同一采样率的相邻步骤）"
+                        else:
+                            d = self._samples_for(sa, t0, t1, matrix) - self._samples_for(sb, t0, t1, matrix)
+                            lo, hi = MinMaxPyramid(d, sa.fs).window(0.0, d.shape[1] / sa.fs, px)
+                            layers.append(self._layer(lo, hi, vis, width, height, ref, p, "diff", LAYER_COLORS[0], centres, rect_masks, names))
+                    else:
+                        for li, s in enumerate(srcs):
+                            lo, hi = self._layer_envelope(s, t0, t1, px, matrix, use_samples)
+                            layers.append(self._layer(lo, hi, vis, width, height, ref, p, s.key, LAYER_COLORS[li % 2], centres, rect_masks if li == 0 else [], names))
+                except _Pending:
+                    notice, layers = "正在计算…", []
+                except NotAvailable as e:
+                    notice, layers = str(e), []
+            cursor_x = None if self.cursor is None or not (t0 <= self.cursor <= t1) else (self.cursor - t0) / (t1 - t0) * width
+            sel = None
+            if self.selection and self.selection[1] > t0 and self.selection[0] < t1:
+                sel = ((max(self.selection[0], t0) - t0) / (t1 - t0) * width, (min(self.selection[1], t1) - t0) / (t1 - t0) * width)
+            gain = self.split.gain["left" if p == 0 else "right"]
+            pxv = [float(row_h * 0.45 / ref[i] * gain * self.channel_gain.get(names[i], 1.0)) for i in vis]
+            panes.append(PaneRender(title, layers, [names[i] for i in vis], centres, rect_masks, self._label_geometry(vp, width), notice, cursor_x, sel, t0, t1, pxv))
+        return Packet(panes, self._overview(), self._status(), needs)
+
+
+    def _layer(self, lo, hi, vis, width, height, ref, pane, key, color, centres, rect_masks, names):
+        row_h = height / max(len(vis), 1)
+        gain = self.split.gain["left" if pane == 0 else "right"]
+        px_per_uv = np.array([row_h * 0.45 / ref[i] * gain * self.channel_gain.get(names[i], 1.0) for i in vis], np.float32)
+        lo_v, hi_v = lo[vis], hi[vis]
+        lo_v, hi_v = self._apply_bad_display(lo_v, hi_v, rect_masks, lo_v.shape[1], px_per_uv, list(range(len(vis))))
+        verts = strip_vertices(lo_v, hi_v, width, np.array(centres, np.float32), px_per_uv)
+        return dict(key=key, vertices=verts, color=color)
+
+    def _overview(self, bins: int = 400) -> dict:
+        masks = self.masks_final or self.masks_raw
+        dens = qv.overview_strip(masks, self.duration, bins, len(self.names)) if masks else np.zeros(bins)
+        vp = self.vp(0)
+        blocks = [dict(x0=l.start / self.duration, x1=(l.end if l.end is not None else l.start) / self.duration, color=TRACK_COLORS.get(l.track, "#667789"),
+                       lane=LANES.index(l.track) if l.track in LANES else 0, flag=l.end is None) for l in self.labels]
+        return dict(density=dens, bins=bins, labels=blocks, view=(vp.t0 / self.duration, vp.t1 / self.duration),
+                    cursor=None if self.cursor is None else self.cursor / self.duration)
+
+    def _status(self) -> str:
+        l, r = self.split.left, self.split.right
+        link = " ".join(f"{k}:{'链接' if v else '独立'}" for k, v in (("时间", self.split.link["time"]), ("光标", self.split.link["cursor"]), ("幅值", self.split.link["gain"])))
+        parts = [f"{self.mode} · {l.t0:.1f}–{l.t1:.1f} s" + (f" | 右 {r.t0:.1f}–{r.t1:.1f} s" if self.mode in ("split", "diff") else ""), link]
+        if self.montage != "as_recorded":
+            parts.append(f"导联:{self.montage}（仅显示）")
+        if self.filter.active:
+            parts.append("显示滤波（不写入数据）")
+        return "    ".join(parts)
+
+
+class _Pending(Exception):
+    pass

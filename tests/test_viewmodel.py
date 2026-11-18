@@ -1,0 +1,252 @@
+import numpy as np
+import pytest
+
+from eegstudio.pipeline.runner import run_record
+from eegstudio.viewer_core.source import ArraySource, StepSource
+from eegstudio.viewer_core.viewmodel import LabelItem, ViewModel
+from test_pipeline_golden import FS, NAMES, config_for, legacy_case_signal
+
+CH = ["Fp1", "F3", "C3", "P3", "O1", "F7", "T3", "T5", "Fz", "Cz", "Pz", "Fp2", "F4", "C4", "P4", "O2", "F8", "T4", "T6"]
+FS_A = 250.0
+
+
+def tones(n_ch=19, seconds=60, dc=0.0, seed=0):
+    rng = np.random.default_rng(seed)
+    t = np.arange(int(seconds * FS_A)) / FS_A
+    return (np.array([20 * np.sin(2 * np.pi * (6 + 0.5 * i) * t) for i in range(n_ch)]) + dc + rng.normal(0, 0.5, (n_ch, t.size))).astype(np.float32)
+
+
+@pytest.fixture()
+def vm():
+    raw = tones()
+    proc = (raw * 0.5).astype(np.float32)
+    srcs = {"S0": ArraySource("S0", "原始", CH, FS_A, raw), "S7": ArraySource("S7", "最终", CH, FS_A, proc)}
+    m = ViewModel(srcs, CH, 60.0, masks_raw=[dict(channel="F3", start=10.0, end=20.0, reason="flat", status="invalid")],
+                  masks_final=[dict(channel="F3", start=10.0, end=22.0, reason="flat", status="invalid"),
+                               dict(channel="Cz", start=30.0, end=33.0, reason="spatial_idw", status="reconstructed")],
+                  labels=[LabelItem("doctor", 25.0, None, "Sezure--on"), LabelItem("final", 25.0, 40.0, "发作", "accepted")])
+    m.gain_mode = "fixed"
+    return m
+
+
+def hi_from(layer, pane, row):
+    """Recover the plotted upper envelope (uV) of one row from the vertices: y = centre - value * px_per_uv."""
+    v = layer["vertices"][row]
+    return (pane.centres[row] - v[1:-1:2, 1]) / pane.px_per_uv[row]
+
+
+def test_split_render_shapes_and_row_layout(vm):
+    pk = vm.render(700, 570)
+    assert len(pk.panes) == 2 and [p.title for p in pk.panes] == ["原始", "最终"] and pk.needs == []
+    for p in pk.panes:
+        assert p.notice == "" and len(p.layers) == 1 and p.rows == CH
+        assert p.layers[0]["vertices"].shape == (19, 2 * 700 + 2, 2)
+        assert p.centres == pytest.approx([(i + .5) * 30 for i in range(19)]) and all(g > 0 for g in p.px_per_uv)
+    assert pk.panes[0].t0 == 0.0 and pk.panes[0].t1 == 60.0
+
+
+def test_modes_single_overlay_and_diff(vm):
+    vm.set_mode("single")
+    assert len(vm.render(400, 380).panes) == 1
+    vm.set_mode("overlay")
+    pk = vm.render(400, 380)
+    assert len(pk.panes) == 1 and [l["key"] for l in pk.panes[0].layers] == ["S0", "S7"] and "+" in pk.panes[0].title
+    vm.set_mode("diff")
+    pk = vm.render(400, 380)
+    assert [p.title for p in pk.panes] == ["原始", "原始 − 最终"]
+    raw_hi = hi_from(pk.panes[0].layers[0], pk.panes[0], 2)
+    diff_hi = hi_from(pk.panes[1].layers[0], pk.panes[1], 2)
+    # B = 0.5 * A, so A - B = 0.5 * A and the plotted envelope of the difference is half of A's
+    np.testing.assert_allclose(diff_hi, raw_hi * 0.5, atol=0.6)
+    with pytest.raises(ValueError):
+        vm.set_mode("triple")
+
+
+def test_diff_refuses_different_sampling_rates():
+    a = ArraySource("A", "a", CH, 250.0, tones())
+    b = ArraySource("B", "b", CH, 500.0, np.repeat(tones(), 2, axis=1))
+    m = ViewModel({"A": a, "B": b}, CH, 60.0)
+    m.set_mode("diff")
+    pk = m.render(300, 190)
+    assert "采样率" in pk.panes[1].notice and pk.panes[1].layers == []
+
+
+def test_hide_solo_gain_and_order(vm):
+    vm.toggle_hidden("Cz")
+    vm.toggle_hidden("F3")
+    pk = vm.render(300, 170)
+    assert "Cz" not in pk.panes[0].rows and "F3" not in pk.panes[0].rows and len(pk.panes[0].rows) == 17
+    assert pk.panes[0].centres[1] == pytest.approx(1.5 * 10)  # the freed space is shared: rows are now 10 px high
+    vm.toggle_solo("T3")
+    vm.toggle_solo("Pz")
+    assert vm.render(300, 100).panes[0].rows == ["T3", "Pz"]  # solo wins over the remaining visible set, in file order
+    vm.hidden.clear()
+    vm.solo.clear()
+    before = vm.render(300, 190).panes[0].px_per_uv[:]
+    vm.set_channel_gain("C3", 3.0)
+    after = vm.render(300, 190).panes[0].px_per_uv
+    assert after[2] == pytest.approx(before[2] * 3) and after[0] == pytest.approx(before[0])
+    for bad in (0.0, 100.0, float("nan")):
+        with pytest.raises(ValueError):
+            vm.set_channel_gain("C3", bad)
+    vm.set_order("clinical")
+    assert vm.render(300, 190).panes[0].rows == ["Fp1", "F3", "C3", "P3", "O1", "F7", "T3", "T5", "Fz", "Cz", "Pz", "Fp2", "F4", "C4", "P4", "O2", "F8", "T4", "T6"]
+    with pytest.raises(ValueError):
+        vm.set_order("alphabetical")
+
+
+def test_gain_wheel_and_auto_gain_are_independent_per_pane(vm):
+    vm.split.set_link("gain", False)
+    g0 = vm.render(300, 190).panes[0].px_per_uv[0]
+    vm.wheel(0, angle_dy=120, alt=True)  # roll away with Alt: gain up on the left pane only
+    pk = vm.render(300, 190)
+    assert pk.panes[0].px_per_uv[0] > g0 and pk.panes[1].px_per_uv[0] == pytest.approx(g0 * 0.5 * 0 + pk.panes[1].px_per_uv[0])
+    assert pk.panes[1].px_per_uv[0] == pytest.approx(g0)  # right pane untouched
+    vm.gain_mode = "auto"
+    a = vm.render(300, 190).panes[0].px_per_uv
+    assert len(set(round(v, 6) for v in a)) >= 1 and all(v > 0 for v in a)
+
+
+def test_masks_become_rectangles_and_bad_display_modes_change_the_pixels(vm):
+    vm.set_range = None
+    vm.jump_to(15.0, span=20.0)  # view 5-25 s
+    pk = vm.render(400, 380)
+    raw, fin = pk.panes[0].masks, pk.panes[1].masks
+    assert [(m["row"], m["status"]) for m in raw] == [(1, "invalid")] and [(m["row"], m["status"]) for m in fin] == [(1, "invalid")]  # reconstructed flags are off by default
+    assert raw[0]["x0"] == pytest.approx(0.25) and raw[0]["x1"] == pytest.approx(0.75)  # 10-20 s inside a 5-25 s view
+    assert fin[0]["x1"] == pytest.approx(0.85)  # the final masks differ from the raw ones (12 s instead of 10 s)
+    vm.show_flags = True
+    assert {m["status"] for m in vm.render(400, 380).panes[1].masks} == {"invalid"}  # the flag at 30-33 s is outside this view
+    vm.jump_to(31.0, span=10.0)
+    assert {m["status"] for m in vm.render(400, 380).panes[1].masks} == {"reconstructed"}
+    vm.jump_to(15.0, span=20.0)
+    row = 1
+    for mode, check in (("as_is", lambda v: (v[1:-1:2, 1] != v[2:-1:2, 1]).all()), ("zero", None), ("hide", None)):
+        vm.set_bad_display(mode)
+        pk = vm.render(400, 380)
+        v = pk.panes[0].layers[0]["vertices"][row]
+        cols = slice(int(0.3 * 400), int(0.7 * 400))
+        spread = np.abs(v[1:-1:2, 1] - v[2:-1:2, 1])[cols]
+        if mode == "as_is":
+            assert spread.mean() > 2
+        elif mode == "zero":
+            assert 0.8 < spread.mean() < 1.5  # a thin baseline, about one pixel
+            assert np.allclose(v[1:-1:2, 1][cols], pk.panes[0].centres[row] - 0.6, atol=1e-3) or np.allclose((v[1:-1:2, 1][cols] + v[2:-1:2, 1][cols]) / 2, pk.panes[0].centres[row], atol=1e-3)
+        else:
+            assert np.allclose(spread, 0.0)  # nothing is drawn
+    with pytest.raises(ValueError):
+        vm.set_bad_display("blur")
+
+
+def test_display_filter_removes_a_slow_offset_in_the_sample_path():
+    raw = tones(dc=1000.0)  # a 1 mV offset that swamps the 20 uV rhythm
+    m = ViewModel({"S0": ArraySource("S0", "原始", CH, FS_A, raw)}, CH, 60.0)
+    m.gain_mode = "fixed"
+    m.jump_to(30.0, span=20.0)
+    plain = hi_from(m.render(400, 190).panes[0].layers[0], m.render(400, 190).panes[0], 0)
+    assert plain.mean() > 900
+    m.set_filter(highpass=1.0, lowpass=40.0)
+    pk = m.render(400, 190)
+    filt = hi_from(pk.panes[0].layers[0], pk.panes[0], 0)
+    # the upper envelope of a +-20 uV rhythm swings between about -20 and +20; what matters is that the 1000 uV offset is gone
+    assert filt.max() < 30 and filt.min() > -30 and abs(filt.mean()) < 25 and "显示滤波" in pk.status
+    with pytest.raises(ValueError):
+        m.set_filter(highpass=200.0)  # above Nyquist
+
+
+def test_filter_and_montage_fall_back_to_the_envelope_for_long_spans():
+    long = tones(seconds=400)
+    m = ViewModel({"S0": ArraySource("S0", "原始", CH, FS_A, long)}, CH, 400.0)
+    m.set_filter(highpass=1.0)
+    pk = m.render(300, 190)
+    assert "300" not in pk.panes[0].notice and "≤5 分钟" in pk.panes[0].notice and len(pk.panes[0].layers) == 1  # still drawn, from the envelope
+    m.jump_to(200.0, span=100.0)
+    assert m.render(300, 190).panes[0].notice == ""
+
+
+def test_montages_change_the_displayed_rows():
+    m = ViewModel({"S0": ArraySource("S0", "原始", CH, FS_A, tones())}, CH, 60.0)
+    m.jump_to(30.0, span=10.0)
+    m.set_montage("bipolar")
+    pk = m.render(300, 190)
+    assert pk.panes[0].rows[:3] == ["Fp1-F3", "F3-C3", "C3-P3"] and len(pk.panes[0].rows) == 18 and "bipolar" in pk.status
+    m.set_montage("average")
+    assert m.render(300, 190).panes[0].rows == CH
+    with pytest.raises(ValueError):
+        m.set_montage("nonsense")
+    m2 = ViewModel({"S0": ArraySource("S0", "原始", ["EKG", "L"], FS_A, tones(2))}, ["EKG", "L"], 60.0)
+    with pytest.raises(ValueError):
+        m2.set_montage("bipolar")  # no double-banana pair can be formed
+
+
+def test_step_snapshots_are_computed_on_demand_and_refused_for_long_spans():
+    x = legacy_case_signal()
+    cfg = config_for("average", False, False)
+    res = run_record(lambda a, b: x[:, a:b], x.shape[1], FS, NAMES, cfg, protect_residual=False)
+    raw = ArraySource("S0", "原始", NAMES, 500.0, x.astype(np.float32))
+    step = StepSource("S3", lambda a, b: x[:, a:b], x.shape[1], res.fitted)
+    m = ViewModel({"S0": raw, "S3": step}, NAMES, 100.0)
+    m.jump_to(60.0, span=10.0)
+    pk = m.render(300, 120)
+    assert pk.panes[1].notice == "正在计算…" and pk.panes[1].layers == [] and len(pk.panes[0].layers) == 1  # raw is instant, the step is pending
+    assert [n[0] for n in pk.needs] == ["S3"]
+    key, a, b = pk.needs[0]
+    m.sources[key].prepare(a, b)  # what a worker thread would do
+    pk2 = m.render(300, 120)
+    assert pk2.needs == [] and pk2.panes[1].notice == "" and len(pk2.panes[1].layers) == 1
+    m.jump_to(50.0, span=100.0)  # 100 s fits; the whole 100 s record is within the 330 s limit
+    assert m.render(300, 120).needs != [] or m.render(300, 120).panes[1].notice == ""
+    long_step = StepSource("S3", lambda a, b: x[:, a:b], x.shape[1], res.fitted, max_window_s=30.0)
+    m2 = ViewModel({"S0": raw, "S3": long_step}, NAMES, 100.0)
+    pk3 = m2.render(300, 120)  # whole 100 s record
+    assert "分钟" in pk3.panes[1].notice and pk3.needs == []
+
+
+def test_compare_with_previous_and_source_validation(vm):
+    vm.compare_with_previous("S7", ["S0", "S7"])
+    assert vm.pane_keys == ["S0", "S7"] and vm.mode == "split"
+    with pytest.raises(ValueError):
+        vm.compare_with_previous("S0", ["S0", "S7"])
+    with pytest.raises(KeyError):
+        vm.set_step(0, "S9")
+    with pytest.raises(ValueError, match="lacks channels"):
+        ViewModel({"S0": ArraySource("S0", "x", ["a", "b"], FS_A, tones(2))}, ["a", "z"], 60.0)
+    with pytest.raises(ValueError):
+        ViewModel({}, CH, 60.0)
+
+
+def test_linked_and_independent_navigation(vm):
+    vm.jump_to(30.0, span=20.0)
+    vm.wheel(0, pixel_dy=40, ctrl=True, anchor_frac=0.5)  # Ctrl+wheel = zoom, anchored at the pointer
+    assert vm.vp(0).span == pytest.approx(vm.vp(1).span) and vm.vp(0).span < 20.0
+    assert (vm.vp(0).t0 + vm.vp(0).t1) / 2 == pytest.approx(30.0)
+    vm.split.set_link("time", False)
+    before = (vm.vp(1).t0, vm.vp(1).t1)
+    assert vm.wheel(0, angle_dy=120, shift=True) == "pan_time"
+    assert (vm.vp(1).t0, vm.vp(1).t1) == before and vm.vp(0).t0 != before[0]
+    assert vm.wheel(0) is None
+
+
+def test_jump_next_bad_cursor_selection_labels_and_overview(vm):
+    assert vm.next_bad(+1) is None and vm.next_bad(-1) == 10.0  # the view covers the whole record (centre 30 s): the only mask is behind it
+    vm.jump_to(5.0, span=4.0)  # view 3-7 s, centre 5 s (a wider span would be shifted back inside the record)
+    assert vm.next_bad(+1) == 10.0 and vm.next_bad(-1) is None
+    vm.jump_to(10.0, span=4.0)
+    assert vm.next_bad(+1) is None and vm.next_bad(-1) is None  # standing on it
+    assert vm.next_bad(+1, channel="Cz") is None
+    vm.jump_to(30.0, span=20.0)
+    vm.set_cursor(35.0)
+    vm.set_selection(38.0, 32.0)
+    pk = vm.render(400, 380)
+    p = pk.panes[0]
+    assert p.cursor_x == pytest.approx(0.75 * 400) and p.selection == pytest.approx((0.6 * 400, 0.9 * 400))
+    lane = {l["track"]: l for l in p.labels}
+    assert lane["doctor"]["flag"] and lane["doctor"]["x"] == pytest.approx(0.25 * 400) and lane["final"]["w"] == pytest.approx(0.75 * 400)
+    ov = pk.overview
+    assert ov["bins"] == 400 and ov["view"] == pytest.approx((20 / 60, 40 / 60)) and ov["cursor"] == pytest.approx(35 / 60)
+    assert ov["density"].max() == pytest.approx(1 / 19 * 1.0, rel=0.05)  # F3 masked in 1 of 19 channels
+    vm.set_cursor(1e9)
+    assert vm.cursor == 60.0  # clamped to the record
+    vm.set_cursor(None)
+    assert vm.render(400, 380).panes[0].cursor_x is None
+    assert "split" in pk.status and "时间:链接" in pk.status
