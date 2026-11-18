@@ -84,6 +84,7 @@ class QcOverride:
     note: str = ""
     at: str = ""
     target: str = ""  # id of the mask that was dismissed (informational)
+    status: str = ""  # dismiss only masks of this status ("" = every hard mask); the viewer sets it so an 'invalid' dismissal never deletes 'unknown' processing states
 
     def __post_init__(self):
         if self.action not in ("dismiss", "add"):
@@ -119,8 +120,12 @@ def apply_overrides(masks: list[dict], overrides: list[QcOverride]) -> list[dict
     for o in overrides:
         rows = per.setdefault(o.channel, [])
         if o.action == "dismiss":
-            keep = [r for r in rows if r[2].get("status", "invalid") not in HARD]  # only hard masks can be dismissed
-            hard = [r for r in rows if r[2].get("status", "invalid") in HARD]
+            def dismissible(r):  # only hard masks can be dismissed, and only of the requested status when one is given
+                st = r[2].get("status", "invalid")
+                return st in HARD and (not o.status or st == o.status)
+
+            keep = [r for r in rows if not dismissible(r)]
+            hard = [r for r in rows if dismissible(r)]
             per[o.channel] = keep + _subtract(hard, o.start, o.end)
         else:
             rows.append((o.start, o.end, dict(channel=o.channel, reason="manual", status="invalid")))

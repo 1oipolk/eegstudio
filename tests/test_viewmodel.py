@@ -138,20 +138,55 @@ def test_masks_become_rectangles_and_bad_display_modes_change_the_pixels(vm):
         vm.set_bad_display("blur")
 
 
-def test_display_filter_removes_a_slow_offset_in_the_sample_path():
-    raw = tones(dc=1000.0)  # a 1 mV offset that swamps the 20 uV rhythm
+def test_display_filter_removes_a_slow_drift_in_the_sample_path():
+    t = np.arange(int(60 * FS_A)) / FS_A
+    raw = (tones() + 1000.0 * np.sin(2 * np.pi * 0.02 * t)).astype(np.float32)  # a mV-size slow drift swamps the 20 uV rhythm
     m = ViewModel({"S0": ArraySource("S0", "原始", CH, FS_A, raw)}, CH, 60.0)
     m.gain_mode = "fixed"
     m.jump_to(30.0, span=20.0)
-    plain = hi_from(m.render(400, 190).panes[0].layers[0], m.render(400, 190).panes[0], 0)
-    assert plain.mean() > 900
+    pk = m.render(400, 190)
+    plain = hi_from(pk.panes[0].layers[0], pk.panes[0], 0)
+    assert plain.max() > 90  # saturated against the clip limit (100 uV at the fixed gain)
     m.set_filter(highpass=1.0, lowpass=40.0)
     pk = m.render(400, 190)
     filt = hi_from(pk.panes[0].layers[0], pk.panes[0], 0)
-    # the upper envelope of a +-20 uV rhythm swings between about -20 and +20; what matters is that the 1000 uV offset is gone
+    # the upper envelope of a +-20 uV rhythm swings between about -20 and +20; what matters is that the drift is gone
     assert filt.max() < 30 and filt.min() > -30 and abs(filt.mean()) < 25 and "显示滤波" in pk.status
     with pytest.raises(ValueError):
         m.set_filter(highpass=200.0)  # above Nyquist
+
+
+def test_constant_offset_is_removed_for_display_only():
+    raw = tones(dc=1000.0)
+    src = ArraySource("S0", "原始", CH, FS_A, raw)
+    assert src.baseline() == pytest.approx(np.full(19, 1000.0), abs=2.0)
+    m = ViewModel({"S0": src}, CH, 60.0)
+    m.gain_mode = "fixed"
+    m.jump_to(30.0, span=20.0)
+    pk = m.render(400, 190)
+    hi = hi_from(pk.panes[0].layers[0], pk.panes[0], 0)
+    assert abs(hi.mean()) < 25 and hi.max() < 30
+    assert src.window(25.0, 26.0).mean() > 900  # the data itself is untouched
+
+
+def test_auto_gain_ignores_a_few_large_artefacts():
+    raw = tones()
+    raw[:, 100 * 250:101 * 250] += 5000.0  # one second of huge artefact on every channel
+    src = ArraySource("S0", "原始", CH, FS_A, raw)
+    amp = src.robust_amplitude()
+    assert np.all(amp < 100) and np.all(amp > 20)  # sized by the ~20 uV rhythm, not by the 5 mV burst
+
+
+def test_traces_are_clipped_inside_their_own_row():
+    raw = tones()
+    raw[2, 30 * 250:31 * 250] += 8000.0
+    m = ViewModel({"S0": ArraySource("S0", "原始", CH, FS_A, raw)}, CH, 60.0)
+    m.gain_mode = "fixed"
+    m.jump_to(30.0, span=20.0)
+    pk = m.render(400, 190)
+    y = pk.panes[0].layers[0]["vertices"][2][:, 1]
+    row_h = 10.0
+    assert np.all(np.abs(y - pk.panes[0].centres[2]) <= 0.45 * row_h + 1e-3)
 
 
 def test_filter_and_montage_fall_back_to_the_envelope_for_long_spans():

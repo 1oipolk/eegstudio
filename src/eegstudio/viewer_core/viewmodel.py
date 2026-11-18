@@ -25,6 +25,7 @@ LANES = ["doctor", "model", "manual", "final"]
 TRACK_COLORS = {"doctor": "#d0364a", "model": "#8b4fc4", "manual": "#2e9e5b", "final": "#1b4f9c"}
 TRACK_NAMES = {"doctor": "医生", "model": "模型", "manual": "人工", "final": "最终"}
 LAYER_COLORS = ["#286579", "#d9822b"]
+CLIP_ROWS = 0.9  # a trace is cut at this fraction of its own row height, centred on the row (0.45 row each way)
 MODES = ("single", "split", "overlay", "diff")
 
 
@@ -157,7 +158,7 @@ class ViewModel:
     def next_bad(self, direction: int, channel: str | None = None) -> float | None:
         """Start of the next/previous hard mask after/before the current view centre (optionally for one channel); None if there is none."""
         centre = (self.vp(0).t0 + self.vp(0).t1) / 2
-        rows = [r for r in qv.bad_list(self.masks_raw) if channel is None or r["channel"] == channel]
+        rows = [r for r in qv.bad_list(self.masks_raw, statuses=("invalid",)) if channel is None or r["channel"] == channel]
         if direction > 0:
             c = [r["start"] for r in rows if r["start"] > centre + 1e-6]
             return min(c) if c else None
@@ -209,6 +210,13 @@ class ViewModel:
             out = ref if matrix is None else (np.abs(matrix) @ ref)
             self._amp_cache[key] = np.maximum(out, 1.0).astype(np.float32)
         return self._amp_cache[key]
+
+    def _display_baseline(self, src: SignalSource, display_names: list[str], matrix) -> np.ndarray:
+        """Per-row offset (uV) removed for display only: the source's own baseline in the montage; none when a high-pass already removed the DC."""
+        if self.filter.highpass:
+            return np.zeros(len(display_names), np.float32)
+        base = np.array([src.baseline()[src.names.index(n)] for n in self.names], np.float32)
+        return base if matrix is None else (matrix @ base).astype(np.float32)
 
     def _needs_samples(self) -> bool:
         return self.montage != "as_recorded" or self.filter.active
@@ -329,11 +337,13 @@ class ViewModel:
                         else:
                             d = self._samples_for(sa, t0, t1, matrix) - self._samples_for(sb, t0, t1, matrix)
                             lo, hi = MinMaxPyramid(d, sa.fs).window(0.0, d.shape[1] / sa.fs, px)
-                            layers.append(self._layer(lo, hi, vis, width, height, ref, p, "diff", LAYER_COLORS[0], centres, rect_masks, names))
+                            mid = np.nanmedian((lo + hi) / 2, axis=1)  # a difference of two steps carries the removed DC: centre it
+                            layers.append(self._layer(lo, hi, vis, width, height, ref, p, "diff", LAYER_COLORS[0], centres, rect_masks, names, mid))
                     else:
                         for li, s in enumerate(srcs):
                             lo, hi = self._layer_envelope(s, t0, t1, px, matrix, use_samples)
-                            layers.append(self._layer(lo, hi, vis, width, height, ref, p, s.key, LAYER_COLORS[li % 2], centres, rect_masks if li == 0 else [], names))
+                            layers.append(self._layer(lo, hi, vis, width, height, ref, p, s.key, LAYER_COLORS[li % 2], centres, rect_masks if li == 0 else [], names,
+                                                      self._display_baseline(s, names, matrix)))
                 except _Pending:
                     notice, layers = "正在计算…", []
                 except NotAvailable as e:
@@ -348,12 +358,17 @@ class ViewModel:
         return Packet(panes, self._overview(), self._status(), needs)
 
 
-    def _layer(self, lo, hi, vis, width, height, ref, pane, key, color, centres, rect_masks, names):
+    def _layer(self, lo, hi, vis, width, height, ref, pane, key, color, centres, rect_masks, names, baseline=None):
         row_h = height / max(len(vis), 1)
         gain = self.split.gain["left" if pane == 0 else "right"]
         px_per_uv = np.array([row_h * 0.45 / ref[i] * gain * self.channel_gain.get(names[i], 1.0) for i in vis], np.float32)
         lo_v, hi_v = lo[vis], hi[vis]
+        if baseline is not None:
+            b = np.asarray(baseline, np.float32)[vis][:, None]
+            lo_v, hi_v = lo_v - b, hi_v - b
         lo_v, hi_v = self._apply_bad_display(lo_v, hi_v, rect_masks, lo_v.shape[1], px_per_uv, list(range(len(vis))))
+        lim = (CLIP_ROWS * row_h / 2 / np.maximum(px_per_uv, 1e-12))[:, None]  # a spike must not run through the neighbouring rows
+        lo_v, hi_v = np.clip(lo_v, -lim, lim), np.clip(hi_v, -lim, lim)
         verts = strip_vertices(lo_v, hi_v, width, np.array(centres, np.float32), px_per_uv)
         return dict(key=key, vertices=verts, color=color)
 

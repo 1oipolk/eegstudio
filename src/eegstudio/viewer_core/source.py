@@ -46,8 +46,21 @@ class SignalSource:
         return None
 
     def robust_amplitude(self) -> np.ndarray:
-        """Per-channel reference amplitude in uV (for auto gain), from the coarsest pyramid level when available."""
+        """Per-channel reference amplitude in uV (for auto gain): 2.5 x the median excursion from the baseline over the whole record,
+        so a few large artefacts do not flatten everything else. From the coarsest pyramid level when available."""
         raise NotAvailable("no amplitude reference")
+
+    def baseline(self) -> np.ndarray:
+        """Per-channel display baseline in uV (median of the envelope mid-points over the record); subtracted for display only."""
+        return np.zeros(len(self.names), np.float32)
+
+
+def coarse_stats(lo: np.ndarray, hi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(baseline, robust amplitude) per channel from coarse min/max blocks (uV, float)."""
+    lo, hi = lo.astype(np.float32), hi.astype(np.float32)
+    base = np.median((lo + hi) / 2, axis=1)
+    ext = np.maximum(np.abs(lo - base[:, None]), np.abs(hi - base[:, None]))
+    return base.astype(np.float32), np.maximum(2.5 * np.median(ext, axis=1), 1.0).astype(np.float32)
 
 
 def _pad_window(arr: np.ndarray, start_sample: int, n: int, total: int) -> np.ndarray:
@@ -77,7 +90,11 @@ class ArraySource(SignalSource):
 
     def robust_amplitude(self):
         _, lo, hi = self.pyr.levels[-1]
-        return np.percentile(np.maximum(np.abs(lo), np.abs(hi)), 98, axis=1).astype(np.float32)
+        return coarse_stats(lo, hi)[1]
+
+    def baseline(self):
+        _, lo, hi = self.pyr.levels[-1]
+        return coarse_stats(lo, hi)[0]
 
 
 class ReaderSource(SignalSource):
@@ -138,7 +155,11 @@ class ReaderSource(SignalSource):
 
     def robust_amplitude(self):
         _, lo, hi = self.pyr.levels[-1]
-        return (np.percentile(np.maximum(np.abs(lo.astype(np.float32)), np.abs(hi.astype(np.float32))), 98, axis=1) * self.gains).astype(np.float32)
+        return coarse_stats(lo.astype(np.float32) * self.gains[:, None], hi.astype(np.float32) * self.gains[:, None])[1]
+
+    def baseline(self):
+        _, lo, hi = self.pyr.levels[-1]
+        return coarse_stats(lo.astype(np.float32) * self.gains[:, None], hi.astype(np.float32) * self.gains[:, None])[0]
 
 
 class StepSource(SignalSource):
@@ -146,7 +167,7 @@ class StepSource(SignalSource):
 
     uses_pyramid = False
 
-    def __init__(self, key: str, read, samples: int, fitted: Fitted, max_window_s: float = MAX_STEP_WINDOW_S, warmup: float = 20.0):
+    def __init__(self, key: str, read, samples: int, fitted: Fitted, max_window_s: float = MAX_STEP_WINDOW_S, warmup: float = 20.0, baseline=None):
         if key not in SNAPSHOTS or key in ("S7",):
             raise ValueError(f"{key} is not a computable step snapshot")
         self.key, self.label = key, SNAPSHOTS[key]
@@ -155,7 +176,11 @@ class StepSource(SignalSource):
         self.fs = float(fitted.fs) if key != "S6" else float(fitted.config["processing"]["output_hz"])
         self.duration = samples / fitted.fs
         self.max_window_s, self.warmup = max_window_s, warmup
+        self._baseline = None if baseline is None else np.asarray(baseline, np.float32)  # steps before the high-pass still carry the DC offset
         self._cache: tuple[float, float, np.ndarray] | None = None  # (t0, t1, samples) with a margin around what was asked
+
+    def baseline(self):
+        return np.zeros(len(self.names), np.float32) if self._baseline is None else self._baseline
 
     def _clamp(self, t0, t1):
         return max(t0, 0.0), min(t1, self.duration)
