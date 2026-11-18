@@ -19,8 +19,14 @@ Rectangle {
         else if (e.key === Qt.Key_Plus || e.key === Qt.Key_Equal) backend.zoomCentre(0, 1.25)
         else if (e.key === Qt.Key_Minus) backend.zoomCentre(0, 0.8)
         else if (e.key === Qt.Key_Home) backend.fitAll()
-        else if (e.key === Qt.Key_BracketLeft) backend.nextBad(-1)
-        else if (e.key === Qt.Key_BracketRight) backend.nextBad(1)
+        else if (e.key === Qt.Key_BraceLeft) backend.nextBad(-1)
+        else if (e.key === Qt.Key_BraceRight) backend.nextBad(1)
+        else if (e.key === Qt.Key_BracketLeft) labels.selectNext(-1)
+        else if (e.key === Qt.Key_BracketRight) labels.selectNext(1)
+        else if (e.key === Qt.Key_S && !(e.modifiers & Qt.ControlModifier)) labels.flagAtCursor("start")
+        else if (e.key === Qt.Key_E && !(e.modifiers & Qt.ControlModifier)) labels.flagAtCursor("end")
+        else if (e.key === Qt.Key_Z && (e.modifiers & Qt.ControlModifier)) labels.undo()
+        else if (e.key === Qt.Key_Y && (e.modifiers & Qt.ControlModifier)) labels.redo()
         else return
         e.accepted = true
     }
@@ -50,11 +56,15 @@ Rectangle {
                 Text { y: index * root.laneH + 1; x: 2; font.pixelSize: 10; color: "#8796a5"; text: modelData } }
             Repeater { model: pane.info ? pane.info.labels : []
                 Rectangle {
+                    objectName: "lab_" + modelData.id
                     x: modelData.x; y: modelData.lane * root.laneH + 1
-                    width: modelData.flag ? 3 : Math.max(modelData.w, 2); height: root.laneH - 2
-                    color: modelData.color; opacity: modelData.status === "rejected" ? 0.35 : 0.9
+                    width: modelData.flag ? 5 : Math.max(modelData.w, 3); height: root.laneH - 2
+                    color: modelData.color
+                    opacity: modelData.status === "rejected" || modelData.status === "covered" ? 0.3 : modelData.status === "pending" || modelData.status === "uncertain" ? 0.72 : 0.95
+                    border.width: modelData.selected ? 2 : modelData.status === "uncertain" ? 1 : 0; border.color: modelData.selected ? "#101820" : "#ffd24d"
                     Text { visible: parent.width > 30; anchors.verticalCenter: parent.verticalCenter; x: 3; width: parent.width - 6
-                        elide: Text.ElideRight; font.pixelSize: 10; color: "white"; text: modelData.text }
+                        elide: Text.ElideRight; font.pixelSize: 10; color: "white"; text: (modelData.badge === "model_auto" ? "⚙ " : "") + modelData.text }
+                    MouseArea { anchors.fill: parent; anchors.margins: -2; onClicked: labels.select(modelData.id) }
                 }
             }
         }
@@ -77,9 +87,16 @@ Rectangle {
             // label spans tinted over all channels, with an edge line at each end
             Repeater { model: pane.info ? pane.info.labels : []
                 Item { x: modelData.x; width: Math.max(modelData.w, 1); height: plot.height
-                    Rectangle { anchors.fill: parent; visible: !modelData.flag; color: modelData.color; opacity: 0.08 }
+                    Rectangle { anchors.fill: parent; visible: !modelData.flag; color: modelData.color; opacity: modelData.selected ? 0.18 : modelData.status === "rejected" || modelData.status === "covered" ? 0.03 : 0.08 }
                     Rectangle { width: 1; height: parent.height; color: modelData.color; opacity: 0.7 }
                     Rectangle { x: parent.width - 1; visible: !modelData.flag; width: 1; height: parent.height; color: modelData.color; opacity: 0.7 }
+                }
+            }
+            // edge handles of the selected editable block (manual draft / final event); the MouseArea below moves them (a press near an edge grabs it)
+            Repeater { model: pane.info ? pane.info.labels : []
+                Item { visible: modelData.selected && modelData.editable; z: 20; x: modelData.x; width: Math.max(modelData.w, 1); height: plot.height
+                    Rectangle { objectName: "handle_start"; x: -3; width: 6; height: parent.height; color: "#101820"; opacity: 0.28; visible: modelData.kind !== "end" }
+                    Rectangle { objectName: "handle_end"; x: parent.width - 3; width: 6; height: parent.height; color: "#101820"; opacity: 0.28; visible: !modelData.flag }
                 }
             }
             // region selection (analysis tool)
@@ -108,15 +125,30 @@ Rectangle {
                 property real lastX: 0
                 property real pressX: 0
                 property bool moved: false
-                onPressed: (m) => { lastX = m.x; pressX = m.x; moved = false; root.forceActiveFocus() }
+                property string edge: ""
+                function edgeAt(x) {  // the selected editable block's edge within 6 px of x
+                    var labs = pane.info ? pane.info.labels : []
+                    for (var i = 0; i < labs.length; i++) {
+                        var l = labs[i]
+                        if (!l.selected || !l.editable) continue
+                        if (!l.flag && Math.abs(x - (l.x + l.w)) <= 6) return "end"
+                        if (l.kind !== "end" && Math.abs(x - l.x) <= 6) return "start"
+                        if (l.kind === "end" && Math.abs(x - l.x) <= 6) return "end"
+                    }
+                    return ""
+                }
+                onPressed: (m) => { lastX = m.x; pressX = m.x; moved = false; edge = (backend.tool === "browse" || backend.tool === "annotate") ? edgeAt(m.x) : ""; root.forceActiveFocus() }
                 onPositionChanged: (m) => {
+                    if (pressed && edge !== "") { labels.dragBoundary(edge, m.x - lastX, plot.width, pane.index); lastX = m.x; moved = true; return }
                     if (!pressed) return
                     if (Math.abs(m.x - pressX) > 3) moved = true
-                    if (backend.tool === "analysis") backend.setSelectionFraction(pane.index, Math.max(0, Math.min(pressX, m.x)) / plot.width, Math.min(plot.width, Math.max(pressX, m.x)) / plot.width)
+                    if (backend.tool === "analysis" || backend.tool === "annotate") backend.setSelectionFraction(pane.index, Math.max(0, Math.min(pressX, m.x)) / plot.width, Math.min(plot.width, Math.max(pressX, m.x)) / plot.width)
                     else if (backend.tool === "browse") { backend.drag(pane.index, m.x - lastX, plot.width); lastX = m.x }
                 }
-                onReleased: (m) => { if (!moved) backend.setCursorFraction(pane.index, m.x / plot.width, 0)
-                    else if (backend.tool === "analysis") { tabs.currentIndex = 2; analysis.run() } }
+                onReleased: (m) => { if (edge !== "") { edge = ""; return }
+                    if (!moved) backend.setCursorFraction(pane.index, m.x / plot.width, 0)
+                    else if (backend.tool === "analysis") { tabs.currentIndex = 2; analysis.run() }
+                    else if (backend.tool === "annotate") { tabs.currentIndex = 3; labels.draftFromSelection() } }
             }
             PinchHandler { id: pinch; target: null
                 property real prev: 1
@@ -174,9 +206,10 @@ Rectangle {
             Rectangle { objectName: "drawer"; Layout.fillHeight: true; Layout.preferredWidth: 300; Layout.maximumWidth: 300; clip: true; color: "#f7f9fb"
                 ColumnLayout { anchors.fill: parent; spacing: 0
                     TabBar { id: tabs; objectName: "tabs"; Layout.fillWidth: true
-                        TabButton { text: "坏道清单"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 80 }
-                        TabButton { text: "通道"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 80 }
-                        TabButton { text: "分析"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 80 }
+                        TabButton { text: "坏道"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 60 }
+                        TabButton { text: "通道"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 60 }
+                        TabButton { text: "分析"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 70 }
+                        TabButton { objectName: "judgeTab"; text: "判读"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 70 }
                     }
                     StackLayout { Layout.fillWidth: true; Layout.fillHeight: true; currentIndex: tabs.currentIndex
                         // bad stretches
@@ -281,6 +314,108 @@ Rectangle {
                                 CB { text: analysis.overviewProgress >= 0 ? "频谱概览计算中 " + Math.round(analysis.overviewProgress * 100) + " %（点击取消）" : "计算全程频谱概览"
                                     onClicked: analysis.overviewProgress >= 0 ? analysis.cancelOverview() : analysis.runOverview() }
                                 Text { visible: analysis.overviewInfo !== ""; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: analysis.overviewInfo }
+                            }
+                        }
+
+                        // labelling and adjudication
+                        Flickable { id: judgeFlick; objectName: "judgeFlick"; clip: true; contentWidth: width; contentHeight: judgeCol.height + 10
+                            ScrollBar.vertical: ScrollBar { }
+                            Column { id: judgeCol; x: 6; y: 4; width: judgeFlick.width - 16; spacing: 5
+                                Flow { width: parent.width; spacing: 4
+                                    CB { objectName: "undoButton"; text: "↶ 撤销"; enabled: labels.canUndo; onClicked: labels.undo() }
+                                    CB { text: "↷ 重做"; enabled: labels.canRedo; onClicked: labels.redo() }
+                                    CK { objectName: "blindBox"; text: "盲评（隐藏模型）"; checked: labels.blind; onToggled: { labels.setBlind(checked); checked = Qt.binding(function() { return labels.blind }) } }
+                                }
+                                Rectangle { width: parent.width; height: statusText.height + 8; color: labels.status.indexOf("无发作") === 0 ? "#e1f2e7" : labels.status.indexOf("有发作") === 0 ? "#e1ecf8" : "#fff2d6"; radius: 3
+                                    Text { id: statusText; objectName: "seizureStatus"; x: 6; y: 4; width: parent.width - 12; wrapMode: Text.WordWrap; font.pixelSize: 12; color: "#243746"; text: "本记录：" + labels.status + " · 待判读 " + labels.pending } }
+                                CK { objectName: "reviewBox"; text: "审阅完成（我已看完整条记录）"; checked: labels.reviewComplete; onToggled: { labels.setReviewComplete(checked); checked = Qt.binding(function() { return labels.reviewComplete }) } }
+                                Text { visible: labels.message !== ""; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#a0522d"; text: labels.message }
+                                // inspector
+                                Rectangle { visible: labels.selected.id !== undefined; width: parent.width; height: inspCol.height + 12; color: "#f7f9fb"; border.color: "#c9d3db"; radius: 3
+                                    Column { id: inspCol; x: 6; y: 6; width: parent.width - 12; spacing: 4
+                                        property string key: labels.selected.id + "|" + labels.selected.startText + "|" + labels.selected.endText
+                                        onKeyChanged: { startField.text = labels.selected.startText ? labels.selected.startText : ""; endField.text = labels.selected.endText ? labels.selected.endText : "" }
+                                        Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 12; font.bold: true; color: "#243746"
+                                            text: (labels.selected.trackName ? labels.selected.trackName : "") + " · " + (labels.selected.statusText ? labels.selected.statusText : "") + (labels.selected.badge === "model_auto" ? " · ⚙ 模型自动" : "") }
+                                        Text { visible: labels.selected.text !== ""; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#5a6b7c"; text: labels.selected.text ? labels.selected.text : "" }
+                                        Row { spacing: 4
+                                            CL { text: "起"; anchors.verticalCenter: parent.verticalCenter }
+                                            CT { id: startField; objectName: "startField"; width: 92; selectByMouse: true }
+                                            CL { text: "止"; anchors.verticalCenter: parent.verticalCenter }
+                                            CT { id: endField; objectName: "endField"; width: 92; selectByMouse: true } }
+                                        CT { id: noteField; objectName: "noteField"; width: parent.width; placeholderText: "备注（可选）"; selectByMouse: true }
+                                        Flow { width: parent.width; spacing: 4
+                                            CB { objectName: "acceptButton"; text: "接受为最终"; visible: labels.selected.track !== "final"; enabled: labels.selected.status !== "accepted" && labels.selected.status !== "covered"; onClicked: labels.accept(startField.text, endField.text, noteField.text) }
+                                            CB { objectName: "rejectButton"; text: "拒绝"; visible: labels.selected.track !== "final"; enabled: labels.selected.status !== "accepted"; onClicked: labels.reject(noteField.text) }
+                                            CB { text: "不确定"; visible: labels.selected.track !== "final"; enabled: labels.selected.status !== "accepted"; onClicked: labels.markUncertain(noteField.text) }
+                                            CB { text: "恢复待判读"; visible: labels.selected.track !== "final" && (labels.selected.status === "rejected" || labels.selected.status === "uncertain" || labels.selected.status === "accepted"); onClicked: labels.resetSelected() }
+                                            CB { objectName: "saveBounds"; text: "保存边界"; visible: labels.selected.editable === true; onClicked: labels.editSelected(startField.text, endField.text) }
+                                            CB { text: "起=游标"; visible: labels.selected.editable === true; onClicked: labels.setBoundaryToCursor("start") }
+                                            CB { text: "止=游标"; visible: labels.selected.editable === true; onClicked: labels.setBoundaryToCursor("end") }
+                                            CB { text: "起 −0.5s"; visible: labels.selected.editable === true; onClicked: labels.nudge("start", -0.5) }
+                                            CB { text: "起 +0.5s"; visible: labels.selected.editable === true; onClicked: labels.nudge("start", 0.5) }
+                                            CB { text: "止 −0.5s"; visible: labels.selected.editable === true; onClicked: labels.nudge("end", -0.5) }
+                                            CB { text: "止 +0.5s"; visible: labels.selected.editable === true; onClicked: labels.nudge("end", 0.5) }
+                                            CB { objectName: "pairButton"; text: "与下一个终点配对"; visible: labels.selected.kind === "start" && labels.selected.track !== "final"; onClicked: labels.pairWithNextEnd() }
+                                            CB { text: "删除草稿"; visible: labels.selected.track === "manual"; onClicked: labels.deleteDraft() }
+                                            CB { objectName: "revokeButton"; text: "撤销这条最终事件"; visible: labels.selected.track === "final"; onClicked: labels.revoke(labels.selected.id) }
+                                            CB { text: "取消配对"; visible: labels.selected.track === "final" && labels.selected.kind === "span"; onClicked: labels.unpair(labels.selected.id) }
+                                        } } }
+                                // queue
+                                Flow { width: parent.width; spacing: 4
+                                    CC { objectName: "queueFilter"; implicitWidth: 76; model: labels.filterNames; onActivated: labels.setFilter(currentText) }
+                                    CC { implicitWidth: 86; model: ["按时间", "按分数"]; onActivated: labels.setSort(currentIndex === 1 ? "score" : "time") }
+                                    CB { objectName: "prevPending"; text: "◀ [" ; onClicked: labels.selectNext(-1) }
+                                    CB { objectName: "nextPending"; text: "] ▶"; onClicked: labels.selectNext(1) }
+                                }
+                                Rectangle { width: parent.width; height: 150; color: "white"; border.color: "#c9d3db"
+                                    ListView { id: queueView; objectName: "queueView"; anchors.fill: parent; clip: true; model: labels.queue
+                                        delegate: Rectangle { objectName: "q_" + modelData.id; width: queueView.width; height: 24; color: modelData.id === labels.selected.id ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "white"
+                                            Rectangle { x: 0; width: 4; height: parent.height; color: modelData.color }
+                                            Text { x: 8; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 11; color: "#243746"; width: parent.width - 12; elide: Text.ElideRight
+                                                text: modelData.trackName + " " + modelData.label + (modelData.score >= 0 ? " · " + modelData.score.toFixed(2) : "") + (modelData.status === "uncertain" ? " · 不确定" : "") }
+                                            MouseArea { anchors.fill: parent; onClicked: labels.jumpTo(modelData.id) } } }
+                                    Text { visible: labels.queue.length === 0; anchors.centerIn: parent; font.pixelSize: 11; color: "#6b7a89"; text: "没有待判读的候选" } }
+                                // finals
+                                Text { font.pixelSize: 12; font.bold: true; color: "#243746"; text: "最终事件（" + labels.finals.length + "）" }
+                                Repeater { model: labels.finals
+                                    Rectangle { objectName: "f_" + modelData.id; width: judgeCol.width; height: 24; color: modelData.id === labels.selected.id ? "#dbe9f6" : "#eef2f5"
+                                        Rectangle { width: 4; height: parent.height; color: "#1b4f9c" }
+                                        Text { x: 8; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 11; color: "#243746"; width: parent.width - 12; elide: Text.ElideRight
+                                            text: modelData.label + (modelData.badge === "model_auto" ? "  ⚙ 模型自动" : "") }
+                                        MouseArea { anchors.fill: parent; onClicked: labels.jumpTo(modelData.id) } } }
+                                // model scans
+                                Rectangle { width: parent.width; height: 1; color: "#c9d3db" }
+                                Text { font.pixelSize: 12; font.bold: true; color: "#243746"; text: "自动模型（只给候选，不会自动变成最终标签）" }
+                                Flow { width: parent.width; spacing: 4
+                                    CC { objectName: "detectorBox"; implicitWidth: 110; model: labels.detectorNames; currentIndex: Math.max(0, labels.detectorNames.indexOf(labels.detector)); onActivated: labels.setDetector(currentText) }
+                                    CB { objectName: "scanAll"; text: "扫描全程"; enabled: !labels.scanning; onClicked: labels.startScan("all") }
+                                    CB { objectName: "scanSel"; text: "扫描选区"; enabled: !labels.scanning; onClicked: labels.startScan("selection") }
+                                    CB { text: "取消"; visible: labels.scanning; onClicked: labels.cancelScan() }
+                                }
+                                Rectangle { visible: labels.scanning; width: parent.width; height: 18; color: "#eef2f5"
+                                    Rectangle { width: parent.width * labels.scanProgress; height: parent.height; color: "#cfe8d8" }
+                                    Text { x: 4; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 10; color: "#243746"; text: Math.round(labels.scanProgress * 100) + " %  " + labels.scanLabel } }
+                                Row { spacing: 6
+                                    CL { text: "阈值"; anchors.verticalCenter: parent.verticalCenter }
+                                    Slider { id: thrSlider; objectName: "thresholdSlider"; width: 120; from: 0.2; to: 0.99; value: labels.threshold; stepSize: 0.01; onMoved: labels.setThreshold(value) }
+                                    CL { text: labels.threshold.toFixed(2); anchors.verticalCenter: parent.verticalCenter }
+                                    CL { text: "最少通道"; anchors.verticalCenter: parent.verticalCenter }
+                                    SpinBox { objectName: "minChannels"; from: 0; to: 22; value: labels.minChannels; implicitWidth: 70; implicitHeight: 24; font.pixelSize: 11; onValueModified: labels.setMinChannels(value) } }
+                                Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: labels.scanInfo }
+                                // automatic decisions (off by default)
+                                Rectangle { width: parent.width; height: autoCol.height + 10; color: "#fff7e6"; border.color: "#e8d3a0"; radius: 3
+                                    Column { id: autoCol; x: 6; y: 5; width: parent.width - 12; spacing: 3
+                                        CK { objectName: "autoBox"; text: "允许模型自动判别（极少数情况，默认关）"; checked: labels.auto.enabled === true; onToggled: { labels.setModelAuto(checked, autoThr.value); checked = Qt.binding(function() { return labels.auto.enabled === true }) } }
+                                        Row { spacing: 6
+                                            CL { text: "置信阈值" ; anchors.verticalCenter: parent.verticalCenter }
+                                            Slider { id: autoThr; width: 110; from: 0.5; to: 1.0; value: labels.auto.threshold ? labels.auto.threshold : 0.9; stepSize: 0.01 }
+                                            CL { text: autoThr.value.toFixed(2); anchors.verticalCenter: parent.verticalCenter } }
+                                        Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#8a5a00"; text: "开启后，分数≥阈值且至少 3 个通道支持的模型事件会被记为最终事件（带“模型自动”徽标，数据集里单独统计），人工随时可以覆盖。" } } }
+                                // audit
+                                Text { font.pixelSize: 12; font.bold: true; color: "#243746"; text: "审计日志（最近 " + labels.audit.length + " 条）" }
+                                Repeater { model: labels.audit
+                                    Text { width: judgeCol.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#41546a"; text: modelData.at + " " + modelData.who + "：" + modelData.text + (modelData.blind ? "（盲评中）" : "") } }
                             }
                         }
                     }

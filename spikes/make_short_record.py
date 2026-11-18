@@ -33,3 +33,11 @@ for key in ("log",):
 shutil.copy(src / "seeg_registry.json", dst / "seeg_registry.json")
 shutil.copy(src / "done.json", dst / "done.json")
 print(f"{dst}: {(b - a) / fs:.0f} s, {len(ev['log'])} log events in the window")
+
+if len(sys.argv) > 5 and sys.argv[5] == "demo":
+    # test data only: invented doctor lines so the labelling UI has candidates (never use this record for anything but UI checks)
+    ev = json.loads((dst / "doctor_events.json").read_text(encoding="utf-8"))
+    ev["log"] += [dict(text=t, time_seconds=s) for t, s in (("seizure (demo)", 100.0), ("epc (demo)", 140.0), ("EEGs  // (demo)", 300.0), ("end (demo)", 345.0),
+                                                                ("seizure? (demo)", 450.0), ("Ss (demo)", 480.0), ("end (demo)", 500.0), ("end (demo)", 520.0))]
+    (dst / "doctor_events.json").write_text(json.dumps(ev, ensure_ascii=False), encoding="utf-8")
+    print("demo doctor lines added")

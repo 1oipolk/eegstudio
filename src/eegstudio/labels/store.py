@@ -1,0 +1,557 @@
+"""The label store: candidates from three tracks (doctor / model / manual), the person's decisions, and the final events (Qt-free).
+
+Rules that this module enforces (plan section 6):
+* a **final** event only comes from a person's decision (``decision_source = human``) or, if the project explicitly enabled it, from a model's
+  automatic decision (``model_auto``, with its provenance); doctor labels, rule candidates and model candidates never turn final by being saved or
+  browsed;
+* every change needs the operator's name and is appended to the audit log (time, operator, action, before / after, whether the model track was visible);
+* every change can be undone and redone (also after a restart: the stacks are rebuilt from the audit log);
+* a span never crosses an acquisition gap; a manual pair refuses a partner that already belongs to a final event; the doctor's tags inside an
+  accepted span are shown as covered (invalid) and come back when the span is revoked;
+* "no label" never means "no seizure": ``seizure_status`` is ``none`` only after the person marked the review complete with every candidate judged.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import os
+from dataclasses import asdict
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .rules import Candidate, default_rules, doctor_candidates, markers_from_log
+
+TRACKS = ("doctor", "model", "manual", "final")
+MODEL_AUTO_DEFAULTS = dict(enabled=False, threshold=0.9, min_channels=3, detector="")
+
+
+class LabelError(ValueError):
+    """A request the rules refuse; the message is shown to the person."""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class LabelStore:
+    def __init__(self, folder: str | Path, duration: float, doctor_log: list[dict] | None = None, coverage=None, rules: dict | None = None, grid: float = 0.0):
+        self.dir = Path(folder)
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.duration = float(duration)
+        self.coverage = [tuple(c) for c in (coverage or [(0.0, self.duration)])]
+        self.grid = grid  # seconds; times are snapped to it (0 = off)
+        self.operator = ""
+        self._log = list(doctor_log or [])
+        self.model_candidates: list[Candidate] = []
+        self.model_run: dict = {}
+        path = self.dir / "labels.json"
+        if path.exists():
+            self.state = json.loads(path.read_text(encoding="utf-8"))
+        else:
+            self.state = dict(version=1, rules=rules or default_rules(), drafts={}, decisions={}, finals={}, review=None,
+                              settings=dict(blind=False, model_auto=dict(MODEL_AUTO_DEFAULTS)), counters=dict(draft=0, final=0))
+        if rules is not None:
+            self.state["rules"] = rules
+        self.audit_path = self.dir / "audit.jsonl"
+        self.seq = 0
+        self._stack: list[dict] = []  # applied actions that can be undone
+        self._redo: list[dict] = []
+        self._load_audit()
+        self._doctor_cache: list[Candidate] | None = None
+
+    # ------------------------------------------------------------------ persistence
+    def _save(self) -> None:
+        tmp = self.dir / "labels.json.tmp"
+        tmp.write_text(json.dumps(self.state, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, self.dir / "labels.json")
+
+    def _load_audit(self) -> None:
+        if not self.audit_path.exists():
+            return
+        by_seq: dict[int, dict] = {}
+        for line in self.audit_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            e = json.loads(line)
+            self.seq = max(self.seq, e["seq"])
+            if e["action"] == "undo":
+                t = by_seq[e["target"]]
+                self._stack.remove(t)
+                self._redo.append(t)
+            elif e["action"] == "redo":
+                t = by_seq[e["target"]]
+                self._redo.remove(t)
+                self._stack.append(t)
+            else:
+                by_seq[e["seq"]] = e
+                self._stack.append(e)
+                self._redo.clear()
+
+    def audit(self) -> list[dict]:
+        if not self.audit_path.exists():
+            return []
+        return [json.loads(l) for l in self.audit_path.read_text(encoding="utf-8").splitlines() if l.strip()]
+
+    # ------------------------------------------------------------------ settings / helpers
+    @property
+    def rules(self) -> dict:
+        return self.state["rules"]
+
+    @property
+    def blind(self) -> bool:
+        return bool(self.state["settings"]["blind"])
+
+    @property
+    def model_auto(self) -> dict:
+        return self.state["settings"]["model_auto"]
+
+    def _need_operator(self) -> str:
+        if not self.operator.strip():
+            raise LabelError("需要操作者姓名")
+        return self.operator.strip()
+
+    def snap(self, t: float) -> float:
+        return round(t / self.grid) * self.grid if self.grid else float(t)
+
+    def _check_time(self, t: float, what: str) -> float:
+        t = self.snap(float(t))
+        if not any(a <= t <= b for a, b in self.coverage):
+            raise LabelError(f"{what}不在采集范围内")
+        return t
+
+    def _check_span(self, start: float | None, end: float | None) -> tuple[float | None, float | None]:
+        if start is None and end is None:
+            raise LabelError("至少需要起点或终点")
+        s = None if start is None else self._check_time(start, "起点")
+        e = None if end is None else self._check_time(end, "终点")
+        if s is not None and e is not None:
+            if e <= s:
+                raise LabelError("终点必须晚于起点")
+            if not any(a <= s and e <= b for a, b in self.coverage):
+                raise LabelError("不能跨越采集中断（停采空白）")
+        return s, e
+
+    # ------------------------------------------------------------------ candidates
+    def doctor_candidates(self) -> list[Candidate]:
+        if self._doctor_cache is None:
+            self._doctor_cache = doctor_candidates(markers_from_log(self._log, self.rules), self.rules, self.coverage)
+        return self._doctor_cache
+
+    def set_doctor_log(self, log: list[dict]) -> None:
+        self._log = list(log)
+        self._doctor_cache = None
+
+    def set_rules(self, rules: dict) -> None:
+        """Refresh the doctor candidates with another rule set. Decisions and final events are kept (they are independent objects)."""
+        self.state["rules"] = rules
+        self._doctor_cache = None
+        self._save()
+
+    def set_model_candidates(self, cands: list[Candidate], run: dict | None = None) -> None:
+        self.model_candidates = list(cands)
+        self.model_run = dict(run or {})
+
+    def draft_candidates(self) -> list[Candidate]:
+        return [Candidate(**{**d, "channels": tuple(d.get("channels", ()))}) for d in self.state["drafts"].values()]
+
+    def all_candidates(self) -> list[Candidate]:
+        return self.doctor_candidates() + (self.model_candidates if not self.blind else []) + self.draft_candidates()
+
+    def candidate(self, cid: str) -> Candidate:
+        for c in self.doctor_candidates() + self.model_candidates + self.draft_candidates():
+            if c.id == cid:
+                return c
+        d = self.state["decisions"].get(cid)
+        if d and d.get("candidate"):
+            return Candidate(**{**d["candidate"], "channels": tuple(d["candidate"].get("channels", ()))})
+        raise LabelError(f"没有这个候选：{cid}")
+
+    def status_of(self, cid: str) -> str:
+        d = self.state["decisions"].get(cid)
+        return d["verdict"] if d else "pending"
+
+    def covered_by(self, c: Candidate) -> str | None:
+        """Final event whose span contains this candidate's time strictly inside (the doctor's tag inside an accepted span is invalid)."""
+        for f in self.state["finals"].values():
+            if f["start"] is not None and f["end"] is not None and c.id not in f["sources"] and f["start"] < c.time < f["end"]:
+                return f["id"]
+        return None
+
+    # ------------------------------------------------------------------ the action wrapper (before/after snapshots, audit, stacks)
+    def _slice(self, touch: dict) -> dict:
+        out: dict = {}
+        for key in ("drafts", "decisions", "finals"):
+            if key in touch:
+                out[key] = {i: copy.deepcopy(self.state[key].get(i)) for i in touch[key]}
+        if touch.get("review"):
+            out["review"] = copy.deepcopy(self.state["review"])
+        if touch.get("settings"):
+            out["settings"] = copy.deepcopy(self.state["settings"])
+        return out
+
+    def _put(self, sl: dict) -> None:
+        for key in ("drafts", "decisions", "finals"):
+            for i, v in sl.get(key, {}).items():
+                if v is None:
+                    self.state[key].pop(i, None)
+                else:
+                    self.state[key][i] = copy.deepcopy(v)
+        if "review" in sl:
+            self.state["review"] = copy.deepcopy(sl["review"])
+        if "settings" in sl:
+            self.state["settings"] = copy.deepcopy(sl["settings"])
+
+    def _do(self, action: str, args: dict, touch: dict, fn, summary: str = "") -> object:
+        who = self._need_operator()
+        before = self._slice(touch)
+        visible = not self.blind  # what the person saw when deciding (before this action may change it)
+        result = fn()
+        extra = result[1] if isinstance(result, tuple) else {}
+        value = result[0] if isinstance(result, tuple) else result
+        for key, ids in extra.items():  # ids created by the action: absent before
+            before.setdefault(key, {}).update({i: None for i in ids if i not in before.get(key, {})})
+            touch = {**touch, key: list(dict.fromkeys(list(touch.get(key, [])) + list(ids)))}
+        after = self._slice(touch)
+        self.seq += 1
+        entry = dict(seq=self.seq, at=_now(), operator=who, action=action, args=args, summary=summary, model_visible=visible, before=before, after=after)
+        with open(self.audit_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        self._stack.append(entry)
+        self._redo.clear()
+        self._save()
+        return value
+
+    def undo(self) -> str:
+        who = self._need_operator()
+        if not self._stack:
+            raise LabelError("没有可撤销的操作")
+        e = self._stack.pop()
+        self._put(e["before"])
+        self._redo.append(e)
+        self.seq += 1
+        with open(self.audit_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(dict(seq=self.seq, at=_now(), operator=who, action="undo", target=e["seq"], summary=f"撤销：{e['summary'] or e['action']}", model_visible=not self.blind), ensure_ascii=False) + "\n")
+        self._save()
+        return e["summary"] or e["action"]
+
+    def redo(self) -> str:
+        who = self._need_operator()
+        if not self._redo:
+            raise LabelError("没有可重做的操作")
+        e = self._redo.pop()
+        self._put(e["after"])
+        self._stack.append(e)
+        self.seq += 1
+        with open(self.audit_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(dict(seq=self.seq, at=_now(), operator=who, action="redo", target=e["seq"], summary=f"重做：{e['summary'] or e['action']}", model_visible=not self.blind), ensure_ascii=False) + "\n")
+        self._save()
+        return e["summary"] or e["action"]
+
+    @property
+    def can_undo(self) -> bool:
+        return bool(self._stack)
+
+    @property
+    def can_redo(self) -> bool:
+        return bool(self._redo)
+
+    # ------------------------------------------------------------------ the person's own drafts (manual track)
+    def create_draft(self, start: float | None, end: float | None = None, text: str = "") -> str:
+        s, e = self._check_span(start, end)
+
+        def fn():
+            self.state["counters"]["draft"] += 1
+            cid = f"man-{self.state['counters']['draft']:04d}"
+            self.state["drafts"][cid] = dict(id=cid, track="manual", start=s, end=e, text=text, uncertain=False, score=None, channels=[], meta=dict(by=self.operator.strip(), at=_now()))
+            return cid, {"drafts": [cid]}
+
+        return self._do("draft_create", dict(start=s, end=e, text=text), {}, fn, f"新建人工草稿 {self._fmt(s)}–{self._fmt(e)}")
+
+    def edit_draft(self, cid: str, start: float | None, end: float | None) -> None:
+        if cid not in self.state["drafts"]:
+            raise LabelError("没有这个人工草稿")
+        s, e = self._check_span(start, end)
+        if self.status_of(cid) == "accepted":
+            raise LabelError("该草稿已被接受为最终标签：请先撤销判读再修改，或直接修改最终事件")
+
+        def fn():
+            self.state["drafts"][cid].update(start=s, end=e)
+
+        self._do("draft_edit", dict(id=cid, start=s, end=e), {"drafts": [cid]}, fn, f"修改人工草稿 {cid}")
+
+    def delete_draft(self, cid: str) -> None:
+        if cid not in self.state["drafts"]:
+            raise LabelError("没有这个人工草稿")
+        if self.status_of(cid) == "accepted":
+            raise LabelError("该草稿已被接受为最终标签：请先撤销判读")
+
+        def fn():
+            del self.state["drafts"][cid]
+            self.state["decisions"].pop(cid, None)
+
+        self._do("draft_delete", dict(id=cid), {"drafts": [cid], "decisions": [cid]}, fn, f"删除人工草稿 {cid}")
+
+    # ------------------------------------------------------------------ judgement
+    def _new_final_id(self) -> str:
+        self.state["counters"]["final"] += 1
+        return f"fin-{self.state['counters']['final']:04d}"
+
+    def _final_sources(self) -> set[str]:
+        return {s for f in self.state["finals"].values() for s in f["sources"]}
+
+    def accept(self, cid: str, start: float | None = None, end: float | None = None, note: str = "", *, _source: str = "human", _provenance: dict | None = None) -> str:
+        """Make the candidate (optionally with the person's corrected boundaries) a final event."""
+        c = self.candidate(cid)
+        if self.status_of(cid) == "accepted" or cid in self._final_sources():
+            raise LabelError("这个候选已经接受过：先撤销判读再重新判读")
+        s, e = self._check_span(c.start if start is None else start, c.end if end is None else end)
+        prov = _provenance if _provenance is not None else self._provenance(c)
+
+        def fn():
+            fid = self._new_final_id()
+            who = self.operator.strip() if _source == "human" else _source
+            self.state["finals"][fid] = dict(id=fid, start=s, end=e, kind="span" if s is not None and e is not None else "start" if s is not None else "end",
+                                             pairing="unpaired" if s is None or e is None else "manual" if c.track == "manual" or c.end is None else "auto",
+                                             decision_source=_source, sources=[cid], note=note, by=who, at=_now(), provenance=prov)
+            self.state["decisions"][cid] = dict(verdict="accepted", final=fid, by=who, at=_now(), note=note, model_visible=not self.blind,
+                                                candidate=asdict(c) if c.track != "doctor" else None)
+            return fid, {"finals": [fid]}
+
+        return self._do("accept" if _source == "human" else "accept_model_auto", dict(candidate=cid, start=s, end=e, note=note), {"decisions": [cid]}, fn,
+                        f"接受 {cid} → 最终 {self._fmt(s)}–{self._fmt(e)}" + ("" if _source == "human" else "（模型自动判别）"))
+
+    def reject(self, cid: str, note: str = "") -> None:
+        self._decide(cid, "rejected", note)
+
+    def mark_uncertain(self, cid: str, note: str = "") -> None:
+        self._decide(cid, "uncertain", note)
+
+    def _decide(self, cid: str, verdict: str, note: str) -> None:
+        c = self.candidate(cid)
+        if self.status_of(cid) == "accepted":
+            raise LabelError("已接受的候选：请先撤销判读")
+
+        def fn():
+            self.state["decisions"][cid] = dict(verdict=verdict, final=None, by=self.operator.strip(), at=_now(), note=note, model_visible=not self.blind,
+                                                candidate=asdict(c) if c.track != "doctor" else None)
+
+        self._do("reject" if verdict == "rejected" else "uncertain", dict(candidate=cid, note=note), {"decisions": [cid]}, fn,
+                 f"{'拒绝' if verdict == 'rejected' else '标为不确定'} {cid}")
+
+    def reset(self, cid: str) -> None:
+        """Back to pending (a rejected / uncertain candidate; an accepted one is revoked through its final event)."""
+        d = self.state["decisions"].get(cid)
+        if d is None:
+            return
+        if d["verdict"] == "accepted":
+            return self.revoke(d["final"])
+
+        def fn():
+            del self.state["decisions"][cid]
+
+        self._do("reset", dict(candidate=cid), {"decisions": [cid]}, fn, f"恢复为待判读 {cid}")
+
+    def revoke(self, fid: str) -> None:
+        """Remove a final event; its source candidates become pending again (and the doctor tags it covered reappear)."""
+        f = self.state["finals"].get(fid)
+        if f is None:
+            raise LabelError("没有这个最终事件")
+
+        def fn():
+            for s in f["sources"]:
+                self.state["decisions"].pop(s, None)
+            del self.state["finals"][fid]
+
+        self._do("revoke", dict(final=fid), {"finals": [fid], "decisions": list(f["sources"])}, fn, f"撤销最终事件 {fid}")
+
+    def edit_final(self, fid: str, start: float | None, end: float | None) -> None:
+        f = self.state["finals"].get(fid)
+        if f is None:
+            raise LabelError("没有这个最终事件")
+        s, e = self._check_span(start, end)
+
+        def fn():
+            f2 = self.state["finals"][fid]
+            f2.update(start=s, end=e, kind="span" if s is not None and e is not None else "start" if s is not None else "end", by=self.operator.strip(), at=_now())
+            if f2["decision_source"] == "model_auto":  # a person changed it: now it is the person's decision
+                f2["decision_source"] = "human"
+                f2["provenance"] = dict(f2.get("provenance") or {}, edited_from_model_auto=True)
+
+        self._do("edit_final", dict(final=fid, start=s, end=e), {"finals": [fid]}, fn, f"修改最终事件 {fid}")
+
+    def pair(self, start_id: str, end_id: str, note: str = "") -> str:
+        """Explicitly pair a start candidate with an end candidate (the doctor's own pairing rule did not)."""
+        a, b = self.candidate(start_id), self.candidate(end_id)
+        if a.start is None:
+            raise LabelError("需要一个起点标签")
+        if a.end is not None:
+            raise LabelError("这个起点已经配好了终点")
+        if b.end is None or b.start is not None:
+            raise LabelError("需要一个单独的终点标签")
+        used = self._final_sources()
+        if start_id in used or end_id in used or self.status_of(start_id) == "accepted" or self.status_of(end_id) == "accepted":
+            raise LabelError("其中一个标签已有配对（属于一个最终事件）")
+        s, e = self._check_span(a.start, b.end)
+
+        def fn():
+            fid = self._new_final_id()
+            self.state["finals"][fid] = dict(id=fid, start=s, end=e, kind="span", pairing="manual", decision_source="human", sources=[start_id, end_id], note=note,
+                                             by=self.operator.strip(), at=_now(), provenance=self._provenance(a))
+            for cid, c in ((start_id, a), (end_id, b)):
+                self.state["decisions"][cid] = dict(verdict="accepted", final=fid, by=self.operator.strip(), at=_now(), note=note, model_visible=not self.blind,
+                                                    candidate=asdict(c) if c.track != "doctor" else None)
+            return fid, {"finals": [fid]}
+
+        return self._do("pair", dict(start=start_id, end=end_id), {"decisions": [start_id, end_id]}, fn, f"手动配对 {self._fmt(s)}–{self._fmt(e)}")
+
+    def unpair(self, fid: str) -> list[str]:
+        """Split a span into an explicit start-only and an explicit end-only final event (they stay unpaired when the rules are refreshed)."""
+        f = self.state["finals"].get(fid)
+        if f is None or f["kind"] != "span":
+            raise LabelError("只有完整的起止事件可以取消配对")
+
+        def fn():
+            a, b = self._new_final_id(), self._new_final_id()
+            old = self.state["finals"].pop(fid)
+            base = dict(pairing="unpaired", decision_source=old["decision_source"], note=old["note"], by=self.operator.strip(), at=_now(), provenance=old.get("provenance"))
+            self.state["finals"][a] = dict(base, id=a, start=old["start"], end=None, kind="start", sources=old["sources"][:1])
+            self.state["finals"][b] = dict(base, id=b, start=None, end=old["end"], kind="end", sources=old["sources"][1:] or [])
+            for s in old["sources"]:
+                if s in self.state["decisions"]:
+                    self.state["decisions"][s]["final"] = a if s == old["sources"][0] else b
+            return [a, b], {"finals": [a, b]}
+
+        return self._do("unpair", dict(final=fid), {"finals": [fid], "decisions": list(f["sources"])}, fn, f"取消配对 {fid}")
+
+    def complete(self, fid: str, end: float) -> None:
+        """Give a start-only final event its end (explicit completion)."""
+        f = self.state["finals"].get(fid)
+        if f is None or f["kind"] != "start":
+            raise LabelError("只有单起点事件可以补充终点")
+        s, e = self._check_span(f["start"], end)
+
+        def fn():
+            self.state["finals"][fid].update(end=e, kind="span", pairing="manual")
+
+        self._do("complete", dict(final=fid, end=e), {"finals": [fid]}, fn, f"补充终点 {fid} → {self._fmt(e)}")
+
+    def _provenance(self, c: Candidate) -> dict:
+        p = dict(track=c.track, text=c.text)
+        if c.track == "model":
+            p.update(score=c.score, channels=list(c.channels), **{k: v for k, v in c.meta.items() if k in ("detector", "version", "threshold", "weights_hash")})
+        return p
+
+    # ------------------------------------------------------------------ project-level switches
+    def set_blind(self, on: bool) -> None:
+        def fn():
+            self.state["settings"]["blind"] = bool(on)
+
+        self._do("blind", dict(on=bool(on)), {"settings": True}, fn, "盲评模式开" if on else "显示模型轨道")
+
+    def configure_model_auto(self, enabled: bool, threshold: float = 0.9, min_channels: int = 3, detector: str = "") -> None:
+        if enabled and not (0.5 <= threshold <= 1.0):
+            raise LabelError("模型自动判别的置信阈值应在 0.5–1.0 之间")
+
+        def fn():
+            self.state["settings"]["model_auto"] = dict(enabled=bool(enabled), threshold=float(threshold), min_channels=int(min_channels), detector=detector)
+
+        self._do("model_auto_config", dict(enabled=enabled, threshold=threshold, min_channels=min_channels, detector=detector), {"settings": True}, fn,
+                 "开启模型自动判别" if enabled else "关闭模型自动判别")
+
+    def apply_model_auto(self) -> list[str]:
+        """Accept pending model candidates that pass the project's strict criteria. Does nothing unless explicitly enabled; a person can override any of them."""
+        cfg = self.model_auto
+        if not cfg["enabled"]:
+            return []
+        made = []
+        for c in self.model_candidates:
+            if c.start is None or c.end is None or self.status_of(c.id) != "pending" or c.id in self._final_sources():
+                continue
+            if cfg["detector"] and c.meta.get("detector") != cfg["detector"]:
+                continue
+            if (c.score or 0) < cfg["threshold"] or len(c.channels) < cfg["min_channels"]:
+                continue
+            made.append(self.accept(c.id, note="模型自动判别", _source="model_auto", _provenance=dict(self._provenance(c), threshold=cfg["threshold"], min_channels=cfg["min_channels"])))
+        return made
+
+    # ------------------------------------------------------------------ review completion
+    def pending(self) -> list[Candidate]:
+        out = []
+        for c in self.all_candidates():
+            if self.status_of(c.id) == "pending" and self.covered_by(c) is None:
+                out.append(c)
+        return out
+
+    def mark_review_complete(self, note: str = "") -> None:
+        pend = [c for c in self.doctor_candidates() + self.draft_candidates() if self.status_of(c.id) == "pending" and self.covered_by(c) is None]
+        if pend:
+            raise LabelError(f"还有 {len(pend)} 个医生/人工候选待判读，不能标记审阅完成")
+
+        def fn():
+            self.state["review"] = dict(complete=True, by=self.operator.strip(), at=_now(), note=note)
+
+        self._do("review_complete", dict(note=note), {"review": True}, fn, "标记审阅完成")
+
+    def clear_review(self) -> None:
+        def fn():
+            self.state["review"] = None
+
+        self._do("review_clear", {}, {"review": True}, fn, "取消审阅完成")
+
+    @property
+    def review_complete(self) -> bool:
+        r = self.state["review"]
+        return bool(r and r.get("complete"))
+
+    def seizure_status(self) -> str:
+        """``seizure`` (at least one final event) | ``none`` (review complete, nothing final, nothing left uncertain) | ``unknown`` (everything else)."""
+        if any(f for f in self.state["finals"].values()):
+            return "seizure"
+        if self.review_complete and not any(d["verdict"] == "uncertain" for d in self.state["decisions"].values()):
+            return "none"
+        return "unknown"
+
+    # ------------------------------------------------------------------ views
+    @staticmethod
+    def _fmt(t: float | None) -> str:
+        if t is None:
+            return "?"
+        h, r = divmod(t, 3600)
+        m, s = divmod(r, 60)
+        return f"{int(h):02d}:{int(m):02d}:{s:04.1f}"
+
+    def track_items(self, tracks=TRACKS) -> list[dict]:
+        """Everything to draw, per track. Hidden: the model track in blind mode."""
+        out = []
+        for c in self.doctor_candidates() if "doctor" in tracks else []:
+            out.append(self._item(c, self.covered_by(c)))
+        if "model" in tracks and not self.blind:
+            out += [self._item(c, None) for c in self.model_candidates]
+        if "manual" in tracks:
+            out += [self._item(c, None, editable=True) for c in self.draft_candidates()]
+        if "final" in tracks:
+            for f in self.state["finals"].values():
+                out.append(dict(id=f["id"], track="final", kind=f["kind"], start=f["start"], end=f["end"], text=f["note"] or f["provenance"].get("text", "") if f.get("provenance") else f["note"],
+                                status="accepted", score=None, uncertain=False, badge="model_auto" if f["decision_source"] == "model_auto" else "", editable=True,
+                                pairing=f["pairing"], by=f["by"], at=f["at"], sources=f["sources"]))
+        return sorted(out, key=lambda d: (d["start"] if d["start"] is not None else d["end"]))
+
+    def _item(self, c: Candidate, covered: str | None, editable: bool = False) -> dict:
+        st = "covered" if covered else self.status_of(c.id)
+        return dict(id=c.id, track=c.track, kind=c.kind, start=c.start, end=c.end, text=c.text, status=st, score=c.score, uncertain=c.uncertain, badge="", editable=editable,
+                    channels=list(c.channels), covered_by=covered)
+
+    def queue(self, tracks=("doctor", "model", "manual"), sort: str = "time", include_judged: bool = False) -> list[dict]:
+        items = [i for i in self.track_items(tracks) if i["status"] in (("pending", "uncertain", "rejected", "accepted") if include_judged else ("pending", "uncertain"))]
+        if sort == "score":
+            items.sort(key=lambda i: -(i["score"] if i["score"] is not None else -1))
+        return items
+
+    def next_pending(self, t: float, direction: int = 1) -> dict | None:
+        items = [i for i in self.queue() if i["status"] == "pending"]
+        if direction >= 0:
+            return next((i for i in items if (i["start"] if i["start"] is not None else i["end"]) > t + 1e-6), None)
+        return next((i for i in reversed(items) if (i["start"] if i["start"] is not None else i["end"]) < t - 1e-6), None)
+
+    def finals(self) -> list[dict]:
+        return sorted(self.state["finals"].values(), key=lambda f: f["start"] if f["start"] is not None else f["end"])

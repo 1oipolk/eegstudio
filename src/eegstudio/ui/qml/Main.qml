@@ -14,7 +14,7 @@ Rectangle {
         }
         StackLayout { Layout.fillWidth: true; Layout.fillHeight: true; currentIndex: pages.currentIndex
             Preprocess { }
-            Viewer { id: viewerPage }
+            Viewer { id: viewerPage; objectName: "viewerRoot" }
         }
     }
     Connections { target: prep

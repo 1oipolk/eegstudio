@@ -1,4 +1,4 @@
-"""Command line: ``eegstudio ingest-survey | ingest-confirm | ingest-extract | ingest-legacy | process | ablate | app``."""
+"""Command line: ``eegstudio ingest-survey | ingest-confirm | ingest-extract | ingest-legacy | process | ablate | scan | app``."""
 from __future__ import annotations
 
 import argparse
@@ -125,6 +125,23 @@ def _cmd_ablate(a) -> int:
     return 0
 
 
+def _cmd_scan(a) -> int:
+    """Scan a record (or a span) with a detector in the detector environment; prints the events at the chosen threshold (cached, resumable)."""
+    from .detectors.registry import make_detector, run_job
+    from .detectors.scan import load_cached
+    kind = "scalp" if Path(a.record).is_dir() else "npz"
+    job = dict(detector=a.detector, params={}, record=a.record, kind=kind, masks=a.masks, a=a.start, b=a.end, cache=a.cache, chunk_s=a.chunk)
+    res = run_job(job, progress=lambda f, m: print(f"  {f * 100:5.1f}%  {m}", flush=True))
+    det = make_detector(a.detector)
+    scan = load_cached(res["folder"])
+    thr = a.threshold if a.threshold is not None else (0.44 if a.detector == "EventNet" else 0.37)
+    events = scan.events(det, thr, a.min_channels)
+    print(f"{len(scan.detections)} raw detections, {len(events)} events at threshold {thr} (cache: {res['folder']})")
+    for e in events:
+        print(f"  {e.start:9.1f} - {e.end:9.1f} s  score {e.score:.2f}  channels {len(e.channels)}")
+    return 0
+
+
 def _cmd_app(a) -> int:  # pragma: no cover - needs a display
     from .ui.app import open_app
     app, view, *_ = open_app(a.record, a.work, operator=a.operator)
@@ -170,6 +187,17 @@ def main(argv=None) -> int:
     ab.add_argument("--event", action="append", help="event window 'start,end' in seconds from the window start (repeatable); only used to place the retention windows")
     ab.add_argument("--variants", help="comma separated preset names (default: all; 'plain' is the reference)")
     ab.set_defaults(fn=_cmd_ablate)
+    sc = sub.add_parser("scan", help="run a detector (EventNet | DINO-EEG) over a record or a span; results are cached and resumable")
+    sc.add_argument("record")
+    sc.add_argument("--detector", choices=["EventNet", "DINO-EEG"], required=True)
+    sc.add_argument("--cache", required=True)
+    sc.add_argument("--masks", help="fitted.json of a processing result (hard masks are applied to the detector input)")
+    sc.add_argument("--start", type=float, default=0.0)
+    sc.add_argument("--end", type=float)
+    sc.add_argument("--chunk", type=float, default=1200.0)
+    sc.add_argument("--threshold", type=float)
+    sc.add_argument("--min-channels", type=int, default=0)
+    sc.set_defaults(fn=_cmd_scan)
     ap = sub.add_parser("app", help="open the preprocessing + viewer window for a scalp record")
     ap.add_argument("record")
     ap.add_argument("--work", required=True, help="work folder for parameters, results and confirmations")

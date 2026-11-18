@@ -1,0 +1,304 @@
+"""Label rules and the label store: the semantics of the legacy software (explicit unpairing, manual pairing, invalidated interior tags, completion,
+rule refresh) and the new source rules (final only from a person, or from an explicitly enabled model decision; no label never means no seizure)."""
+import json
+
+import pytest
+
+from eegstudio.labels.rules import Candidate, default_rules, doctor_candidates, markers_from_log
+from eegstudio.labels.store import LabelError, LabelStore
+
+
+def log(*items):
+    return [dict(text=t, time_seconds=s) for t, s in items]
+
+
+def starts_and_ends(text_list):
+    return [(m.role, m.text) for m in markers_from_log(log(*[(t, i * 10.0) for i, t in enumerate(text_list)]))]
+
+
+# --------------------------------------------------------------------------------------------------------------- rules
+def test_onset_words_include_eegs_and_ss_and_end_wins():
+    got = dict((t, r) for r, t in starts_and_ends(["EEGs  //", "EEGs++", "EEGs--R", "Ss", "SS", "ss", "EEGS end", "seizure start", "癫痫发作", "SA2", "epc", "hello", "Background  //", "EEGSx", "ss1"]))
+    assert got["EEGs  //"] == got["EEGs++"] == got["EEGs--R"] == got["Ss"] == got["SS"] == got["ss"] == "start"
+    assert got["EEGS end"] == "end"  # contains an end word: an end, never a start
+    assert got["seizure start"] == got["癫痫发作"] == got["SA2"] == "start" and got["epc"] == "end"
+    assert "hello" not in got and "Background  //" not in got
+    assert "EEGSx" not in got and "ss1" not in got  # whole words only
+
+
+def test_rule_set_carries_a_version():
+    r = default_rules()
+    assert r["version"] == 2 and "EEGs" in r["onset_pattern"] and r["pair_max_seconds"] == 600
+
+
+def cands(items, cov=((0, 3000),)):
+    return doctor_candidates(markers_from_log(log(*items)), None, cov)
+
+
+def test_auto_pairing_needs_exactly_one_end_and_no_gap():
+    c = cands([("seizure", 100), ("epc", 140)])
+    assert [(x.start, x.end) for x in c] == [(100, 140)]
+    c = cands([("seizure", 100), ("epc", 140), ("end", 150)])  # two ends before the next start: ambiguous, no pairing
+    assert [(x.start, x.end) for x in c] == [(100, None), (None, 140), (None, 150)]
+    c = cands([("seizure", 100), ("epc", 800)])  # too far
+    assert [(x.start, x.end) for x in c] == [(100, None), (None, 800)]
+    c = cands([("seizure", 100), ("epc", 140)], cov=((0, 120), (130, 3000)))  # acquisition gap in between
+    assert [(x.start, x.end) for x in c] == [(100, None), (None, 140)]
+    c = cands([("seizure", 100), ("seizure", 120), ("epc", 140)])  # the end belongs to the second start only
+    assert [(x.start, x.end) for x in c] == [(100, None), (120, 140)]
+    assert all(x.track == "doctor" for x in c)
+
+
+def test_uncertain_words():
+    c = cands([("seizure?", 100), ("疑似发作", 200), ("seizure", 300)])
+    assert [x.uncertain for x in c] == [True, True, False]
+
+
+# --------------------------------------------------------------------------------------------------------------- store
+LOG = log(("REC START", 0), ("seizure", 100), ("epc", 140), ("EEGs  //", 500), ("end", 530), ("seizure", 700), ("Ss", 710), ("epc", 900), ("end", 905))
+
+
+@pytest.fixture()
+def store(tmp_path):
+    s = LabelStore(tmp_path / "lab", 3000.0, LOG)
+    s.operator = "tester"
+    return s
+
+
+def test_nothing_is_final_by_itself(store):
+    assert store.finals() == [] and store.seizure_status() == "unknown"
+    assert all(i["status"] == "pending" for i in store.queue())
+    store.set_model_candidates([Candidate("mdl-1", "model", 2000.0, 2050.0, "m", score=0.99, channels=("a", "b", "c", "d"), meta=dict(detector="X"))])
+    assert store.finals() == [] and any(i["track"] == "model" for i in store.queue())  # model events are candidates only
+    assert store.apply_model_auto() == []  # and the automatic path is off by default
+
+
+def test_every_action_needs_an_operator_and_is_audited(store):
+    store.operator = " "
+    with pytest.raises(LabelError, match="操作者"):
+        store.create_draft(10.0, 20.0)
+    store.operator = "tester"
+    first = store.doctor_candidates()[0]
+    store.accept(first.id, note="clear onset")
+    store.set_model_candidates([])
+    store.set_blind(True)
+    store.reject(store.doctor_candidates()[1].id, "artefact")
+    log_ = store.audit()
+    assert [e["action"] for e in log_] == ["accept", "blind", "reject"]
+    assert all(e["operator"] == "tester" and e["at"] and "before" in e and "after" in e for e in log_)
+    assert [e["model_visible"] for e in log_] == [True, True, False]  # the log says whether the model track was visible when deciding
+    assert log_[0]["after"]["decisions"][first.id]["verdict"] == "accepted" and log_[0]["before"]["decisions"][first.id] is None
+
+
+def test_accept_takes_boundaries_and_keeps_provenance(store):
+    first = store.doctor_candidates()[0]
+    fid = store.accept(first.id, start=101.0, end=139.5)
+    f = store.finals()[0]
+    assert f["id"] == fid and (f["start"], f["end"]) == (101.0, 139.5) and f["decision_source"] == "human" and f["by"] == "tester" and f["sources"] == [first.id]
+    assert store.status_of(first.id) == "accepted"
+    with pytest.raises(LabelError, match="已经接受"):
+        store.accept(first.id)
+    assert store.seizure_status() == "seizure"
+
+
+def test_reject_uncertain_reset_and_revoke(store):
+    c = store.doctor_candidates()
+    store.reject(c[0].id)
+    store.mark_uncertain(c[1].id)
+    assert store.status_of(c[0].id) == "rejected" and store.status_of(c[1].id) == "uncertain"
+    store.reset(c[0].id)
+    assert store.status_of(c[0].id) == "pending"
+    fid = store.accept(c[0].id)
+    store.revoke(fid)
+    assert store.finals() == [] and store.status_of(c[0].id) == "pending"
+
+
+def test_unpair_is_explicit_and_survives_a_rule_refresh(store):
+    first = store.doctor_candidates()[0]  # seizure 100 .. epc 140, auto paired
+    fid = store.accept(first.id)
+    a, b = store.unpair(fid)
+    fin = {f["id"]: f for f in store.finals()}
+    assert fin[a]["kind"] == "start" and fin[a]["end"] is None and fin[a]["pairing"] == "unpaired" and fin[b]["kind"] == "end" and fin[b]["start"] is None
+    store.set_rules(dict(default_rules()))  # rule refresh re-derives the doctor candidates...
+    assert {f["id"] for f in store.finals()} == {a, b}  # ...the person's explicit decision stays
+    assert store.status_of(first.id) == "accepted"
+    store.complete(a, 138.0)  # a standalone start can still be completed explicitly
+    assert [(f["start"], f["end"], f["pairing"]) for f in store.finals() if f["id"] == a] == [(100.0, 138.0, "manual")]
+    with pytest.raises(LabelError):
+        store.complete(b, 150.0)
+
+
+def test_manual_pair_covers_interior_tags_and_refuses_a_taken_partner(store):
+    c = {x.id: x for x in store.doctor_candidates()}
+    start700 = next(x for x in c.values() if x.start == 700)
+    ss710 = next(x for x in c.values() if x.start == 710)
+    end900, end905 = (next(x for x in c.values() if x.end == t and x.start is None) for t in (900, 905))
+    assert start700.end is None  # 700 .. 900 is not auto-paired: the second start (710) lies in between
+    fid = store.pair(start700.id, end905.id)
+    f = store.finals()[0]
+    assert (f["start"], f["end"], f["pairing"]) == (700, 905, "manual") and f["sources"] == [start700.id, end905.id]
+    assert store.status_of(ss710.id) == "pending" and store.covered_by(ss710) == fid  # interior tag: shown as covered (invalid), not in the queue
+    assert ss710.id not in [i["id"] for i in store.queue()] and store.covered_by(end900) == fid
+    with pytest.raises(LabelError, match="已有配对"):
+        store.pair(ss710.id, end905.id)
+    with pytest.raises(LabelError, match="已有配对"):
+        store.pair(start700.id, end900.id)
+    store.undo()  # undoing the pair brings the tags back
+    assert store.covered_by(ss710) is None and ss710.id in [i["id"] for i in store.queue()] and store.finals() == []
+
+
+def test_pair_refuses_wrong_order_wrong_kind_and_gaps(tmp_path):
+    s = LabelStore(tmp_path / "g", 3000.0, log(("seizure", 100), ("end", 90), ("end", 150), ("end", 160)), coverage=[(0, 120), (130, 3000)])
+    s.operator = "t"
+    c = {(x.start, x.end): x for x in s.doctor_candidates()}
+    st = c[(100, None)]
+    with pytest.raises(LabelError, match="晚于"):
+        s.pair(st.id, c[(None, 90)].id)
+    with pytest.raises(LabelError, match="中断"):
+        s.pair(st.id, c[(None, 150)].id)
+    with pytest.raises(LabelError, match="终点"):
+        s.pair(st.id, st.id)
+    with pytest.raises(LabelError, match="起点"):
+        s.pair(c[(None, 150)].id, c[(None, 160)].id)
+    with pytest.raises(LabelError, match="采集范围"):
+        s.create_draft(-5.0, 20.0)
+    with pytest.raises(LabelError, match="中断"):
+        s.create_draft(100.0, 140.0)
+
+
+def test_manual_drafts_are_the_persons_proposals_until_accepted(store):
+    d = store.create_draft(1000.0, 1040.0, "my look")
+    assert store.draft_candidates()[0].track == "manual" and store.finals() == []
+    store.edit_draft(d, 1001.0, 1041.0)
+    assert (store.candidate(d).start, store.candidate(d).end) == (1001.0, 1041.0)
+    fid = store.accept(d)
+    assert store.finals()[0]["pairing"] == "manual"
+    with pytest.raises(LabelError, match="已被接受"):
+        store.edit_draft(d, 1.0, 2.0)
+    with pytest.raises(LabelError):
+        store.delete_draft(d)
+    store.edit_final(fid, 1002.0, 1042.0)
+    assert (store.finals()[0]["start"], store.finals()[0]["end"]) == (1002.0, 1042.0)
+    store.revoke(fid)
+    store.delete_draft(d)
+    assert store.draft_candidates() == []
+
+
+def test_undo_redo_survive_a_restart(tmp_path):
+    s = LabelStore(tmp_path / "u", 3000.0, LOG)
+    s.operator = "a"
+    c = s.doctor_candidates()
+    s.accept(c[0].id)
+    s.reject(c[1].id)
+    s.create_draft(2000.0, 2010.0)
+    s.undo()
+    assert s.draft_candidates() == [] and s.can_redo
+    again = LabelStore(tmp_path / "u", 3000.0, LOG)  # restart: stacks come back from the audit log
+    again.operator = "b"
+    assert again.can_undo and again.can_redo
+    again.redo()
+    assert len(again.draft_candidates()) == 1
+    again.undo()
+    again.undo()  # the rejection
+    assert again.status_of(c[1].id) == "pending" and again.status_of(c[0].id) == "accepted"
+    assert [e["action"] for e in again.audit()][-4:] == ["undo", "redo", "undo", "undo"] and again.audit()[-1]["operator"] == "b"
+    with pytest.raises(LabelError):
+        s2 = LabelStore(tmp_path / "empty", 100.0, [])
+        s2.operator = "x"
+        s2.undo()
+    again.create_draft(5.0, 9.0)
+    assert not again.can_redo  # a new action clears the redo stack
+
+
+def test_review_complete_is_the_only_way_to_none(tmp_path):
+    s = LabelStore(tmp_path / "r", 3000.0, log(("seizure", 100), ("epc", 140)))
+    s.operator = "t"
+    assert s.seizure_status() == "unknown"  # no final label does not mean no seizure
+    with pytest.raises(LabelError, match="待判读"):
+        s.mark_review_complete()
+    s.reject(s.doctor_candidates()[0].id, "movement artefact")
+    s.mark_review_complete("looked at the whole record")
+    assert s.review_complete and s.seizure_status() == "none"
+    s2 = LabelStore(tmp_path / "r2", 3000.0, log(("seizure", 100)))
+    s2.operator = "t"
+    s2.mark_uncertain(s2.doctor_candidates()[0].id)
+    s2.mark_review_complete()
+    assert s2.seizure_status() == "unknown"  # an uncertain candidate keeps it open
+    s2.clear_review()
+    assert not s2.review_complete
+    s3 = LabelStore(tmp_path / "r3", 3000.0, [])
+    s3.operator = "t"
+    s3.mark_review_complete()
+    assert s3.seizure_status() == "none"  # a person looked at a record with no candidates at all
+    s3.accept(s3.candidate(s3.create_draft(10.0, 20.0)).id)
+    assert s3.seizure_status() == "seizure"
+
+
+def test_blind_mode_hides_the_model_track_and_logs_it(store):
+    store.set_model_candidates([Candidate("mdl-1", "model", 2000.0, 2050.0, "m", score=0.8)])
+    assert any(i["track"] == "model" for i in store.track_items())
+    store.set_blind(True)
+    assert not any(i["track"] == "model" for i in store.track_items()) and not any(i["track"] == "model" for i in store.queue())
+    d = store.create_draft(10.0, 20.0)
+    assert store.audit()[-1]["model_visible"] is False
+    store.set_blind(False)
+    assert any(i["track"] == "model" for i in store.track_items())
+
+
+def test_model_auto_decision_rules(store):
+    cands = [Candidate("mdl-a", "model", 2000.0, 2050.0, "a", score=0.95, channels=("a", "b", "c"), meta=dict(detector="DINO-EEG", version="1")),
+             Candidate("mdl-b", "model", 2100.0, 2150.0, "b", score=0.6, channels=("a", "b", "c", "d"), meta=dict(detector="DINO-EEG")),
+             Candidate("mdl-c", "model", 2200.0, 2250.0, "c", score=0.99, channels=("a",), meta=dict(detector="DINO-EEG")),
+             Candidate("mdl-d", "model", 2300.0, 2350.0, "d", score=0.99, channels=("a", "b", "c"), meta=dict(detector="Other"))]
+    store.set_model_candidates(cands)
+    with pytest.raises(LabelError, match="阈值"):
+        store.configure_model_auto(True, threshold=0.2)
+    store.configure_model_auto(True, threshold=0.9, min_channels=3, detector="DINO-EEG")
+    made = store.apply_model_auto()
+    assert len(made) == 1  # only the one that passes score, channel count and detector
+    f = store.finals()[0]
+    assert f["decision_source"] == "model_auto" and f["provenance"]["detector"] == "DINO-EEG" and f["provenance"]["threshold"] == 0.9 and f["by"] == "model_auto"
+    assert [i for i in store.track_items(("final",))][0]["badge"] == "model_auto"
+    assert store.apply_model_auto() == []  # not twice
+    store.edit_final(f["id"], 2001.0, 2049.0)  # a person overrides: now a human decision, with the trace kept
+    f = store.finals()[0]
+    assert f["decision_source"] == "human" and f["provenance"]["edited_from_model_auto"] is True
+    assert [e["action"] for e in store.audit() if "model" in e["action"]] == ["model_auto_config", "accept_model_auto"]
+    store.configure_model_auto(False)
+    assert store.apply_model_auto() == []
+
+
+def test_queue_order_and_next(store):
+    store.set_model_candidates([Candidate("mdl-1", "model", 300.0, 340.0, "m", score=0.5), Candidate("mdl-2", "model", 2000.0, 2040.0, "m", score=0.9)])
+    q = store.queue()
+    times = [(i["start"] if i["start"] is not None else i["end"]) for i in q]
+    assert times == sorted(times)
+    assert store.queue(sort="score")[0]["id"] == "mdl-2"
+    assert store.next_pending(0.0)["start"] == 100.0
+    assert store.next_pending(100.0)["start"] != 100.0
+    assert store.next_pending(10000.0) is None and store.next_pending(0.0, -1) is None
+    assert store.next_pending(400.0, -1)["start"] == 300.0
+    assert [i["track"] for i in store.queue(tracks=("model",))] == ["model", "model"]
+
+
+def test_state_is_written_atomically_and_reloads(tmp_path):
+    s = LabelStore(tmp_path / "p", 3000.0, LOG)
+    s.operator = "t"
+    c = s.doctor_candidates()
+    fid = s.accept(c[0].id)
+    s.reject(c[1].id)
+    s.create_draft(2000.0, 2020.0, "x")
+    s.mark_uncertain(c[2].id)
+    data = json.loads((tmp_path / "p" / "labels.json").read_text(encoding="utf-8"))
+    assert set(data["finals"]) == {fid} and len(data["drafts"]) == 1 and len(data["decisions"]) == 3 and data["rules"]["version"] == 2
+    again = LabelStore(tmp_path / "p", 3000.0, LOG)
+    assert [f["id"] for f in again.finals()] == [fid] and again.status_of(c[1].id) == "rejected" and again.draft_candidates()[0].text == "x"
+    assert not list((tmp_path / "p").glob("*.tmp"))
+
+
+def test_grid_snapping(tmp_path):
+    s = LabelStore(tmp_path / "s", 100.0, [], grid=0.002)
+    s.operator = "t"
+    d = s.create_draft(10.0013, 20.0049)
+    c = s.candidate(d)
+    assert (c.start, c.end) == (pytest.approx(10.002), pytest.approx(20.004))

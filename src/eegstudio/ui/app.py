@@ -7,26 +7,20 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from pathlib import Path
 
 import numpy as np
 
 from ..ingest.scalp_record import ScalpRecord
+from ..labels.rules import markers_from_log
 from ..pipeline.runner import DEFAULT_ORDER, SNAPSHOTS, TAP_KEYS, Fitted
 from ..viewer_core.quality_view import load_overrides, load_quality
 from ..viewer_core.source import ArraySource, ReaderSource, StepSource
 from ..viewer_core.viewmodel import LabelItem, ViewModel
 
-# onset words of the doctor's LOG (the legacy rule plus the 'EEGs' / 'Ss' tokens agreed for the new software); candidates only, never final labels
-ONSET = re.compile(r"(?<![A-Za-z0-9_])SA[0-9*+\-]*(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?:seizure|sezure)s?(?![A-Za-z0-9_])|癫痫|癲癇|发作|發作|"
-                   r"(?<![A-Za-z0-9_])(?:EEGs|Ss)(?![A-Za-z0-9_])", re.I)
-END = re.compile(r"epc|end", re.I)
-
-
 def doctor_flags(events: list[dict]) -> list[LabelItem]:
-    """Flags for LOG events that look like seizure onsets (text containing an end word is not an onset)."""
-    return [LabelItem("doctor", float(e["time_seconds"]), None, e["text"]) for e in events if ONSET.search(e["text"]) and not END.search(e["text"])]
+    """Flags for LOG events that look like seizure onsets (the rules live in ``labels.rules``; candidates only, never final labels)."""
+    return [LabelItem("doctor", m.time, None, m.text) for m in markers_from_log(events) if m.role == "start"]
 
 
 def build_state(record: ScalpRecord, processed: str | Path, cache_dir: str | Path, *, labels: list[LabelItem] | None = None):
@@ -60,6 +54,13 @@ def build_state(record: ScalpRecord, processed: str | Path, cache_dir: str | Pat
     return vm, steps
 
 
+def make_store(record, folder):
+    """The label store of a record: coverage is the whole record, the doctor's LOG is the source of the doctor track."""
+    from ..labels.store import LabelStore
+    log = record.doctor_events["log"] if hasattr(record, "doctor_events") else []
+    return LabelStore(folder, record.samples / record.fs, log, grid=1.0 / float(record.fs))
+
+
 def build_raw_state(record, cache_dir: str | Path, labels: list[LabelItem] | None = None):
     """A viewer state for a record that has no processing result yet: only the raw signal (no masks, no steps)."""
     src = ReaderSource(record, record.names, "S0", "原始", Path(cache_dir))
@@ -89,10 +90,14 @@ def open_viewer(record_dir: str, processed_dir: str, cache_dir: str | None = Non
     view = QQuickView()
     view.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
     from .analysis_backend import AnalysisBackend
+    from .label_backend import LabelBackend
     analysis = AnalysisBackend(backend, cache_dir=cache)
     backend.stateChanged.connect(analysis.changed)
+    labels = LabelBackend(backend, make_store(record, Path(processed_dir) / "labels"), str(record_dir), "scalp", str(Path(processed_dir) / "fitted.json"), cache / "detections", operator)
     view.engine().rootContext().setContextProperty("backend", backend)
     view.engine().rootContext().setContextProperty("analysis", analysis)
+    view.engine().rootContext().setContextProperty("labels", labels)
+    view._labels = labels
     view.engine().addImageProvider("analysis", analysis.images)
     view._analysis = analysis  # keep the Python objects alive with the window
     view.setSource(QUrl.fromLocalFile(str(Path(__file__).parent / "qml" / "Viewer.qml")))
@@ -139,6 +144,12 @@ def open_app(record_dir: str, work_dir: str, size=(1100, 680), operator: str = "
     analysis = AnalysisBackend(backend, cache_dir=cache)
     backend.stateChanged.connect(analysis.changed)
     prep = PrepBackend(session, operator)
+    from .label_backend import LabelBackend
+    labels = LabelBackend(backend, make_store(record, work / "labels"), str(record_dir), "scalp",
+                          str(session.result_dir / "fitted.json") if session.has_result() else None, work / "detections", operator)
+
+    def masks_for_scans():
+        labels.masks_path = str(session.result_dir / "fitted.json") if session.has_result() else None
 
     def reload():
         try:  # an exception inside a Qt slot would terminate the process: report it on the page instead
@@ -151,15 +162,18 @@ def open_app(record_dir: str, work_dir: str, size=(1100, 680), operator: str = "
             prep.report_error(f"结果已保存，但检查页载入失败：{type(e).__name__}: {e}")
 
     prep.resultReady.connect(reload)
+    prep.resultReady.connect(masks_for_scans)
     prep.operatorChanged.connect(lambda: setattr(backend, "operatorName", prep.operatorName))
+    prep.operatorChanged.connect(lambda: setattr(labels, "operatorName", prep.operatorName))
     view = QQuickView()
     view.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
     ctx = view.engine().rootContext()
     ctx.setContextProperty("backend", backend)
     ctx.setContextProperty("analysis", analysis)
     ctx.setContextProperty("prep", prep)
+    ctx.setContextProperty("labels", labels)
     view.engine().addImageProvider("analysis", analysis.images)
-    view._keep = (backend, analysis, prep, session)  # the Python objects live as long as the window
+    view._keep = (backend, analysis, prep, session, labels)  # the Python objects live as long as the window
     view.setSource(QUrl.fromLocalFile(str(Path(__file__).parent / "qml" / "Main.qml")))
     if view.status() != QQuickView.Status.Ready:
         raise SystemExit("QML errors: " + "; ".join(e.toString() for e in view.errors()))

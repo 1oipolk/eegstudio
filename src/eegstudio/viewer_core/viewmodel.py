@@ -35,7 +35,12 @@ class LabelItem:
     start: float
     end: float | None  # None -> a single flag
     text: str = ""
-    status: str = "pending"  # pending | accepted | rejected | uncertain
+    status: str = "pending"  # pending | accepted | rejected | uncertain | covered
+    id: str = ""
+    kind: str = ""  # span | start | end ("" = derive from start/end)
+    selected: bool = False
+    badge: str = ""  # "model_auto" for a final event decided by a model
+    editable: bool = False
 
 
 @dataclass
@@ -275,8 +280,10 @@ class ViewModel:
             if b < vp.t0 or a > vp.t1:
                 continue
             x0, x1 = (a - vp.t0) / vp.span * width, (b - vp.t0) / vp.span * width
-            out.append(dict(track=lab.track, lane=LANES.index(lab.track) if lab.track in LANES else 0, x=x0, w=max(x1 - x0, 0.0), flag=lab.end is None,
-                            color=TRACK_COLORS.get(lab.track, "#667789"), text=lab.text, status=lab.status, trackName=TRACK_NAMES.get(lab.track, lab.track)))
+            out.append(dict(id=lab.id, track=lab.track, lane=LANES.index(lab.track) if lab.track in LANES else 0, x=x0, w=max(x1 - x0, 0.0), flag=lab.end is None,
+                            color=TRACK_COLORS.get(lab.track, "#667789"), text=lab.text, status=lab.status, trackName=TRACK_NAMES.get(lab.track, lab.track),
+                            kind=lab.kind or ("span" if lab.end is not None else "start"), selected=lab.selected, badge=lab.badge, editable=lab.editable, start=lab.start,
+                            end=lab.end if lab.end is not None else lab.start))
         return out
 
     # ------------------------------------------------------------------ rendering

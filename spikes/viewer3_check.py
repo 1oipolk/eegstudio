@@ -130,8 +130,8 @@ def main():
         c, b = QColor(hex_color), QColor(bg_hex)
         return "#%02x%02x%02x" % tuple(int(round(v * alpha + w * (1 - alpha))) for v, w in ((c.red(), b.red()), (c.green(), b.green()), (c.blue(), b.blue())))
 
-    got = {tr: near(arr, lane, over(col, bg), 8) for tr, col, bg in (("doctor", "#d0364a", "#eef2f5"), ("model", "#8b4fc4", "#f6f8fa"),
-                                                                    ("manual", "#2e9e5b", "#eef2f5"), ("final", "#1b4f9c", "#f6f8fa"))}
+    got = {tr: near(arr, lane, over(col, bg, al), 8) for tr, col, bg, al in (("doctor", "#d0364a", "#eef2f5", 0.72), ("model", "#8b4fc4", "#f6f8fa", 0.72),
+                                                                    ("manual", "#2e9e5b", "#eef2f5", 0.72), ("final", "#1b4f9c", "#f6f8fa", 0.95))}  # pending candidates are drawn lighter than final events
     check("four label lanes show doctor / model / manual / final in their colours", all(v > 20 for v in got.values()), str(got))
 
     # C. step B = S3 is computed on a worker thread

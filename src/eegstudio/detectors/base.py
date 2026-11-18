@@ -1,0 +1,155 @@
+"""Detector protocol, results and the input branch (numpy only; no torch import here).
+
+A detector declares **what it needs** (channels, sampling rate, window, context, which preprocessing it does itself) and returns **raw detections
+with a low floor threshold** so the person can move the threshold afterwards without recomputing. It does NOT read the archived final
+signal: it has its own input branch (``read_branch``) taken from the raw record, with the quality masks applied, and the adapter does the
+filtering / resampling / montage its model was trained with. The branch is recorded in the provenance.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import asdict, dataclass, field
+
+import numpy as np
+
+BRANCH_VERSION = 1  # bump when read_branch changes (invalidates cached scans)
+
+
+@dataclass(frozen=True)
+class DetectorSpec:
+    name: str
+    version: str
+    channels: tuple[str, ...]  # electrodes the model needs (unipolar names); missing ones are allowed only where ``optional``
+    fs: float  # sampling rate of the model input
+    window_s: float
+    context_s: float  # extra signal read on each side of a chunk so windows at the edges see real data
+    branch: str  # human-readable description of the input branch (goes into the provenance)
+    floor: float  # lowest score that is stored (the threshold can be raised afterwards without recomputing)
+    optional: tuple[str, ...] = ()
+
+
+@dataclass
+class Detection:
+    start: float  # seconds from the record start
+    end: float
+    score: float
+    channels: tuple[str, ...] = ()  # channels (bipolar pairs) that support it; empty for a model that does not report them
+    extra: dict = field(default_factory=dict)
+
+    def to_json(self) -> dict:
+        return dict(start=self.start, end=self.end, score=self.score, channels=list(self.channels), extra=self.extra)
+
+    @classmethod
+    def from_json(cls, d: dict) -> "Detection":
+        return cls(d["start"], d["end"], d["score"], tuple(d.get("channels", ())), d.get("extra", {}))
+
+
+class Detector:
+    """Interface of an adapter. ``run`` gets a reader that can supply the branch signal for any span (see ``read_branch``)."""
+
+    spec: DetectorSpec
+
+    def params(self) -> dict:  # everything that changes the numbers, goes into the cache key
+        return {}
+
+    def weights_hash(self) -> str:
+        return ""
+
+    def load(self) -> "Detector":
+        return self
+
+    def run(self, read, a: float, b: float) -> list[Detection]:  # pragma: no cover - interface
+        """Detections for the chunk [a, b) seconds. ``read(t0, t1, names) -> (channels, n)`` float64 uV at the record rate, NaN where a channel is masked."""
+        raise NotImplementedError
+
+    def events(self, detections: list[Detection], threshold: float, min_channels: int = 0) -> list[Detection]:
+        """Events at ``threshold`` from the stored raw detections (cheap; used by the threshold slider)."""
+        out = [d for d in detections if d.score >= threshold and len(d.channels) >= min_channels]
+        return merge_overlapping(out)
+
+
+def merge_overlapping(dets: list[Detection]) -> list[Detection]:
+    """Union of overlapping detections: earliest start, latest end, the best score, the union of channels."""
+    out: list[Detection] = []
+    for d in sorted(dets, key=lambda x: x.start):
+        if out and d.start < out[-1].end:
+            o = out[-1]
+            out[-1] = Detection(o.start, max(o.end, d.end), max(o.score, d.score), tuple(sorted(set(o.channels) | set(d.channels))), o.extra)
+        else:
+            out.append(Detection(d.start, d.end, d.score, tuple(d.channels), dict(d.extra)))
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ the input branch
+class BranchReader:
+    """Reads the branch signal of one record: raw microvolts (the record's own gains) with the quality masks applied (masked stretches -> NaN).
+    The masks are the pipeline's hard masks (invalid / unknown). Nothing else is done to the signal here: every adapter filters, resamples and
+    re-references the way its model expects."""
+
+    def __init__(self, record, masks: list[dict] | None = None):
+        self.record = record
+        self.fs = float(record.fs)
+        self.duration = record.samples / self.fs
+        self.masks = [m for m in (masks or []) if m.get("status", "invalid") in ("invalid", "unknown")]
+        self._by_channel: dict[str, list[tuple[float, float]]] = {}
+        for m in self.masks:
+            self._by_channel.setdefault(m["channel"], []).append((m["start"], m["end"]))
+
+    def fingerprint(self) -> str:
+        """Identifies the DATA (not the path): sizes, channel names, the masks, and a hash of one second of signal at nine places of the first channel.
+        Two recordings of the same length and layout must not share a cache entry."""
+        if getattr(self, "_fp", None) is None:
+            n, fs = self.record.samples, self.fs
+            h = hashlib.sha1(json.dumps([n, fs, sorted(self.record.names), sorted((m["channel"], round(m["start"], 3), round(m["end"], 3)) for m in self.masks), BRANCH_VERSION]).encode())
+            first = self.record.names[0]
+            for k in range(1, 10):
+                a = min(int(n * k / 10), max(n - int(fs), 0))
+                h.update(np.ascontiguousarray(self.record.read_digital(a, a + int(fs), [first])).tobytes())
+            self._fp = h.hexdigest()[:16]
+        return self._fp
+
+    def __call__(self, t0: float, t1: float, names: list[str]) -> np.ndarray:
+        a, b = max(0, int(round(t0 * self.fs))), min(self.record.samples, int(round(t1 * self.fs)))
+        present = [n for n in names if n in self.record.names]
+        x = np.full((len(names), max(b - a, 0)), np.nan)
+        if b > a and present:
+            got = self.record.read_uv(a, b, present).astype(np.float64)
+            for row, n in zip(got, present):
+                x[names.index(n)] = row
+        for i, n in enumerate(names):
+            for s, e in self._by_channel.get(n, ()):
+                lo, hi = max(int(round(s * self.fs)) - a, 0), min(int(round(e * self.fs)) - a, x.shape[1])
+                if hi > lo:
+                    x[i, lo:hi] = np.nan
+        return x
+
+
+def params_hash(params: dict) -> str:
+    return hashlib.sha1(json.dumps(params, sort_keys=True, default=str).encode()).hexdigest()[:12]
+
+
+def provenance(det: Detector) -> dict:
+    return dict(detector=det.spec.name, version=det.spec.version, weights_hash=det.weights_hash(), params=det.params(), spec=asdict(det.spec), branch_version=BRANCH_VERSION)
+
+
+def file_sha256_cached(path, length: int = 16) -> str:
+    """SHA-256 of a (large) weights file, remembered by (path, size, mtime) in the user's folder so a 2.6 GB checkpoint is read once, not per scan."""
+    from pathlib import Path
+    p = Path(path)
+    st = p.stat()
+    store = Path.home() / ".eegstudio" / "hash_cache.json"
+    key = f"{p.resolve()}|{st.st_size}|{int(st.st_mtime)}"
+    try:
+        cache = json.loads(store.read_text(encoding="utf-8")) if store.exists() else {}
+    except ValueError:
+        cache = {}
+    if key not in cache:
+        h = hashlib.sha256()
+        with open(p, "rb") as f:
+            for block in iter(lambda: f.read(1 << 24), b""):
+                h.update(block)
+        cache[key] = h.hexdigest()
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_text(json.dumps(cache), encoding="utf-8")
+    return cache[key][:length]
