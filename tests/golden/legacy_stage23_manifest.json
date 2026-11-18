@@ -14,7 +14,7 @@
    "masks": 10,
    "calibration_masks": 65,
    "chunk_137_max_abs_diff": 0.0,
-   "asr_reference_unverified": false
+   "asr_note": ""
   },
   "ref_preserve__interp_0__asr_1": {
    "shape": [
@@ -27,7 +27,7 @@
    "masks": 10,
    "calibration_masks": 65,
    "chunk_137_max_abs_diff": 0.0,
-   "asr_reference_unverified": true
+   "asr_note": "legacy prefix-invariance test fails only on a 1e-13 relative difference of the diagnostic line_ratio; outputs, masks and row counts are identical (spikes/diag_asr_prefix.py)"
   },
   "ref_preserve__interp_1__asr_0": {
    "shape": [
@@ -40,7 +40,7 @@
    "masks": 10,
    "calibration_masks": 65,
    "chunk_137_max_abs_diff": 6.661338147750939e-16,
-   "asr_reference_unverified": false
+   "asr_note": ""
   },
   "ref_preserve__interp_1__asr_1": {
    "shape": [
@@ -53,7 +53,7 @@
    "masks": 10,
    "calibration_masks": 65,
    "chunk_137_max_abs_diff": 6.661338147750939e-16,
-   "asr_reference_unverified": true
+   "asr_note": "legacy prefix-invariance test fails only on a 1e-13 relative difference of the diagnostic line_ratio; outputs, masks and row counts are identical (spikes/diag_asr_prefix.py)"
   },
   "ref_average__interp_0__asr_0": {
    "shape": [
@@ -66,7 +66,7 @@
    "masks": 10,
    "calibration_masks": 65,
    "chunk_137_max_abs_diff": 0.0,
-   "asr_reference_unverified": false
+   "asr_note": ""
   },
   "ref_average__interp_0__asr_1": {
    "shape": [
@@ -79,7 +79,7 @@
    "masks": 10,
    "calibration_masks": 65,
    "chunk_137_max_abs_diff": 0.0,
-   "asr_reference_unverified": true
+   "asr_note": "legacy prefix-invariance test fails only on a 1e-13 relative difference of the diagnostic line_ratio; outputs, masks and row counts are identical (spikes/diag_asr_prefix.py)"
   },
   "ref_average__interp_1__asr_0": {
    "shape": [
@@ -92,7 +92,7 @@
    "masks": 10,
    "calibration_masks": 65,
    "chunk_137_max_abs_diff": 0.0,
-   "asr_reference_unverified": false
+   "asr_note": ""
   },
   "ref_average__interp_1__asr_1": {
    "shape": [
@@ -105,7 +105,7 @@
    "masks": 10,
    "calibration_masks": 65,
    "chunk_137_max_abs_diff": 0.0,
-   "asr_reference_unverified": true
+   "asr_note": "legacy prefix-invariance test fails only on a 1e-13 relative difference of the diagnostic line_ratio; outputs, masks and row counts are identical (spikes/diag_asr_prefix.py)"
   }
  }
 }

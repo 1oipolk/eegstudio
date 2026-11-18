@@ -3,8 +3,8 @@
 Run with the OLD environment (read-only use of prep/src and prep/tests):
     prep/.venv/Scripts/python.exe -I spikes/freeze_golden.py tests/golden
 
-The new pipeline (P2) must reproduce these arrays. Variants with ASR are stored too, but the legacy prefix-invariance
-tests for ASR fail on this machine (see docs/p0_findings.md), so they are marked `asr_reference_unverified`.
+The new pipeline (P2) must reproduce these arrays. Variants with ASR are stored too. The 2 legacy prefix-invariance tests that fail with ASR were diagnosed:
+only a 1e-13 relative float difference in a diagnostic metric (docs/p0_findings.md section 14).
 """
 import hashlib
 import json
@@ -58,7 +58,8 @@ for reference in ("preserve", "average"):
                 shape=list(y.shape), sha256=digest, residual_rows=len(rows), repair_actions=len(actions),
                 masks=len(masks), calibration_masks=len(calibration),
                 chunk_137_max_abs_diff=float(np.abs(y - y2).max()),
-                asr_reference_unverified=bool(asr))
+                asr_note=('legacy prefix-invariance test fails only on a 1e-13 relative difference of the diagnostic line_ratio; '
+                          'outputs, masks and row counts are identical (spikes/diag_asr_prefix.py)') if asr else '')
             print(key, y.shape, digest[:12], "chunk-invariance max diff %.2e" % manifest["variants"][key]["chunk_137_max_abs_diff"])
 np.savez_compressed(out / "legacy_stage23_output.npz", **arrays)
 (out / "legacy_stage23_manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")

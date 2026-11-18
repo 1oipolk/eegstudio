@@ -114,8 +114,68 @@ because of the two failing legacy prefix-invariance tests (section 1).
   (11408-11454 s, a manually added event) is **not detected**; one further detection (7264-7319 s) has no label.
   One record is an interface check only, not a performance estimate.
 
-## 13. Not done yet in P0
+## 13. (superseded by sections 14-18)
 - DINO-EEG: needs timm/einops/addict/h5py/mne/pyprep, a shim for the CUDA deformable-attention op, and re-validation on torch 2.11.
 - On-demand preview vs full pass for stateful steps (ASR, mask hysteresis); only the linear filter chain is verified (section 8).
 - Split-view / gesture / label-overlay rendering (blocked by the no-windows rule, section 7).
 - Diagnosing the 2 failing legacy ASR tests.
+
+## 14. The 2 failing legacy ASR tests: diagnosed, not a defect
+`spikes/diag_asr_prefix.py`: same input twice -> identical rows and output; on the 30000-sample prefix the output is bit-identical,
+masks, calibration masks and row counts are identical. Only 2 residual-quality rows differ in one diagnostic value
+(`line_ratio` 2.7392111195701393e-06 vs 2.7392111195704023e-06, relative 1e-13) and the legacy test compares rows with `==`.
+Cause: floating-point summation order with the newer numpy/scipy, not prefix dependence. The ASR golden outputs are usable.
+
+## 15. On-demand preview of stateful steps (`spikes/preview_stateful.py`, legacy engine)
+Window [t0-W, t0+10 s) processed from a fresh state with the full-run masks shifted into the window, relative error vs the full pass:
+| step | W=5 s | W=10 s | W=20 s | W>=40 s |
+|---|---|---|---|---|
+| masks (bad-channel zeroing + resets) | 7e-7 | 3e-11 | 6e-13 | 0 |
+| masks + average reference | 7e-7 | 3e-11 | 6e-13 | 0 |
+| masks + ASR | 7e-7 | **1.3 (wrong)** unless the window start lines up with the global calibration | 1.3 or 6e-13 | 1.3 or 6e-13 |
+Masks and average reference can be previewed with ~10-20 s of warm-up. **ASR cannot**: its state is the calibration made on the first
+clean data it sees, so a window re-calibrates on different data and the result differs by 1.3-1.6x the signal RMS no matter how long the
+warm-up is. Design consequence (now required, not optional): `Step.fit()` stores the ASR calibration (`reference`, `threshold`,
+`calibrated_at`; frozen after calibration in the legacy code), and `preview()` applies the stored state.
+
+## 16. DINO-EEG (`eegstudio.detectors.dino_eeg`) — runs
+- Checkpoint (`weights_only=True`, only `argparse.Namespace` allowed; the pickle references nothing else): keys `model, optimizer,
+  lr_scheduler, epoch, select_thresholds_index, args`. DINO with `swin_L_384_22k`, 900 queries, 6+6 layers, 4 feature levels, 5 classes,
+  219 M parameters. Builds with **0 missing / 0 unexpected keys** on torch 2.11 without the CUDA op (pure-PyTorch deformable attention
+  through a shim) and without the ImageNet Swin weights.
+- Pipeline reproduced: TCP bipolar pairs (22; pairs lacking electrodes are skipped), 200 Hz, STFT (1 s window, 0.5 s hop, 64 bins, columns
+  normalised), per-window inference, per-channel NMS, cross-channel merge (union of overlapping boxes, minimum score = official rule).
+  Differences from the official script: mains frequency is a parameter (50 Hz), band-pass is Butterworth zero-phase instead of MNE FIR,
+  no pyprep interpolation, recordings are cut into windows.
+- P1 record #3 (4 h): 600 s windows 30 s (8 s per recording hour, 1.2 GiB GPU): events at 3940.6-3968.4 s (label 3931-3969: detected,
+  5 right-hemisphere bipolar channels, score 0.39) and 7231-7303 s (no label); second label (11408-11454) **missed**.
+  200 s windows 66 s: 7 events, **both labels detected** (11401-11462 for the second), plus 5 events supported by only 1-2 channels.
+  Window length matters; default is now 200 s. EventNet also fires at ~7264-7319 s, i.e. both models see an unlabelled event there.
+- **DINO's band (0.1-70 Hz, bipolar, STFT) does not match our main pipeline output (0.5-40 Hz low-pass).** Detectors need their own
+  input branch from an earlier snapshot, declared in the detector contract, and recorded in provenance.
+- Licence: the repo has no LICENSE file; local research use only.
+
+## 17. P0.5 — robust reference pre-study (`spikes/p05_reference_study.py`, 4 x 1 h excerpts, 2 patients)
+Causal prototype (trailing 10 s per-channel std, cross-channel robust z > 5 or flat, 3 iterations), compared with the system
+reference and a plain 19-channel average:
+- **No sign of a bad common reference**: 0 % of seconds had >= 6 of 19 channels flagged simultaneously in the as-recorded signal
+  (<= 0.11 % after plain averaging). The failure mode PREP's robust reference is designed for did not occur in these 4 hours.
+- Robust vs plain average: spatial pattern of the seizure band-power change correlates 0.79-0.99; EventNet detections identical
+  (same hits, same events) on all four excerpts. Effect on seizure contrast has no consistent sign (+4.4, +0.5, +5.0, -4.3 dB, in excerpt order).
+- The robust reference excludes 6.6-9.1 % of channel-seconds and differs from the plain average by 3.7-9.0 uV on average.
+- **The reference itself matters for appearance**: system reference vs average reference changes the seizure's spatial pattern a lot
+  (correlation 0.14-0.78 for R0 vs R1; seizure power change -3.8 dB under the system reference vs +8.4 dB under the average in one case).
+  Viewer must offer reference/montage switching (average, bipolar) as a display option.
+- Limits: 4 excerpts, 2 patients, a crude flagging rule (no correlation / RANSAC criteria), no ground truth for "bad channel", sEEG-with-scalp
+  files (unknown reference) not studied. This does not show the robust reference is useless, only that these data give no reason to
+  switch it on by default.
+- DINO is bipolar and therefore insensitive to the reference choice except through bad channels.
+
+## 18. Viewer interaction logic (headless)
+`viewer_core/viewport.py`: anchored zoom, pan, clamping, no fixed zoom limit (16 samples ... whole recording, the old 300 s cap is gone),
+`classify_wheel` (Ctrl+wheel zoom, wheel vertical scroll, Shift+wheel pan, Alt+wheel gain, two-finger horizontal swipe pans, precise
+pixel deltas preferred), `SplitView` with independently switchable time / cursor / gain links. 11 tests. No window involved.
+
+## 19. Still open after P0 / P0.5
+- DINO-EEG on the other records and patients (P7 evaluation); threshold and window-length selection.
+- Rendering of split view / label overlays / real gesture events (needs a window; only small windowed checks are allowed, never full display).
