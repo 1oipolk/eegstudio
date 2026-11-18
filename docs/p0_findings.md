@@ -179,3 +179,26 @@ pixel deltas preferred), `SplitView` with independently switchable time / cursor
 ## 19. Still open after P0 / P0.5
 - DINO-EEG on the other records and patients (P7 evaluation); threshold and window-length selection.
 - Rendering of split view / label overlays / real gesture events (needs a window; only small windowed checks are allowed, never full display).
+
+## 20. Real-window viewer check (2026-11-19, 900x560 window, D3D11 default adapter, dpr 1.5)
+Code: `ui/wave_item.py` (per-channel scene-graph item), `ui/split_backend.py`, `ui/qml/SplitViewer.qml`, `spikes/viewer_check.py`.
+Left pane = real P1 excerpt as recorded (mean removed), right pane = average reference + 0.5-40 Hz (display only); lanes doctor / model /
+final with blocks, flag, text and a translucent tint across the channels.
+- **Automated check: 21/21 pass** (pixel counts of waveform ink per pane, label colours per lane, label x position equals the viewport
+  mapping, Ctrl+wheel zoom keeps the pointer time, plain wheel does not move time, Shift+wheel pans, Alt+wheel changes gain, horizontal swipe
+  pans, drag pans, unlinked panes stay independent and label widths follow each pane's own zoom, re-linking aligns the panes,
+  zoom to 16 samples, whole 500 s excerpt). Screenshots in `out/viewer_check_*.png`.
+- **Real mouse** (guided capture, `out/gesture_log.json`): wheel events arrive as `source=Mouse`; Ctrl+wheel zooms, Shift+wheel pans,
+  plain wheel leaves time unchanged, left-button drag pans (344 drag-move events, t0 180.0 -> 185.3 s).
+- **Findings that fixed real bugs**: PyQt6 has no `QmlElement` (use `qmlRegisterType`); a QML `WheelHandler` reacts to one orientation only
+  (a second handler is needed for horizontal); `DragHandler` did not fire from synthetic events, `MouseArea` is used; **on Windows Qt delivers
+  Alt+wheel as a horizontal wheel (`angleDelta.y = 0`, `x = +-120`)**: the first mapping ignored it, the synthetic test passed but 70 real
+  events changed nothing; now fixed and covered by a test; `QWheelEvent.source()` does not exist in PyQt6 (`pointingDevice().type()`).
+- **Not verified: touchpad pinch / two-finger gestures** (no touchpad available). The Ctrl+wheel route for a Windows precision-touchpad
+  pinch and the QML `PinchHandler` fallback are assumptions. The logger and a guided capture exist: run
+  `.venv/Scripts/python.exe -I spikes/viewer_check.py capture 40 d3d11` on a machine with a touchpad (edit `PHASES` to the touchpad actions).
+- Frame rate on D3D11 was not re-measured here; earlier a plain QML animation ran at 12.6 fps on this machine (OpenGL: 62.5 fps, but OpenGL is
+  the configuration that preceded the green-screen incident). The final backend choice stays open until it can be compared on the
+  machine/session where the tool will be used.
+- Display notes: the raw left pane overlaps heavily at a fixed 100 uV row scale (slow drifts of hundreds of uV) -> per-channel auto-gain
+  and a high-pass for display are needed in P3.

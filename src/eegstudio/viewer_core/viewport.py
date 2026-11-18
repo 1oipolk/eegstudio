@@ -86,8 +86,9 @@ def classify_wheel(angle_dy: float, angle_dx: float = 0.0, pixel_dy: float = 0.0
     dx = pixel_dx if pixel_dx else angle_dx * (15.0 / 120.0)
     if ctrl:  # pinch on a precision touchpad arrives as Ctrl + wheel
         return WheelAction("zoom_time", math.exp(dy * 0.01)) if dy else None
-    if alt:
-        return WheelAction("gain", math.exp(dy * 0.01)) if dy else None
+    if alt:  # measured on Windows: with Alt held Qt delivers the wheel as horizontal (angleDelta.y = 0, angleDelta.x = +-120)
+        d = dy or dx
+        return WheelAction("gain", math.exp(d * 0.01)) if d else None
     if shift:  # vertical roll while Shift is held pans time (many mice turn it into horizontal already)
         d = dy or dx
         return WheelAction("pan_time", -d * 0.004) if d else None

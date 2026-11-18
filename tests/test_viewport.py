@@ -83,6 +83,14 @@ def test_wheel_mapping_follows_the_agreed_rules():
     assert classify_wheel(0) is None and classify_wheel(0, ctrl=True) is None
 
 
+def test_alt_wheel_arrives_horizontal_on_windows_and_still_changes_gain():
+    # captured from a real mouse: Alt held -> angleDelta = (x=+-120, y=0)
+    up, down = classify_wheel(0, 120, alt=True), classify_wheel(0, -120, alt=True)
+    assert up.kind == down.kind == "gain" and up.amount > 1 > down.amount
+    # Shift behaves the same way (vertical or horizontal delta both pan)
+    assert classify_wheel(0, 120, shift=True).kind == "pan_time"
+
+
 def test_precise_pixel_delta_is_preferred_over_angle_delta():
     a = classify_wheel(120, pixel_dy=30, ctrl=True)
     b = classify_wheel(120, ctrl=True)
