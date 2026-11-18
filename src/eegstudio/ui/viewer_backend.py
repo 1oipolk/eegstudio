@@ -65,6 +65,23 @@ class ViewerBackend(QObject):
         self.render_ms = 0.0
         self._bad = self._bad_rows()
 
+    def rebind(self, vm: ViewModel, steps: list[tuple[str, str]], overrides=None, on_overrides=None) -> None:
+        """Show another state (e.g. after a new processing run) in the same window."""
+        self.vm, self._steps = vm, steps
+        self.original_masks = qv.apply_overrides(list(vm.masks_raw), [])
+        vm.masks_raw = list(self.original_masks)
+        self.overrides = list(overrides or [])
+        if self.overrides:
+            vm.masks_raw = qv.apply_overrides(self.original_masks, self.overrides)
+        self.on_overrides = on_overrides
+        self._pending.clear()
+        self._errors.clear()
+        self._bad = self._bad_rows()
+        self.badListChanged.emit()
+        self.channelsChanged.emit()
+        self.stateChanged.emit()
+        self.refresh()
+
     # ------------------------------------------------------------------ wiring
     def set_items(self, items: list[list]) -> None:
         self.items = items
@@ -88,7 +105,7 @@ class ViewerBackend(QObject):
     def overview(self):
         return self._overview
 
-    @pyqtProperty("QVariantList", constant=True)
+    @pyqtProperty("QVariantList", notify=stateChanged)
     def steps(self):
         return [dict(key=k, label=f"{k} {lab}") for k, lab in self._steps]
 

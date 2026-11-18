@@ -85,6 +85,16 @@ class AnalysisBackend(QObject):
         self._ov_info = ""
         self._cancel = False
 
+    def rebind(self) -> None:
+        """Follow the viewer after it switched to another state (new result): forget the old analysis."""
+        self.vm = self.viewer.vm
+        self.az = Analyzer(self.vm)
+        self._data, self._rev = {}, self._rev + 1
+        self._message = "框选一段波形（“分析/框选”工具），或直接点“分析”使用当前视图"
+        self._ov_rev = 0
+        self._ov_progress, self._ov_info = -1.0, ""
+        self.changed.emit()
+
     # ------------------------------------------------------------------ properties
     @pyqtProperty("QVariantMap", notify=changed)
     def data(self):

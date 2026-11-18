@@ -23,6 +23,22 @@ SNAPSHOTS = {"S1": "原始（质量掩码为叠加层）", "S2": "坏道置零/�
              "S6": "低通 + 降采样", "S7": "残余复检（最终）"}
 
 
+DEFAULT_ORDER = ("repair", "hp_notch", "asr", "reref")
+TAP_KEYS = {"repair": "S2", "hp_notch": "S3", "asr": "S4", "reref": "S5"}
+ORDER_WORDS = {"repair": "interpolate", "hp_notch": "highpass_notch", "asr": "asr", "reref": "reference"}
+
+
+def order_problems(order, asr_on: bool = True) -> list[str]:
+    """Hard rules for the order of the middle steps. S1 (masks) is always first and S6 (low-pass + decimation) always last."""
+    problems = []
+    if sorted(order) != sorted(DEFAULT_ORDER):
+        problems.append("步骤顺序必须恰好包含 repair、hp_notch、asr、reref 各一次")
+        return problems
+    if order.index("asr") < order.index("hp_notch"):
+        problems.append("去伪迹（ASR）必须在高通+陷波之后：ASR 的校准假设信号已去除直流偏移和工频")
+    return problems
+
+
 # ------------------------------------------------------------------------------------------------ first round
 def diagnostic_detector(fs, names, config, limits=None):
     return CausalQuality(fs, names, dict(config["quality"], raw_extreme_guard=True), limits, highpass_hz=config["quality"].get("pre_highpass_hz", .5))
@@ -86,7 +102,12 @@ class Pipeline:
         self.reref = Reference(p["reference"], names, fs, self.actions, p.get("robust_window_seconds", 10.0), p.get("robust_z", 5.0),
                                p.get("robust_iterations", 3))
         self.lp = LpDecimate(post, n, factor, p["reference"])
-        self.steps: list[Step] = [self.tracker, self.repair, self.hp] + ([self.asr] if self.asr else []) + [self.reref, self.lp]
+        self.order = list(p.get("order", DEFAULT_ORDER))
+        problems = order_problems(self.order, bool(self.asr))
+        if problems:
+            raise ValueError("; ".join(problems))
+        by_name = {"repair": self.repair, "hp_notch": self.hp, "asr": self.asr, "reref": self.reref}
+        self.steps: list[Step] = [self.tracker] + [by_name[n] for n in self.order if by_name[n] is not None] + [self.lp]
         self.taps = {t: [] for t in taps}
 
     @property
@@ -116,15 +137,11 @@ class Pipeline:
                 from .engine.repair import add_interval
                 add_interval(self.filter_resets, b.start / self.fs, (b.start + self.settling_samples) / self.fs, "filter_recovery", affected)
             self._tap("S1", b.x)
-            b = self.repair.process(b)
-            self._tap("S2", b.x)
-            b = self.hp.process(b)
-            self._tap("S3", b.x)
-            if self.asr:
-                b = self.asr.process(b)
-            self._tap("S4", b.x)
-            b = self.reref.process(b)
-            self._tap("S5", b.x)
+            for name in self.order:  # the snapshot keys belong to the steps, not to the positions
+                step = {"repair": self.repair, "hp_notch": self.hp, "asr": self.asr, "reref": self.reref}[name]
+                if step is not None:
+                    b = step.process(b)
+                self._tap(TAP_KEYS[name], b.x)
             y = self.lp.process(b)
             self._tap("S6", y)
             out.append(y)
@@ -144,7 +161,8 @@ class Pipeline:
         return dict(methods=self.cfg, seconds={k: v / self.fs for k, v in counts.items()}, actions=self.actions, robust_reference_excluded_seconds=robust,
                     asr_masks=self.asr.masks if self.asr else [], filter_resets=self.filter_resets,
                     filter_settling_seconds=self.settling_seconds, causal=self.causal, steps=self.describe(),
-                    processing_order="protect_interpolate_highpass_notch_asr_reference_lowpass_decimate",
+                    processing_order="protect_" + "_".join(ORDER_WORDS[n] for n in self.order) + "_lowpass_decimate",
+                    step_order=list(self.order),
                     asr_state_at_end=bool(self.asr and (self.asr.asr.active or self.asr.asr.excess)),
                     asr_status=("disabled" if not self.asr else "ready" if self.asr.asr.reference is not None else "insufficient_past_clean_data"))
 

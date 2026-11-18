@@ -1,0 +1,244 @@
+"""Step cards of the preprocessing page, declared as data (Qt-free): which parameters a card shows by default, which are folded under
+"advanced", how a card is switched on/off, and the validation rules (hard errors from the engine design, warnings from our own rules).
+
+Values live in the same config structure as everything else (sections quality / repair / processing; see ``config.py``); the card only
+maps a flat key like ``processing.highpass_hz`` to it. The whole parameter table is stored with the result (``fitted.json``), the
+page shows the key parameters only.
+"""
+from __future__ import annotations
+
+import copy
+import math
+from dataclasses import dataclass, field
+
+from .engine.signal import split_design
+from .runner import DEFAULT_ORDER, order_problems
+
+# preset orders of the middle steps (the legacy engine order first); the page offers these instead of free reordering
+ORDERS: dict[str, tuple[str, ...]] = {
+    "默认：修复→高通→ASR→参考": ("repair", "hp_notch", "asr", "reref"),
+    "高通→修复→ASR→参考": ("hp_notch", "repair", "asr", "reref"),
+    "修复→高通→参考→ASR": ("repair", "hp_notch", "reref", "asr"),
+    "参考→修复→高通→ASR": ("reref", "repair", "hp_notch", "asr"),
+}
+NOTCH_CHOICES = {"50 Hz": [50], "60 Hz": [60], "不陷波": []}
+
+
+@dataclass(frozen=True)
+class Param:
+    key: str  # "section.name"
+    label: str
+    kind: str  # float | int | bool | choice
+    lo: float = 0.0
+    hi: float = 0.0
+    step: float = 0.0
+    unit: str = ""
+    choices: tuple = ()
+    advanced: bool = False
+    help: str = ""
+
+
+@dataclass(frozen=True)
+class Card:
+    name: str  # step id: qc_mask | repair | hp_notch | asr | reref | lp_decimate | residual
+    title: str
+    snapshot: str  # viewer snapshot key after this step
+    switch: str | None  # config key that switches the step on/off (bool), None = always on
+    params: tuple[Param, ...] = ()
+    summary: str = ""
+
+
+CARDS: tuple[Card, ...] = (
+    Card("qc_mask", "① 坏道质量掩码", "S1", None, (
+        Param("quality.abs_max_uv", "幅值上限", "float", 200, 5000, 50, "µV", help="超过则该段判为无效"),
+        Param("quality.correlation_min", "最低通道相关", "float", 0.0, 0.9, 0.05, "", help="与邻近通道几乎不相关则判疑似"),
+        Param("quality.line_ratio_max", "工频占比上限", "float", 0.05, 1.0, 0.05, "", help="50 Hz 及倍频功率占比过高判为工频污染"),
+        Param("quality.flat_seconds", "平坦判定时长", "float", 0.5, 30, 0.5, "s", advanced=True),
+        Param("quality.flat_tolerance_uv", "平坦容差", "float", 0.001, 5, 0.01, "µV", advanced=True),
+        Param("quality.std_min_uv", "最小标准差", "float", 0.01, 5, 0.05, "µV", advanced=True),
+        Param("quality.step_max_uv", "相邻点跳变上限", "float", 20, 2000, 10, "µV", advanced=True),
+        Param("quality.saturation_fraction", "饱和比例", "float", 0.001, 0.5, 0.005, "", advanced=True),
+        Param("quality.window_seconds", "判定窗长", "float", 1, 10, 0.5, "s", advanced=True),
+        Param("quality.step_seconds", "判定步长", "float", 0.25, 5, 0.25, "s", advanced=True),
+        Param("quality.robust_z", "稳健 z 阈值", "float", 2, 12, 0.5, "", advanced=True),
+    ), "只产生掩码，不改信号；掩码是之后每一步的输入"),
+    Card("repair", "② 坏道置零 / 插值", "S2", None, (
+        Param("repair.interpolate", "用相邻通道插值（否则置零）", "bool"),
+        Param("repair.interpolation_max_bad", "同时可插值的最多坏道数", "int", 1, 8, 1, "", advanced=True),
+        Param("repair.interpolation_min_good", "至少需要的好通道数", "int", 2, 19, 1, "", advanced=True),
+    ), "被掩码的通道在此步之后不再携带原始坏数据"),
+    Card("hp_notch", "③ 高通 + 工频陷波", "S3", None, (
+        Param("processing.highpass_hz", "高通截止", "float", 0.05, 2.0, 0.05, "Hz"),
+        Param("processing.notch_hz", "工频陷波", "choice", choices=tuple(NOTCH_CHOICES)),
+        Param("processing.highpass_order", "高通阶数", "int", 1, 4, 1, "", advanced=True),
+        Param("processing.notch_q", "陷波 Q 值", "float", 5, 100, 5, "", advanced=True),
+        Param("processing.notch_harmonics", "同时陷波倍频", "bool", advanced=True),
+    ), "因果 Butterworth 高通 + 陷波"),
+    Card("asr", "④ 去伪迹（ASR）", "S4", "repair.asr", (
+        Param("repair.asr_cutoff", "重构阈值", "float", 3, 50, 1, "σ", help="越小越激进；过小会削掉发作期的大幅节律"),
+        Param("repair.asr_calibration_seconds", "校准时长", "float", 10, 300, 10, "s", advanced=True),
+        Param("repair.asr_max_fraction", "最大可重构比例", "float", 0.05, 0.6, 0.05, "", advanced=True),
+    ), "用过去的干净数据校准；发作期大幅同步节律有被当成伪迹削掉的风险"),
+    Card("reref", "⑤ 重参考", "S5", None, (
+        Param("processing.reference", "参考方式", "choice", choices=("preserve", "average", "robust"), help="preserve＝保留系统参考"),
+        Param("processing.robust_window_seconds", "稳健参考：判定窗口", "float", 2, 60, 1, "s", advanced=True),
+        Param("processing.robust_z", "稳健参考：z 阈值", "float", 2, 12, 0.5, "", advanced=True),
+        Param("processing.robust_iterations", "稳健参考：迭代次数", "int", 1, 6, 1, "", advanced=True),
+    ), "同一次发作在不同参考下看起来可以很不同；在检查页可随时切换导联"),
+    Card("lp_decimate", "⑥ 低通 + 降采样", "S6", None, (
+        Param("processing.output_hz", "输出采样率", "choice", choices=(125, 250, 500)),
+        Param("processing.lowpass_pass_hz", "低通通带边", "float", 20, 100, 1, "Hz"),
+        Param("processing.lowpass_stop_hz", "低通阻带边", "float", 40, 250, 5, "Hz", advanced=True),
+        Param("processing.pass_loss_db", "通带损失", "float", 0.1, 3, 0.1, "dB", advanced=True),
+        Param("processing.stop_attenuation_db", "阻带衰减", "float", 30, 120, 5, "dB", advanced=True),
+    ), "抗混叠低通 + 整数倍降采样"),
+    Card("residual", "⑦ 残余复检", "S7", None, (
+        Param("processing.warmup_seconds", "预热时长", "float", 5, 120, 5, "s", advanced=True),
+        Param("processing.physical_min_uv", "物理下限", "float", -20000, 0, 100, "µV", advanced=True),
+        Param("processing.physical_max_uv", "物理上限", "float", 0, 20000, 100, "µV", advanced=True),
+    ), "对最终信号再做一轮检测；残余异常成为掩码"),
+)
+CARD_BY_NAME = {c.name: c for c in CARDS}
+PARAM_BY_KEY = {p.key: p for c in CARDS for p in c.params}
+
+
+# ---------------------------------------------------------------------------------------------------- values
+def get_value(cfg: dict, key: str):
+    section, name = key.split(".")
+    v = cfg[section][name]
+    if key == "processing.notch_hz":
+        return next((label for label, hz in NOTCH_CHOICES.items() if hz == list(v)), "自定义")
+    return v
+
+
+def set_value(cfg: dict, key: str, value) -> None:
+    """Set one parameter (in place), coercing to the declared kind; raises ValueError for values outside the card's range."""
+    p = PARAM_BY_KEY.get(key)
+    if p is None:
+        raise KeyError(f"unknown parameter {key}")
+    section, name = key.split(".")
+    if p.kind == "bool":
+        v = bool(value)
+    elif p.kind == "int":
+        v = int(round(float(value)))
+    elif p.kind == "float":
+        v = float(value)
+    else:
+        if key == "processing.notch_hz":
+            if value not in NOTCH_CHOICES:
+                raise ValueError(f"unknown notch choice {value!r}")
+            cfg[section][name] = list(NOTCH_CHOICES[value])
+            return
+        v = next((c for c in p.choices if str(c) == str(value)), None)  # QML hands choices over as text
+        if v is None:
+            raise ValueError(f"{key}: {value!r} is not one of {p.choices}")
+        cfg[section][name] = v
+        return
+    if p.kind in ("int", "float") and not (p.lo <= v <= p.hi) and not math.isnan(v):
+        raise ValueError(f"{p.label}应在 {p.lo:g}–{p.hi:g} {p.unit} 之间")
+    cfg[section][name] = v
+
+
+def set_switch(cfg: dict, card: str, on: bool) -> None:
+    key = CARD_BY_NAME[card].switch
+    if key is None:
+        raise ValueError(f"{card} cannot be switched off")
+    section, name = key.split(".")
+    cfg[section][name] = bool(on)
+
+
+def is_enabled(cfg: dict, card: str) -> bool:
+    c = CARD_BY_NAME[card]
+    if c.switch is not None:
+        section, name = c.switch.split(".")
+        return bool(cfg[section][name])
+    if card == "reref":
+        return cfg["processing"]["reference"] != "preserve"
+    return True
+
+
+def order_of(cfg: dict) -> tuple[str, ...]:
+    return tuple(cfg["processing"].get("order", DEFAULT_ORDER))
+
+
+def order_label(cfg: dict) -> str:
+    return next((k for k, v in ORDERS.items() if v == order_of(cfg)), "自定义")
+
+
+def set_order(cfg: dict, label: str) -> None:
+    if label not in ORDERS:
+        raise ValueError(f"unknown order {label!r}")
+    cfg["processing"]["order"] = list(ORDERS[label])
+
+
+def card_values(cfg: dict, card: str) -> list[dict]:
+    return [dict(key=p.key, label=p.label, kind=p.kind, lo=p.lo, hi=p.hi, step=p.step, unit=p.unit, choices=list(p.choices), advanced=p.advanced,
+                 help=p.help, value=get_value(cfg, p.key)) for p in CARD_BY_NAME[card].params]
+
+
+# ---------------------------------------------------------------------------------------------------- validation
+@dataclass
+class Issue:
+    level: str  # error | warning | info
+    card: str
+    text: str
+
+
+def validate(cfg: dict, fs: float, samples: int | None = None, n_channels: int | None = None) -> list[Issue]:
+    """Hard errors (the engine would refuse or the numbers would be meaningless) and warnings (allowed, but worth a second look)."""
+    out: list[Issue] = []
+    p, r, q = cfg["processing"], cfg["repair"], cfg["quality"]
+    try:
+        split_design(fs, p)
+    except ValueError as e:
+        msgs = {"Require 0 <": "需满足：0 < 高通 < 低通通带边 < 低通阻带边 < 输入奈奎斯特频率", "Lowpass stopband must begin": "低通阻带边不能高于输出采样率的一半",
+                "integer decimation": f"输出采样率必须整除输入采样率（{fs:g} Hz）", "Frequency must be positive": "陷波频率必须低于输入奈奎斯特频率"}
+        text = next((v for k, v in msgs.items() if k in str(e)), str(e))
+        if "Require 0 <" in str(e):  # a chain of edges: it can be broken from either the high-pass or the low-pass card
+            out.append(Issue("error", "hp_notch", text))
+            out.append(Issue("error", "lp_decimate", text))
+        else:
+            out.append(Issue("error", "lp_decimate" if "Lowpass" in str(e) or "decimation" in str(e) else "hp_notch", text))
+    for msg in order_problems(list(order_of(cfg)), r["asr"]):
+        out.append(Issue("error", "asr", msg))
+    if r["interpolate"] and r["interpolation_min_good"] > (n_channels or 99) - 1:
+        out.append(Issue("error", "repair", "至少需要的好通道数超过了通道总数"))
+    if samples is not None and r["asr"] and r["asr_calibration_seconds"] * fs >= samples:
+        out.append(Issue("error", "asr", "校准时长超过记录长度"))
+    if q["line_hz"] != 50 and 50 in p["notch_hz"]:
+        out.append(Issue("warning", "hp_notch", f"质量检测按 {q['line_hz']:g} Hz 判工频，但陷波设为 50 Hz，两者不一致"))
+    if q["line_hz"] == 50 and p["notch_hz"] and 50 not in p["notch_hz"]:
+        out.append(Issue("warning", "hp_notch", "质量检测按 50 Hz 判工频，但陷波不是 50 Hz"))
+    if not p["notch_hz"]:
+        out.append(Issue("warning", "hp_notch", "未做工频陷波：工频污染会留在信号里"))
+    if r["asr"]:
+        out.append(Issue("warning", "asr", "ASR 可能把发作期的大幅同步节律当成伪迹削掉：请看“发作段能量保留比”并在对比视图里复核"))
+        if r["asr_cutoff"] < 10:
+            out.append(Issue("warning", "asr", f"重构阈值 {r['asr_cutoff']:g} σ 偏激进（常用 20 左右）"))
+    if p["reference"] == "robust":
+        out.append(Issue("info", "reref", "稳健参考为因果滑窗版；P0.5 在现有记录中未见坏公共参考，稳健与普通平均参考的下游结果相同"))
+    if p["reference"] != "preserve" and (n_channels or 99) < 8:
+        out.append(Issue("warning", "reref", "通道很少时平均参考不稳定"))
+    if order_of(cfg) != DEFAULT_ORDER:
+        out.append(Issue("warning", "asr", "步骤顺序与旧引擎不同：请先在消融台比较，再用于正式处理"))
+    if p["highpass_hz"] > 1.0:
+        out.append(Issue("warning", "hp_notch", "高通高于 1 Hz 会削弱慢波和部分发作起始的慢成分"))
+    return out
+
+
+def has_errors(issues: list[Issue]) -> bool:
+    return any(i.level == "error" for i in issues)
+
+
+def causal(cfg: dict) -> bool:
+    """All steps of this configuration are causal (the only non-causal parts would be retrospective options, none is enabled in this version)."""
+    return True
+
+
+def changed_keys(a: dict, b: dict) -> list[str]:
+    keys = list(PARAM_BY_KEY) + [c.switch for c in CARDS if c.switch and c.switch not in PARAM_BY_KEY]
+    return [k for k in keys if get_value(a, k) != get_value(b, k)] + (["processing.order"] if order_of(a) != order_of(b) else [])
+
+
+def copy_config(cfg: dict) -> dict:
+    return copy.deepcopy(cfg)

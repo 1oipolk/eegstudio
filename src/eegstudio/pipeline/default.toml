@@ -55,6 +55,7 @@ exclude_preictal_after_seizure_seconds = 0
 [processing]
 channels = ["Fp1", "Fp2", "F3", "F4", "C3", "C4", "P3", "P4", "O1", "O2", "F7", "F8", "T3", "T4", "T5", "T6", "Fz", "Cz", "Pz", "T1", "T2", "PG1", "PG2"]
 reference = "preserve" # preserve, average, or linked_ears (A1/A2)
+order = ["repair", "hp_notch", "asr", "reref"] # order of the middle steps (the legacy engine order); see pipeline/cards.py ORDERS
 robust_window_seconds = 10 # reference = "robust": trailing window used to judge channels once per second
 robust_z = 5.0 # robust z (over channels) above which a channel is left out of the reference
 robust_iterations = 3

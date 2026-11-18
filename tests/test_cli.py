@@ -49,3 +49,15 @@ def test_confirming_a_single_layout_with_ekg(root, tmp_path):
     assert main(["ingest-extract", str(plan), "--out", str(tmp_path / "rec"), "--only", "SCALPSEEG"]) == 0
     with ScalpRecord(tmp_path / "rec" / "SCALPSEEG") as s:
         assert "EKG" in s.names and len(s.names) == 20
+
+
+def test_ablate_writes_a_report(root, tmp_path, capsys):
+    plan = tmp_path / "plan.json"
+    assert main(["ingest-survey", str(root), "--out", str(plan)]) == 0
+    assert main(["ingest-confirm", str(plan), "--by", "tester", "--all-defaults"]) == 0
+    assert main(["ingest-extract", str(plan), "--out", str(tmp_path / "rec")]) == 0
+    out = tmp_path / "abl"
+    assert main(["ablate", str(tmp_path / "rec" / "EEGREC"), "--out", str(out), "--seconds", "10", "--variants", "plain,interp,full:hp→repair,full"]) == 0
+    md = (out / "report.md").read_text(encoding="utf-8")
+    assert "| interp |" in md and "| full:hp→repair |" in md and (out / "bench.json").exists()
+    assert main(["ablate", str(tmp_path / "rec" / "EEGREC"), "--out", str(out), "--variants", "interp"]) == 2  # no reference variant

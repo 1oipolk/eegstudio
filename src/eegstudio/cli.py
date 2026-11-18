@@ -1,4 +1,4 @@
-"""Command line: ``eegstudio ingest-survey | ingest-confirm | ingest-extract | ingest-legacy | process``."""
+"""Command line: ``eegstudio ingest-survey | ingest-confirm | ingest-extract | ingest-legacy | process | ablate | app``."""
 from __future__ import annotations
 
 import argparse
@@ -96,6 +96,41 @@ def _cmd_process(a) -> int:
     return 0
 
 
+def _cmd_ablate(a) -> int:
+    from .ingest.channels import CORE_19
+    from .pipeline import ablation as ab
+    with _open_reader(Path(a.record)) as rec:
+        names = [n for n in CORE_19 if n in rec.names]
+        t0 = a.start
+        t1 = min(rec.samples / rec.fs, t0 + a.seconds)
+        i0, i1 = int(t0 * rec.fs), int(t1 * rec.fs)
+        x = rec.read_uv(i0, i1, names).astype(np.float64)
+        events = []
+        for e in a.event or []:
+            lo, hi = (float(v) for v in e.split(","))
+            events.append((lo, hi))
+        seg = ab.Segment(Path(a.record).name, lambda s, e: x[:, s:e], x.shape[1], float(rec.fs), names, events)
+        wanted = a.variants.split(",") if a.variants else None
+        if wanted and "plain" not in wanted:
+            print("the 'plain' variant is the reference of the others and must be included", file=sys.stderr)
+            return 2
+        variants = [v for v in ab.PRESETS if wanted is None or v.name in wanted]
+        res = ab.run_bench([seg], variants, progress=lambda f, label: print(f"\r  {f * 100:5.1f}%  {label:<40}", end="", flush=True))
+    print()
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    res.save(out / "bench.json")
+    (out / "report.md").write_text(ab.markdown(res), encoding="utf-8")
+    print(f"report: {out / 'report.md'}")
+    return 0
+
+
+def _cmd_app(a) -> int:  # pragma: no cover - needs a display
+    from .ui.app import open_app
+    app, view, *_ = open_app(a.record, a.work, operator=a.operator)
+    return app.exec()
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="eegstudio")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -127,6 +162,19 @@ def main(argv=None) -> int:
     r.add_argument("--interpolate", action="store_true")
     r.add_argument("--channels", choices=["core19", "all"], default="core19")
     r.set_defaults(fn=_cmd_process)
+    ab = sub.add_parser("ablate", help="run pipeline variants (methods and step order) on a window of a record and write a comparison report")
+    ab.add_argument("record")
+    ab.add_argument("--out", required=True)
+    ab.add_argument("--start", type=float, default=0.0, help="window start, seconds")
+    ab.add_argument("--seconds", type=float, default=600.0)
+    ab.add_argument("--event", action="append", help="event window 'start,end' in seconds from the window start (repeatable); only used to place the retention windows")
+    ab.add_argument("--variants", help="comma separated preset names (default: all; 'plain' is the reference)")
+    ab.set_defaults(fn=_cmd_ablate)
+    ap = sub.add_parser("app", help="open the preprocessing + viewer window for a scalp record")
+    ap.add_argument("record")
+    ap.add_argument("--work", required=True, help="work folder for parameters, results and confirmations")
+    ap.add_argument("--operator", default="")
+    ap.set_defaults(fn=_cmd_app)
     args = p.parse_args(argv)
     return args.fn(args)
 
