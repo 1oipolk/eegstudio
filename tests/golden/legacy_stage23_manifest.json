@@ -1,0 +1,111 @@
+{
+ "source": "eegprep 1.6.2 (prep/src)",
+ "numpy": "2.5.4",
+ "scipy": "1.18.1",
+ "variants": {
+  "ref_preserve__interp_0__asr_0": {
+   "shape": [
+    6,
+    25000
+   ],
+   "sha256": "01618459f45ad70133d4fda5b6f2bae602f8ead9d4a90e1093dac561b88c3257",
+   "residual_rows": 594,
+   "repair_actions": 5,
+   "masks": 10,
+   "calibration_masks": 65,
+   "chunk_137_max_abs_diff": 0.0,
+   "asr_reference_unverified": false
+  },
+  "ref_preserve__interp_0__asr_1": {
+   "shape": [
+    6,
+    25000
+   ],
+   "sha256": "5f61071a4828044be53988c173e6d2bacf49f18e81c234705f7a7dc5a3fcaad5",
+   "residual_rows": 594,
+   "repair_actions": 4,
+   "masks": 10,
+   "calibration_masks": 65,
+   "chunk_137_max_abs_diff": 0.0,
+   "asr_reference_unverified": true
+  },
+  "ref_preserve__interp_1__asr_0": {
+   "shape": [
+    6,
+    25000
+   ],
+   "sha256": "9bdfe56a80102541f1593e3842dc18cb53a5cddab37a74e73478820b126b77e3",
+   "residual_rows": 594,
+   "repair_actions": 5,
+   "masks": 10,
+   "calibration_masks": 65,
+   "chunk_137_max_abs_diff": 6.661338147750939e-16,
+   "asr_reference_unverified": false
+  },
+  "ref_preserve__interp_1__asr_1": {
+   "shape": [
+    6,
+    25000
+   ],
+   "sha256": "e514210c44b39b1aec985f8bcb0d73a02bf9ceb2e04fef31f94b9ebf8a07a914",
+   "residual_rows": 594,
+   "repair_actions": 4,
+   "masks": 10,
+   "calibration_masks": 65,
+   "chunk_137_max_abs_diff": 6.661338147750939e-16,
+   "asr_reference_unverified": true
+  },
+  "ref_average__interp_0__asr_0": {
+   "shape": [
+    6,
+    25000
+   ],
+   "sha256": "1fabf8b4995336537f94e8168ca6325e53c7ce3156f290566f45add97c56fc59",
+   "residual_rows": 594,
+   "repair_actions": 1,
+   "masks": 10,
+   "calibration_masks": 65,
+   "chunk_137_max_abs_diff": 0.0,
+   "asr_reference_unverified": false
+  },
+  "ref_average__interp_0__asr_1": {
+   "shape": [
+    6,
+    25000
+   ],
+   "sha256": "31e53114d546604979b569f81f2d1093aae0321975bde764ba5d2bd8908ab44e",
+   "residual_rows": 594,
+   "repair_actions": 1,
+   "masks": 10,
+   "calibration_masks": 65,
+   "chunk_137_max_abs_diff": 0.0,
+   "asr_reference_unverified": true
+  },
+  "ref_average__interp_1__asr_0": {
+   "shape": [
+    6,
+    25000
+   ],
+   "sha256": "cb8f9724052bfd73ed4625c0277965719085de4ce5edc509b36b16b1f3dd147e",
+   "residual_rows": 594,
+   "repair_actions": 1,
+   "masks": 10,
+   "calibration_masks": 65,
+   "chunk_137_max_abs_diff": 0.0,
+   "asr_reference_unverified": false
+  },
+  "ref_average__interp_1__asr_1": {
+   "shape": [
+    6,
+    25000
+   ],
+   "sha256": "c499ea16c8145a6de20cf56ebe7665f333b17c36324593b3baf1fee00edd57c0",
+   "residual_rows": 594,
+   "repair_actions": 1,
+   "masks": 10,
+   "calibration_masks": 65,
+   "chunk_137_max_abs_diff": 0.0,
+   "asr_reference_unverified": true
+  }
+ }
+}

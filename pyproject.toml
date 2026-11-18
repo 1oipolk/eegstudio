@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "eegstudio"
+version = "0.0.1"
+description = "EEG workbench 2.0: ingest, step-wise preprocessing, waveform review and label adjudication"
+requires-python = ">=3.11,<3.14"
+dependencies = ["numpy>=2.2,<3", "scipy>=1.15,<2", "PyQt6>=6.8,<7"]
+
+[project.scripts]
+eegstudio = "eegstudio.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8,<10", "pytest-qt>=4.4,<5"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/eegstudio"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

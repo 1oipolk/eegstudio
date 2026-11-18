@@ -1,0 +1,84 @@
+........................................................................ [ 20%]
+FF...................................................................... [ 40%]
+........................................................................ [ 61%]
+........................................................................ [ 81%]
+................................................................         [100%]
+================================== FAILURES ===================================
+_ test_actual_processing_with_residual_fill_chunk_and_prefix_invariance[False-True] _
+
+interpolate = False, asr = True
+
+    @pytest.mark.parametrize('interpolate,asr',[(False,False),(True,False),(False,True),(True,True)])
+    def test_actual_processing_with_residual_fill_chunk_and_prefix_invariance(interpolate,asr):
+        from test_two_round import case,ArraySource
+        c,source=case();c['repair'].update(interpolate=interpolate,asr=asr)
+        def prepare(src):
+            raw=classify_rows(initial_rows(src.names,2)+raw_detector(src.fs,src.names,c).feed(src.x),hard=True)
+            pre=classify_rows(initial_rows(src.names,2)+diagnostic_detector(src.fs,src.names,c).feed(src.x))
+            return intervals(raw),intervals(pre,('invalid','unknown','suspect'))
+        def run(src,chunk):
+            masks,calibration=prepare(src)
+            state=processing_state(src.fs,src.names,c,masks,calibration_intervals=calibration)
+            detector=residual_detector(c,src.names);handler=ResidualChannelHandler(src.names,c['processing']['output_hz'],c['repair'])
+            outputs=[];all_rows=[]
+            for a in range(0,src.samples,chunk):
+                y=state.apply(src.x[:,a:a+chunk]);rows=detector.feed(y)
+                outputs.append(handler.apply(y,rows));all_rows.extend(rows)
+            return np.concatenate(outputs,axis=1),all_rows,handler.actions,state.report()
+        large=run(source,source.samples);small=run(source,137)
+        np.testing.assert_allclose(large[0],small[0],atol=1e-11,rtol=0)
+        assert large[1:]==small[1:]
+        early=run(ArraySource(source.x[:,:30000],source.names),211)
+        np.testing.assert_array_equal(large[0][:,:early[0].shape[1]],early[0])
+>       assert early[1]==[r for r in large[1] if r['start']<=60]
+E       AssertionError: assert [{'std_uv': 0...96, ...}, ...] == [{'std_uv': 0...96, ...}, ...]
+E         
+E         At index 270 diff: {'std_uv': 77.03982289347034, 'abs_max_uv': 1191.417015473502, 'step_max_uv': 279.9836499034796, 'flat_seconds': 0.008, 'line_ratio': 2.7392111195701393e-06, 'reasons': 'high_amplitude;step;composite_outlier', 'raw_std_uv': 77.03982289347034, 'raw_abs_max_uv': 1191.417015473502, 'channel': 'Fp1', 'start': 47.0, 'end': 48.0, 'decision_time': 47.0, 'observation_start': 45.0, 'observation_end': 47.0, 'detected_reasons': 'high_amplitude;step;composite_outlier', 'state': 'bad', 'robust_deviation_z': 16.82409614459895, 'hf_z': 0.9300803092648469, 'correlati...
+E         
+E         ...Full output truncated (2 lines hidden), use '-vv' to show
+
+tests\edf\test_channel_quality.py:56: AssertionError
+_ test_actual_processing_with_residual_fill_chunk_and_prefix_invariance[True-True] _
+
+interpolate = True, asr = True
+
+    @pytest.mark.parametrize('interpolate,asr',[(False,False),(True,False),(False,True),(True,True)])
+    def test_actual_processing_with_residual_fill_chunk_and_prefix_invariance(interpolate,asr):
+        from test_two_round import case,ArraySource
+        c,source=case();c['repair'].update(interpolate=interpolate,asr=asr)
+        def prepare(src):
+            raw=classify_rows(initial_rows(src.names,2)+raw_detector(src.fs,src.names,c).feed(src.x),hard=True)
+            pre=classify_rows(initial_rows(src.names,2)+diagnostic_detector(src.fs,src.names,c).feed(src.x))
+            return intervals(raw),intervals(pre,('invalid','unknown','suspect'))
+        def run(src,chunk):
+            masks,calibration=prepare(src)
+            state=processing_state(src.fs,src.names,c,masks,calibration_intervals=calibration)
+            detector=residual_detector(c,src.names);handler=ResidualChannelHandler(src.names,c['processing']['output_hz'],c['repair'])
+            outputs=[];all_rows=[]
+            for a in range(0,src.samples,chunk):
+                y=state.apply(src.x[:,a:a+chunk]);rows=detector.feed(y)
+                outputs.append(handler.apply(y,rows));all_rows.extend(rows)
+            return np.concatenate(outputs,axis=1),all_rows,handler.actions,state.report()
+        large=run(source,source.samples);small=run(source,137)
+        np.testing.assert_allclose(large[0],small[0],atol=1e-11,rtol=0)
+        assert large[1:]==small[1:]
+        early=run(ArraySource(source.x[:,:30000],source.names),211)
+        np.testing.assert_array_equal(large[0][:,:early[0].shape[1]],early[0])
+>       assert early[1]==[r for r in large[1] if r['start']<=60]
+E       AssertionError: assert [{'std_uv': 0...96, ...}, ...] == [{'std_uv': 0...96, ...}, ...]
+E         
+E         At index 270 diff: {'std_uv': 77.03982289347034, 'abs_max_uv': 1191.417015473502, 'step_max_uv': 279.9836499034796, 'flat_seconds': 0.008, 'line_ratio': 2.7392111195701393e-06, 'reasons': 'high_amplitude;step;composite_outlier', 'raw_std_uv': 77.03982289347034, 'raw_abs_max_uv': 1191.417015473502, 'channel': 'Fp1', 'start': 47.0, 'end': 48.0, 'decision_time': 47.0, 'observation_start': 45.0, 'observation_end': 47.0, 'detected_reasons': 'high_amplitude;step;composite_outlier', 'state': 'bad', 'robust_deviation_z': 16.82409614459895, 'hf_z': 0.9300803092648469, 'correlati...
+E         
+E         ...Full output truncated (2 lines hidden), use '-vv' to show
+
+tests\edf\test_channel_quality.py:56: AssertionError
+============================== warnings summary ===============================
+tests/edf/test_core.py::test_fractional_start_and_final_record_padding
+  D:\Projects\Motion\Epilepsy\prep\.venv\Lib\site-packages\pyedflib\edfwriter.py:613: UserWarning: Forcing a specific record_duration might alter calculated sample_frequencies when reading the file
+    warnings.warn('Forcing a specific record_duration might alter calculated sample_frequencies when reading the file')
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/edf/test_channel_quality.py::test_actual_processing_with_residual_fill_chunk_and_prefix_invariance[False-True]
+FAILED tests/edf/test_channel_quality.py::test_actual_processing_with_residual_fill_chunk_and_prefix_invariance[True-True]
+2 failed, 350 passed, 1 warning in 115.66s (0:01:55)
