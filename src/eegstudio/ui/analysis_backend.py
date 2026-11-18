@@ -8,6 +8,7 @@ from PyQt6.QtGui import QImage
 from PyQt6.QtQuick import QQuickImageProvider
 
 from ..viewer_core import analysis as an
+from ..viewer_core import ica as icamod
 from ..viewer_core.analysis_view import Analyzer
 
 SIDE_COLORS = ["#286579", "#c2701a"]  # A: teal like the first layer in the viewer, B: orange (the overlay colour of the second layer)
@@ -37,6 +38,8 @@ class _Signals(QObject):
     failed = pyqtSignal(str)
     progress = pyqtSignal(float)
     overview = pyqtSignal(object, str)
+    ica_done = pyqtSignal(object)
+    ica_failed = pyqtSignal(str)
 
 
 class _Job(QRunnable):
@@ -74,6 +77,11 @@ class AnalysisBackend(QObject):
         self._sig.failed.connect(self._failed)
         self._sig.progress.connect(self._progress)
         self._sig.overview.connect(self._overview_done)
+        self._sig.ica_done.connect(self._ica_finished)
+        self._sig.ica_failed.connect(self._ica_failed)
+        self._ica_busy = False
+        self._ica_message = "对框选的一段（20 s–5 min）做 ICA，只用于看：回顾性、不保存、不参与处理。"
+        self._ica_rev = 0
         self._channel = ""
         self._params = an.SpectrumParams()
         self._busy = False
@@ -84,6 +92,96 @@ class AnalysisBackend(QObject):
         self._ov_rev = 0
         self._ov_info = ""
         self._cancel = False
+
+    # ------------------------------------------------------------------ ICA (a look at the selection; never saved, never part of the processing)
+    @pyqtProperty("QVariantMap", notify=changed)
+    def ica(self):
+        m = self.vm.ica
+        if m is None:
+            return dict(fitted=False, busy=self._ica_busy, message=self._ica_message, comps=[])
+        comps = []
+        for k in range(m.k):
+            x = m.metrics[k]
+            comps.append(dict(index=k, name=f"IC{k + 1}", hint=m.hints[k], variance=f"{100 * x['variance']:.1f}", kurtosis=f"{x['kurtosis']:.1f}", removed=k in self.vm.ica_removed,
+                              topo=f"image://analysis/ica_{self._ica_rev}_{k}", detail=f"<4 Hz {100 * x['low']:.0f}% · >20 Hz {100 * x['high']:.0f}% · 额区权重 {100 * x['frontal']:.0f}% · 颞区权重 {100 * x['temporal']:.0f}%"))
+        return dict(fitted=True, busy=self._ica_busy, message=self._ica_message, comps=comps, removed=len(self.vm.ica_removed), used=len(m.used), total=len(m.names),
+                    span=f"{m.span[0]:.1f}–{m.span[1]:.1f} s", converged=m.converged, montage=self.vm.montage)
+
+    @pyqtSlot()
+    def fitIca(self):
+        if self._ica_busy or self._busy:
+            return
+        try:
+            t0, t1, origin = self.az.span()
+        except an.AnalysisError as e:
+            self._ica_message = str(e)
+            self.changed.emit()
+            return
+        if t1 - t0 < icamod.MIN_SECONDS:
+            self._ica_message = f"ICA 至少需要 {icamod.MIN_SECONDS:g} s（{origin}只有 {t1 - t0:.1f} s）"
+            self.changed.emit()
+            return
+        self._ica_busy, self._ica_message = True, f"正在对{origin}（{t0:.1f}–{t1:.1f} s）做 ICA…"
+        self.changed.emit()
+        key = self.az.keys()[0]
+
+        def work():
+            self.az.prepare(t0, t1)
+            src = self.vm.sources[key]
+            x = src.window(t0, t1)[[src.names.index(n) for n in self.vm.names]].astype("float64")
+            bad = self.az.bad_fraction(key, t0, t1)
+            for i, n in enumerate(self.vm.names):
+                if bad.get(n, 0.0) > 0.2:  # a channel masked for most of the span would only teach the decomposition about the artefact
+                    x[i] = float("nan")
+            model = icamod.fit_ica(x, src.fs, list(self.vm.names), span=(t0, t1))
+            self._sig.ica_done.emit((model, src.label, [n for n, b in bad.items() if b > 0.2]))
+
+        self._pool.start(_Job(lambda: self._run_ica(work), self._sig))
+
+    def _run_ica(self, work):
+        try:
+            work()
+        except (icamod.IcaError, an.AnalysisError) as e:
+            self._sig.ica_failed.emit(str(e))
+
+    def _ica_finished(self, payload):
+        model, label, dropped = payload
+        self._ica_busy = False
+        self.vm.set_ica(model)
+        self._ica_rev += 1
+        for k in range(model.k):
+            self.images.put(f"ica_{self._ica_rev}_{k}", icamod.topo_rgb(model.mixing[:, k], model.names))
+        extra = f"；因被掩码而未使用：{', '.join(dropped)}" if dropped else ""
+        self._ica_message = f"{label} · {len(model.used)} 个通道 · {model.k} 个成分{'' if model.converged else '（弱成分未完全收敛，属正常）'}{extra}"
+        self.changed.emit()
+
+    def _ica_failed(self, msg):
+        self._ica_busy = False
+        self._ica_message = msg
+        self.changed.emit()
+
+    @pyqtSlot(int)
+    def toggleIcaComponent(self, k):
+        try:
+            self.vm.toggle_ica_component(k)
+        except ValueError:
+            return
+        self.viewer.refresh()
+        self.changed.emit()
+
+    @pyqtSlot(str)
+    def showIca(self, which):
+        label = {"components": "ICA 成分（回顾性）", "clean": "ICA 去除后（回顾性）", "recorded": "原样"}[which]
+        self.viewer.setMontage(label)
+        self.changed.emit()
+
+    @pyqtSlot()
+    def clearIca(self):
+        self.vm.set_ica(None)
+        self._ica_message = "已丢弃 ICA（本来就没有保存任何东西）"
+        self.viewer.stateChanged.emit()
+        self.viewer.refresh()
+        self.changed.emit()
 
     def rebind(self) -> None:
         """Follow the viewer after it switched to another state (new result): forget the old analysis."""
@@ -210,6 +308,7 @@ class AnalysisBackend(QObject):
 
     def _failed(self, msg):
         self._busy = False
+        self._ica_busy = False
         if self._ov_progress >= 0:
             self._ov_progress = -1.0
             self._ov_info = msg

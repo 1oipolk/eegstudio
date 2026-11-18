@@ -10,7 +10,7 @@ from ..viewer_core.viewmodel import MODES, TRACK_NAMES, ViewModel
 
 FILTER_PRESETS = {"无": {}, "0.5–40 Hz": dict(highpass=0.5, lowpass=40.0), "1–70 Hz": dict(highpass=1.0, lowpass=70.0),
                   "0.5–40 Hz + 50 Hz 陷波": dict(highpass=0.5, lowpass=40.0, notch=50.0, harmonics=True), "仅 50 Hz 陷波": dict(notch=50.0, harmonics=True)}
-MONTAGES = {"原样": "as_recorded", "平均参考": "average", "双极（双香蕉）": "bipolar"}
+MONTAGES = {"原样": "as_recorded", "平均参考": "average", "双极（双香蕉）": "bipolar", "ICA 成分（回顾性）": "ica", "ICA 去除后（回顾性）": "ica_clean"}
 BAD_DISPLAY = {"原样": "as_is", "置零": "zero", "隐藏": "hide"}
 
 
@@ -324,8 +324,18 @@ class ViewerBackend(QObject):
 
     @pyqtSlot(str)
     def setMontage(self, label):
-        self.vm.set_montage(MONTAGES[label])
+        try:
+            self.vm.set_montage(MONTAGES[label])
+        except ValueError as e:  # e.g. an ICA view without a fitted model: say so, do not raise inside a slot
+            self._status = str(e)
+            self.statusChanged.emit()
+        self.stateChanged.emit()
         self.refresh()
+
+    @pyqtProperty(int, notify=stateChanged)
+    def montageIndex(self):
+        kinds = list(MONTAGES.values())
+        return kinds.index(self.vm.montage) if self.vm.montage in kinds else 0
 
     @pyqtSlot(str)
     def setFilterPreset(self, label):

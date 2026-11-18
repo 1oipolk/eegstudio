@@ -182,7 +182,7 @@ Rectangle {
         }
         Flow { Layout.fillWidth: true; Layout.margins: 3; spacing: 4
             CL { text: "导联" }
-            CC { implicitWidth: 130; model: backend.montageNames; onActivated: backend.setMontage(currentText) }
+            CC { implicitWidth: 150; model: backend.montageNames; currentIndex: backend.montageIndex; onActivated: backend.setMontage(currentText) }
             CL { text: "显示滤波" }
             CC { implicitWidth: 150; model: backend.filterNames; onActivated: backend.setFilterPreset(currentText) }
             CL { text: "坏段" }
@@ -314,6 +314,27 @@ Rectangle {
                                 CB { text: analysis.overviewProgress >= 0 ? "频谱概览计算中 " + Math.round(analysis.overviewProgress * 100) + " %（点击取消）" : "计算全程频谱概览"
                                     onClicked: analysis.overviewProgress >= 0 ? analysis.cancelOverview() : analysis.runOverview() }
                                 Text { visible: analysis.overviewInfo !== ""; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: analysis.overviewInfo }
+                                // quick ICA of the selection: for looking only
+                                Rectangle { width: parent.width; height: 1; color: "#c9d3db" }
+                                Text { font.pixelSize: 12; font.bold: true; color: "#243746"; text: "ICA（简易，回顾性：仅显示、不保存）" }
+                                Flow { width: parent.width; spacing: 4
+                                    CB { objectName: "icaFit"; text: analysis.ica.busy ? "拟合中…" : "对选区做 ICA"; enabled: !analysis.ica.busy; onClicked: analysis.fitIca() }
+                                    CB { objectName: "icaShowComponents"; text: "看成分"; visible: analysis.ica.fitted; onClicked: analysis.showIca("components") }
+                                    CB { objectName: "icaShowClean"; text: "看去除后"; visible: analysis.ica.fitted; onClicked: analysis.showIca("clean") }
+                                    CB { text: "回到原样"; visible: analysis.ica.fitted; onClicked: analysis.showIca("recorded") }
+                                    CB { text: "丢弃"; visible: analysis.ica.fitted; onClicked: analysis.clearIca() }
+                                }
+                                Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: analysis.ica.message }
+                                Repeater { model: analysis.ica.comps ? analysis.ica.comps : []
+                                    Rectangle { objectName: "ic_" + modelData.index; width: anaCol.width; height: 54; color: modelData.removed ? "#fbe9e7" : "#f7f9fb"; border.color: "#d4dde5"; radius: 3
+                                        Image { x: 4; y: 5; width: 44; height: 44; smooth: true; cache: false; source: modelData.topo }
+                                        Text { x: 54; y: 4; font.pixelSize: 12; font.bold: true; color: modelData.hint === "脑电样" ? "#243746" : "#a0522d"; text: modelData.name + " · " + modelData.hint }
+                                        Text { x: 54; y: 21; width: parent.width - 120; elide: Text.ElideRight; font.pixelSize: 10; color: "#5a6b7c"; text: "方差 " + modelData.variance + " % · 峰度 " + modelData.kurtosis }
+                                        Text { x: 54; y: 35; width: parent.width - 120; elide: Text.ElideRight; font.pixelSize: 9; color: "#8796a5"; text: modelData.detail }
+                                        CK { objectName: "icRemove_" + modelData.index; x: parent.width - 66; y: 14; text: "去除"; checked: modelData.removed
+                                            onToggled: { analysis.toggleIcaComponent(modelData.index); checked = Qt.binding(function() { return modelData.removed }) } } } }
+                                Text { visible: analysis.ica.fitted === true; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#8a5a00"
+                                    text: "提示：“疑似…”只是按头皮分布和频谱做的粗略提示，请对照波形自己判断。ICA 用了整段选区（包括“未来”的数据），所以只能用来辅助看波形和标签，不会写进任何结果。" }
                             }
                         }
 

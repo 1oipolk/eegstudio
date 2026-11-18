@@ -27,6 +27,7 @@ TRACK_NAMES = {"doctor": "医生", "model": "模型", "manual": "人工", "final
 LAYER_COLORS = ["#286579", "#d9822b"]
 CLIP_ROWS = 0.9  # a trace is cut at this fraction of its own row height, centred on the row (0.45 row each way)
 MODES = ("single", "split", "overlay", "diff")
+ICA_KINDS = ("ica", "ica_clean")
 
 
 @dataclass
@@ -86,6 +87,8 @@ class ViewModel:
         self.split = SplitView(Viewport(self.duration, fs), Viewport(self.duration, fs))
         self.order_kind, self.hidden, self.solo, self.channel_gain = "file", set(), set(), {}
         self.gain_mode, self.montage, self.filter, self.bad_display = "auto", "as_recorded", DisplayFilter(), "as_is"
+        self.ica = None  # IcaModel fitted on a selection (memory only, never saved); montages "ica" (components) and "ica_clean" (components removed)
+        self.ica_removed: set[int] = set()
         self.show_masks, self.show_flags = True, False
         self.cursor: float | None = None
         self.selection: tuple[float, float] | None = None
@@ -131,8 +134,24 @@ class ViewModel:
         self.channel_gain[name] = factor
 
     def set_montage(self, kind: str) -> None:
-        montage_matrix(kind, self.names, tuple(self.exclude_from_average))  # validates
+        if kind in ICA_KINDS:
+            if self.ica is None:
+                raise ValueError("还没有 ICA：先在“分析”页对一段数据做 ICA")
+        else:
+            montage_matrix(kind, self.names, tuple(self.exclude_from_average))  # validates
         self.montage = kind
+
+    def set_ica(self, model) -> None:
+        """Keep a fitted model (or None); a montage that depends on a model that is gone falls back to the recorded channels."""
+        self.ica = model
+        self.ica_removed = set()
+        if model is None and self.montage in ICA_KINDS:
+            self.montage = "as_recorded"
+
+    def toggle_ica_component(self, k: int) -> None:
+        if self.ica is None or not 0 <= k < self.ica.k:
+            raise ValueError("no such component")
+        self.ica_removed ^= {k}
 
     def set_filter(self, **kw) -> None:
         f = DisplayFilter(**kw)
@@ -189,6 +208,12 @@ class ViewModel:
         """Displayed channel names (after the montage) and the montage matrix (None when as recorded)."""
         if self.montage == "as_recorded":
             return list(self.names), None
+        if self.montage in ICA_KINDS:
+            if self.ica is None:
+                return list(self.names), None
+            if self.montage == "ica":
+                return self.ica.component_names, self.ica.display_unmix()
+            return list(self.names), self.ica.clean_matrix(self.ica_removed)
         out, m = montage_matrix(self.montage, self.names, tuple(self.exclude_from_average))
         return out, m
 
@@ -200,6 +225,8 @@ class ViewModel:
     def _amp_reference(self, display_names: list[str], matrix) -> np.ndarray:
         if self.gain_mode == "fixed":
             return np.full(len(display_names), 100.0, np.float32)
+        if self.montage == "ica":  # components are in arbitrary units (10 uV per SD): a fixed reference
+            return np.full(len(display_names), 25.0, np.float32)
         key = (self.montage, tuple(display_names))
         if key not in self._amp_cache:
             ref = None
@@ -392,7 +419,10 @@ class ViewModel:
         l, r = self.split.left, self.split.right
         link = " ".join(f"{k}:{'链接' if v else '独立'}" for k, v in (("时间", self.split.link["time"]), ("光标", self.split.link["cursor"]), ("幅值", self.split.link["gain"])))
         parts = [f"{self.mode} · {l.t0:.1f}–{l.t1:.1f} s" + (f" | 右 {r.t0:.1f}–{r.t1:.1f} s" if self.mode in ("split", "diff") else ""), link]
-        if self.montage != "as_recorded":
+        if self.montage in ICA_KINDS:
+            gone = f"，已去除 {sorted(i + 1 for i in self.ica_removed)}" if self.montage == "ica_clean" else ""
+            parts.append(f"ICA{'成分' if self.montage == 'ica' else '去除后'}（回顾性，仅显示，不保存{gone}）")
+        elif self.montage != "as_recorded":
             parts.append(f"导联:{self.montage}（仅显示）")
         if self.filter.active:
             parts.append("显示滤波（不写入数据）")

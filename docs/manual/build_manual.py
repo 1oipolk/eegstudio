@@ -1,0 +1,142 @@
+"""Build index.html from 使用手册.md (a small Markdown subset: headings, paragraphs, lists, tables, fenced code, quotes, images, bold, inline code, links).
+
+    .venv/Scripts/python.exe -X utf8 docs/manual/build_manual.py          -> docs/manual/index.html (open it in a browser; images are relative)
+"""
+from __future__ import annotations
+
+import html
+import re
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+CSS = """
+body{font-family:"Microsoft YaHei",system-ui,sans-serif;max-width:60rem;margin:2rem auto;padding:0 1rem;line-height:1.7;color:#243746}
+h1{border-bottom:3px solid #243746;padding-bottom:.3rem} h2{border-bottom:1px solid #c9d3db;padding-bottom:.2rem;margin-top:2.2rem} h3{margin-top:1.6rem}
+code{background:#eef2f5;padding:0 .25rem;border-radius:3px;font-family:Consolas,monospace;font-size:.92em}
+pre{background:#1f2d3a;color:#e6edf3;padding:.8rem 1rem;border-radius:5px;overflow-x:auto} pre code{background:none;color:inherit}
+table{border-collapse:collapse;margin:.8rem 0;width:100%} th,td{border:1px solid #c9d3db;padding:.35rem .6rem;text-align:left;vertical-align:top} th{background:#eef2f5}
+blockquote{margin:1rem 0;padding:.5rem 1rem;background:#fff7e6;border-left:4px solid #e0a020} blockquote p{margin:.3rem 0}
+img{max-width:100%;border:1px solid #c9d3db;border-radius:4px;margin:.5rem 0} nav{background:#f4f7f9;padding:.6rem 1rem;border-radius:5px} nav a{margin-right:1rem}
+"""
+
+
+def inline(text: str) -> str:
+    out, pos = [], 0
+    for m in re.finditer(r"`([^`]+)`", text):
+        out.append(_emph(html.escape(text[pos:m.start()])))
+        out.append(f"<code>{html.escape(m.group(1))}</code>")
+        pos = m.end()
+    out.append(_emph(html.escape(text[pos:])))
+    return "".join(out)
+
+
+def _emph(s: str) -> str:
+    s = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", lambda m: f'<img alt="{m.group(1)}" src="{m.group(2)}">', s)
+    s = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", lambda m: f'<a href="{m.group(2)}">{m.group(1)}</a>', s)
+    s = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", s)
+    s = re.sub(r"(?<!\*)\*([^*\s][^*]*)\*(?!\*)", r"<em>\1</em>", s)
+    return s
+
+
+def convert(md: str) -> str:
+    lines = md.splitlines()
+    out: list[str] = []
+    toc: list[tuple[int, str, str]] = []
+    i = 0
+    para: list[str] = []
+
+    def flush():
+        if para:
+            out.append("<p>" + inline(" ".join(para)) + "</p>")
+            para.clear()
+
+    while i < len(lines):
+        ln = lines[i]
+        if ln.startswith("```"):
+            flush()
+            j = i + 1
+            block = []
+            while j < len(lines) and not lines[j].startswith("```"):
+                block.append(lines[j])
+                j += 1
+            out.append("<pre><code>" + html.escape("\n".join(block)) + "</code></pre>")
+            i = j + 1
+            continue
+        m = re.match(r"^(#{1,4})\s+(.*)", ln)
+        if m:
+            flush()
+            level, title = len(m.group(1)), m.group(2).strip()
+            slug = f"h{len(out)}"  # unique per heading (position in the output)
+            if level == 2:
+                toc.append((level, title, slug))
+            out.append(f'<h{level} id="{slug}">{inline(title)}</h{level}>')
+            i += 1
+            continue
+        if ln.strip() == "---":
+            flush()
+            out.append("<hr>")
+            i += 1
+            continue
+        if ln.startswith(">"):
+            flush()
+            block = []
+            while i < len(lines) and lines[i].startswith(">"):
+                block.append(lines[i][1:].strip())
+                i += 1
+            inner, items = [], []
+
+            def close_list():
+                if items:
+                    inner.append("<ol>" + "".join(items) + "</ol>")
+                    items.clear()
+
+            for b in block:
+                if re.match(r"^\d+\.\s", b):
+                    items.append("<li>" + inline(re.sub(r"^\d+\.\s", "", b)) + "</li>")
+                elif b:
+                    close_list()
+                    inner.append(f"<p>{inline(b)}</p>")
+            close_list()
+            out.append("<blockquote>" + "".join(inner) + "</blockquote>")
+            continue
+        if ln.startswith("|") and i + 1 < len(lines) and re.match(r"^\|[\s:|-]+\|$", lines[i + 1]):
+            flush()
+            head = [c.strip() for c in ln.strip().strip("|").split("|")]
+            rows = []
+            i += 2
+            while i < len(lines) and lines[i].startswith("|"):
+                rows.append([c.strip() for c in lines[i].strip().strip("|").split("|")])
+                i += 1
+            out.append("<table><tr>" + "".join(f"<th>{inline(h)}</th>" for h in head) + "</tr>" + "".join("<tr>" + "".join(f"<td>{inline(c)}</td>" for c in r) + "</tr>" for r in rows) + "</table>")
+            continue
+        if re.match(r"^(\s*)([-*]|\d+\.)\s+", ln):
+            flush()
+            ordered = bool(re.match(r"^\s*\d+\.", ln))
+            items = []
+            while i < len(lines) and re.match(r"^(\s*)([-*]|\d+\.)\s+", lines[i]):
+                items.append(inline(re.sub(r"^\s*([-*]|\d+\.)\s+", "", lines[i])))
+                i += 1
+            tag = "ol" if ordered else "ul"
+            out.append(f"<{tag}>" + "".join(f"<li>{x}</li>" for x in items) + f"</{tag}>")
+            continue
+        if not ln.strip():
+            flush()
+        else:
+            para.append(ln.strip())
+        i += 1
+    flush()
+    nav = "<nav>" + "".join(f'<a href="#{slug}">{html.escape(title)}</a>' for _, title, slug in toc) + "</nav>"
+    body = "\n".join(out)
+    body = body.replace("</h1>", "</h1>\n" + nav, 1)
+    return f'<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>EEG 工作台 2.0 使用手册</title><style>{CSS}</style></head><body>\n{body}\n</body></html>'
+
+
+def build(src: Path = HERE / "使用手册.md", dst: Path = HERE / "index.html") -> Path:
+    dst.write_text(convert(src.read_text(encoding="utf-8")), encoding="utf-8")
+    return dst
+
+
+if __name__ == "__main__":
+    print(build())
+    sys.exit(0)
