@@ -165,10 +165,29 @@ def _cmd_batch(a) -> int:
     return 1 if s["failed"] else 0
 
 
+def parse_size(text: str) -> tuple[int, int]:
+    """'1280x800' -> (1280, 800); anything else is an argument error."""
+    try:
+        w, h = (int(v) for v in text.lower().split("x"))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"size must look like 1280x800, got {text!r}") from None
+    if not (640 <= w <= 7680 and 400 <= h <= 4320):
+        raise argparse.ArgumentTypeError("size must be between 640x400 and 7680x4320")
+    return w, h
+
+
 def _cmd_app(a) -> int:  # pragma: no cover - needs a display
+    import os
+
     from .ui.app import open_app
-    app, view, *_ = open_app(a.record, a.work, operator=a.operator)
-    return app.exec()
+    app, view, *_ = open_app(a.record, a.work, size=a.size, operator=a.operator)
+    ms = os.environ.get("EEGSTUDIO_AUTOCLOSE_MS")  # for launcher self-tests: close the window by itself
+    if ms:
+        from PyQt6.QtCore import QTimer
+        QTimer.singleShot(int(ms), app.quit)
+    code = app.exec()
+    view._keep[5].wait_idle(5000)
+    return code
 
 
 def main(argv=None) -> int:
@@ -234,10 +253,11 @@ def main(argv=None) -> int:
     bt.add_argument("--force", action="store_true", help="process again even when the result is fresh")
     bt.add_argument("--jobs", type=int, default=1, help="records processed in parallel (processes)")
     bt.set_defaults(fn=_cmd_batch)
-    ap = sub.add_parser("app", help="open the preprocessing + viewer window for a scalp record")
-    ap.add_argument("record")
+    ap = sub.add_parser("app", help="open the application window: one record folder, or a folder of records (project)")
+    ap.add_argument("record", help="a record folder, or a folder that contains many records")
     ap.add_argument("--work", required=True, help="work folder for parameters, results and confirmations")
-    ap.add_argument("--operator", default="")
+    ap.add_argument("--operator", default="", help="name recorded with every decision (can also be typed in the window)")
+    ap.add_argument("--size", type=parse_size, default=(1280, 800), help="window size, e.g. 1280x800")
     ap.set_defaults(fn=_cmd_app)
     args = p.parse_args(argv)
     return args.fn(args)

@@ -8,29 +8,32 @@ blockquote{margin:1rem 0;padding:.5rem 1rem;background:#fff7e6;border-left:4px s
 img{max-width:100%;border:1px solid #c9d3db;border-radius:4px;margin:.5rem 0} nav{background:#f4f7f9;padding:.6rem 1rem;border-radius:5px} nav a{margin-right:1rem}
 </style></head><body>
 <h1 id="h0">EEG 工作台 2.0 使用手册</h1>
-<nav><a href="#h4">1. 安装与启动</a><a href="#h12">2. 数据安全约定</a><a href="#h15">3. ① 数据接入</a><a href="#h26">4. ② 预处理页</a><a href="#h39">5. ③ 检查页（波形）</a><a href="#h56">6. 分析（选区 PSD、时频、频谱概览、ICA）</a><a href="#h68">7. ④ 标注与判读</a><a href="#h88">8. 自动模型（候选提议器）</a><a href="#h95">9. 消融台（比较方法与步骤顺序）</a><a href="#h100">10. 工作目录里有什么</a><a href="#h104">11. 常见问题</a><a href="#h106">12. 已知限制与尚未实现</a></nav>
+<nav><a href="#h4">1. 安装与启动</a><a href="#h15">2. 数据安全约定</a><a href="#h18">3. ① 数据接入</a><a href="#h29">4. ② 预处理页</a><a href="#h42">5. ③ 检查页（波形）</a><a href="#h59">6. 分析（选区 PSD、时频、频谱概览、ICA）</a><a href="#h71">7. ④ 标注与判读</a><a href="#h91">8. 自动模型（候选提议器）</a><a href="#h98">9. 消融台（比较方法与步骤顺序）</a><a href="#h103">10. 工作目录里有什么</a><a href="#h107">11. 常见问题</a><a href="#h109">12. 已知限制与尚未实现</a></nav>
 <p>适用于 <code>eegstudio</code> 0.0.1（开发版）。流程：<strong>① 接入 → ② 预处理 → ③ 检查（波形与分析）→ ④ 标注与判读 →（⑤ 归档/数据集：尚未实现）</strong>。</p>
 <blockquote><p><strong>先说三条原则</strong></p><ol><li><strong>最终标签只来自人的判读</strong>（或你显式开启的、极少数情况下的模型自动判别）。医生标签、规则候选、模型候选在你判读之前都不是最终标签；浏览、保存、拖阈值都不会让它们转正。</li><li><strong>“没有标签”不等于“没有发作”。</strong> 只有你点了“审阅完成”（并且每个医生/人工候选都已判读、没有“不确定”）这条记录才算“无发作”，否则是“未知”。</li><li><strong>每一步改动都记在审计日志里</strong>（谁、何时、改了什么、当时模型轨道是否可见），随时可以撤销。因此动手前要先填<strong>操作者姓名</strong>。</li></ol></blockquote>
 <hr>
 <h2 id="h4">1. 安装与启动</h2>
 <p>开发机上已经准备好两个 Python 环境：</p>
 <table><tr><th>环境</th><th>位置</th><th>用途</th></tr><tr><td>主环境</td><td><code>eegstudio\.venv</code></td><td>界面、预处理、标注（numpy / scipy / PyQt6）</td></tr><tr><td>检测环境</td><td><code>eegstudio\envs\detect\.venv</code></td><td>自动模型（PyTorch，带 GPU）；主程序以子进程调用，不需要手动进入</td></tr></table>
+<p><strong>最省事：双击启动脚本</strong>（在 <code>eegstudio</code> 目录下）。</p>
+<table><tr><th>脚本</th><th>做什么</th></tr><tr><td><code>start_app.cmd [操作者姓名]</code></td><td>项目模式：打开 <code>out\ingest\records</code> 里已提取的 6 条真实记录（2 条 EEG + 4 条 sEEG 头皮导联），工作目录 <code>out\project_real</code>（这 6 条已经批量处理过）。窗口 1280×800</td></tr><tr><td><code>start_demo.cmd [操作者姓名]</code></td><td>单记录演示：真实记录的 10 分钟截取 + <strong>虚构</strong>的医生标记行（只用来试标注），工作目录 <code>out\demo_work</code>；第一次会自动生成截取</td></tr></table>
+<p>环境变量可以覆盖：<code>EEGSTUDIO_RECORDS</code>（记录文件夹）、<code>EEGSTUDIO_WORK</code>（工作目录）、<code>EEGSTUDIO_SIZE</code>（如 <code>1600x900</code>）。出错时窗口会停住显示原因。命令行等价写法如下。</p>
 <p>打开主窗口（需要一条已接入的头皮记录目录和一个工作目录）：</p>
-<pre><code>eegstudio app D:\...\records\DC0382IU --work D:\...\work\DC0382IU --operator 你的姓名</code></pre>
+<pre><code>eegstudio app D:\...\records\DC0382IU --work D:\...\work\DC0382IU --operator 你的姓名 --size 1280x800</code></pre>
 <p><code>eegstudio app</code> 后面可以是<strong>一条记录的目录</strong>（单记录；<code>--work</code> 就是这条记录的工作目录），也可以是<strong>一个装着很多记录的文件夹</strong>（项目；<code>--work</code> 是工作根目录，每条记录在里面有自己的子文件夹，窗口里多一页“① 记录”，见 3.1）。</p>
 <p>没有安装命令时可用 <code>.venv\Scripts\python.exe -m eegstudio.cli app ...</code>。工作目录会自动创建，里面保存参数、处理结果、检查项确认、标签与审计日志（见第 10 节）。窗口大小默认 1100×680，可以自行拉大。</p>
 <blockquote><p>图形后端：本机用 D3D11（默认适配器）。不要改成 OpenGL（曾在开发机上引起整屏变色）。</p></blockquote>
-<h2 id="h12">2. 数据安全约定</h2>
+<h2 id="h15">2. 数据安全约定</h2>
 <ul><li>原始数据（NAS 上的 <code>.EEG</code>、<code>d-example</code>、<code>DetectionModels</code>）<strong>只读</strong>，程序不会写入这些位置；所有输出都写到你指定的目录。</li><li>患者姓名、出生日期、编号<strong>不会</strong>被保存或输出；记录只保留一个不可逆的患者键。</li><li>自动模型权重只以 <code>weights_only=True</code> 加载，不会执行权重文件里的代码，也不会被复制进工程。DINO-EEG 的官方仓库没有许可证文件，只限本地研究使用。</li></ul>
 <hr>
-<h2 id="h15">3. ① 数据接入</h2>
+<h2 id="h18">3. ① 数据接入</h2>
 <p>日本光电 <code>.EEG</code> 文件直接读取（EEG 与 sEEG 分流，sEEG 文件里的头皮导联会被提取出来，sEEG 触点只登记、不复制）。</p>
 <pre><code>eegstudio ingest-survey  D:\NAS\5-6  --out plan.json
 eegstudio ingest-confirm plan.json  --by 你的姓名  --layout &lt;指纹&gt;        # 或 --all-defaults
 eegstudio ingest-extract plan.json  --out D:\...\records</code></pre>
 <ol><li><strong>survey</strong> 读头文件和 LOG/CMT/PNT 侧车文件，按通道布局分组（“布局指纹”），给出自动分类（头皮 / sEEG / EKG / 其他）。</li><li><strong>confirm</strong>：每种布局必须由<strong>具名的人</strong>确认后才会提取。<code>--layout</code> 可重复；<code>--all-defaults</code> 表示“明确接受全部自动建议”。需要把 EKG 等辅助通道一起提取时加 <code>--include-aux EKG</code>（与 <code>--layout</code> 同用）。</li><li><strong>extract</strong> 只提取已确认布局的头皮通道，写成 <code>eegstudio_scalp_v1</code> 记录（<code>signal.npy</code> 为 int16，另有 <code>meta.json</code>、<code>doctor_events.json</code>、<code>seeg_registry.json</code>、<code>done.json</code>），逐点核验；中断后可续跑（<code>.partial</code>）。<code>--only</code> 可限定记录，<code>--no-verify</code> 跳过核验（不建议）。</li><li>旧软件导出的原始 NPZ 包（如 P1/P3）可直接只读使用：<code>eegstudio ingest-legacy 包目录</code> 会给出摘要。</li></ol>
 <blockquote><p>目前布局确认只有命令行，没有图形界面。</p></blockquote>
-<h3 id="h20">3.1 记录页（①）与批量处理：EEG 与 sEEG 文件里的头皮导联放在一起</h3>
+<h3 id="h23">3.1 记录页（①）与批量处理：EEG 与 sEEG 文件里的头皮导联放在一起</h3>
 <p><img alt="记录页" src="img/记录页.png"></p>
 <p>NKT 文件夹里常常 <strong>EEG 文件和 sEEG 文件混在一起</strong>。sEEG 文件（2000 Hz）里带有头皮导联，提取之后和 EEG 记录（500 Hz）一样是“头皮记录”，所以放进同一个项目、同一张表、一次批量处理；只含 sEEG 触点的文件（没有头皮导联）只登记，不能处理（表里灰显）。</p>
 <pre><code>eegstudio project D:\...\records --work D:\...\work               # 列出记录、类型、处理状态、待确认项、标签状态
@@ -38,7 +41,7 @@ eegstudio batch   D:\...\records --work D:\...\work --jobs 3       # 批量处�
 eegstudio batch   D:\...\records --work D:\...\work --type seeg_with_scalp --force</code></pre>
 <ul><li><strong>类型与差别</strong>：表里用颜色区分类型；采样率不同（500 / 2000 Hz）由流水线自动处理，<strong>输出都是 250 Hz</strong>；sEEG 文件里的头皮导联通常没有 A1/A2（表里提示“无 A1/A2”，DINO-EEG 因此少 2 对双极导联）、参考方式不明。</li><li><strong>两类各有初始参数</strong>（项目文件 <code>work\project.json</code> 的 <code>profiles</code>，默认都是项目默认值，可以按类型改）；profile 只用于<strong>新建</strong>的工作目录，已被编辑过（有 <code>config.json</code>）的记录不会被覆盖。</li><li><strong>批量</strong>可断点续跑：结果已是最新的记录自动跳过（<code>--force</code> 重做）；某一条出错不会停下其他条，错误写进 <code>batch_report.json</code> 并显示在表里；<code>--jobs N</code> 并行处理 N 条（多进程）。界面里“批量处理未处理的记录”按钮、每行的“处理”和“打开”等价。批量只做处理，<strong>检查项仍需要你逐条确认</strong>（表里“待确认”列）。</li><li><strong>打开</strong>：点某行的“打开”，②预处理、③检查（含分析、判读、医生标记）都切换到这条记录；各自的参数、结果、标签、检测缓存都在它自己的工作子目录里，来回切换不会串。</li><li>实测（5-6 盘的 6 条 4 小时记录，2 条 EEG + 4 条 sEEG 文件头皮导联，并行 3 条）：全部 174 秒内处理完，0 失败；重复运行全部跳过。</li></ul>
 <hr>
-<h2 id="h26">4. ② 预处理页</h2>
+<h2 id="h29">4. ② 预处理页</h2>
 <p><img alt="参数错误提示" src="img/预处理页-参数错误.png"></p>
 <p>左侧是步骤列表（状态点：红＝参数有错、黄＝有待人工确认的检查项、绿＝已确认、灰＝关闭），右侧是所选步骤的卡片。</p>
 <table><tr><th>卡片</th><th>做什么</th><th>默认显示的关键参数</th></tr><tr><td>① 坏道质量掩码</td><td>只产生掩码（无效/未知/疑似），不改信号</td><td>幅值上限、最低通道相关、工频占比上限</td></tr><tr><td>② 坏道置零 / 插值</td><td>被掩码的通道置零，或用同一时刻相邻好通道插值</td><td>是否插值</td></tr><tr><td>③ 高通 + 工频陷波</td><td>因果高通 + 陷波</td><td>高通截止、工频（50/60/不陷波）</td></tr><tr><td>④ 去伪迹（ASR）</td><td>可选；用过去的干净数据校准</td><td>重构阈值（开关在卡片右上角）</td></tr><tr><td>⑤ 重参考</td><td>保留系统参考 / 平均参考 / 稳健平均参考（因果）</td><td>参考方式</td></tr><tr><td>⑥ 低通 + 降采样</td><td>抗混叠低通 + 整数倍降采样</td><td>输出采样率、低通通带边</td></tr><tr><td>⑦ 残余复检</td><td>对最终信号再检测一轮</td><td>（仅高级参数）</td></tr></table>
@@ -51,68 +54,68 @@ eegstudio batch   D:\...\records --work D:\...\work --type seeg_with_scalp --for
 <p>“<strong>与上一步对比 ▸</strong>”会直接跳到③检查页并把 A/B 两个窗格设成这一步与上一步。</p>
 <p>命令行等价：<code>eegstudio process 记录目录 --out 目录 [--reference preserve|average|robust] [--asr] [--interpolate] [--channels core19|all]</code>（只做处理，不带检查项和确认）。</p>
 <hr>
-<h2 id="h39">5. ③ 检查页（波形）</h2>
+<h2 id="h42">5. ③ 检查页（波形）</h2>
 <p><img alt="整段 4 小时记录" src="img/检查页-整段.png"></p>
 <p>所有通道<strong>一屏显示，不翻页</strong>；缩放没有死上限（几个采样点到整段记录），整段 4 小时的刷新约 16 ms。</p>
-<h3 id="h42">5.1 鼠标与触控板</h3>
+<h3 id="h45">5.1 鼠标与触控板</h3>
 <table><tr><th>操作</th><th>鼠标</th><th>触控板</th></tr><tr><td>缩放时间</td><td><strong>Ctrl + 滚轮</strong>（以鼠标处为中心）</td><td>双指捏合</td></tr><tr><td>左右平移</td><td>Shift + 滚轮；浏览模式下左键拖动；←/→ 键</td><td>双指左右滑</td></tr><tr><td>调幅值</td><td><strong>Alt + 滚轮</strong>（Windows 上 Alt 会让滚轮变成水平滚动，程序已处理）</td><td>Alt + 双指上下</td></tr><tr><td>放置游标</td><td>单击波形</td><td>同左</td></tr><tr><td>框选</td><td>“分析/框选”或“标注”模式下拖动</td><td>同左</td></tr></table>
 <blockquote><p>触控板手势<strong>尚未在真实触控板上验证</strong>（开发时只有鼠标），请在笔记本上试用后反馈。普通滚轮（不按修饰键）目前没有动作：所有通道已经在同一屏里，没有需要上下滚动的内容。</p></blockquote>
-<h3 id="h45">5.2 顶部工具栏</h3>
+<h3 id="h48">5.2 顶部工具栏</h3>
 <ul><li><strong>单窗 / 左右分屏 / 叠加 / 差值</strong>：分屏是 A、B 两个窗格；叠加是两个步骤画在同一窗格（两种颜色）；差值是第二窗格显示 A−B（采样率不同会提示无法相减）。</li><li><strong>A / B 下拉框</strong>：选看哪一步——S0 原始、S1 质量（掩码为叠加层）、S2 修复、S3 高通+陷波、S4 ASR（若启用）、S5 重参考（若启用）、S6 低通+降采样、S7 最终。</li><li><strong>对比上一步</strong>：把 A、B 设为 B 的前一步与 B。</li><li><strong>时间联动 / 光标联动 / 幅值联动</strong>：分屏时三项<strong>各自独立</strong>开关。</li><li><strong>导联</strong>：原样 / 平均参考 / 双极（双香蕉）/ ICA 成分 / ICA 去除后（后两项见 6.3）。<strong>显示滤波</strong>：预设带通与陷波，<strong>只作用于当前窗口，不写入数据</strong>（零相位，状态栏会标明）。</li><li><strong>坏段</strong>：原样 / 置零 / 隐藏被掩码的区段。<strong>显示掩码</strong>：开关掩码色块。<strong>自动增益</strong>：按“偏离基线的中位数 ×2.5”定标，少量巨大伪迹不会压扁其他通道；每通道另有 ＋/− 调节。</li><li><strong>浏览 / 标注 / 分析·框选</strong>：三种工具，状态栏常显。<strong>全程</strong>：回到整段。</li></ul>
 <blockquote><p>步骤快照（S2–S6）由流水线按需计算，窗口一般限 5 分钟以内；更长时窗格会提示“放大到 5 分钟以内”。切换到尚未算好的步骤时先显示“正在计算…”，算好自动刷新。</p></blockquote>
-<h3 id="h48">5.3 坏道掩码</h3>
+<h3 id="h51">5.3 坏道掩码</h3>
 <p><img alt="分屏对比 S0 | S3" src="img/检查页-分屏对比.png"></p>
 <p>被掩码的区段在对应通道的行里铺成色块（红＝无效，灰＝未知，黄＝疑似，蓝＝重构），不会盖住波形。右侧抽屉“<strong>坏道</strong>”页是清单：每行一段，可“跳转”；确认是误报就点“<strong>不是坏段</strong>”（需要操作者姓名）。这些决定记为“覆盖”，带人名和时间保存在结果目录里。底部概览条的红色浓度表示同一时刻被掩码的通道比例。</p>
-<h3 id="h51">5.4 右侧抽屉的四个页签</h3>
+<h3 id="h54">5.4 右侧抽屉的四个页签</h3>
 <p>坏道 · 通道（显隐/独显/单通道增益、临床顺序或文件顺序）· 分析 · 判读 · <strong>医生</strong>（医生的标记点列表，见 7.0）。</p>
-<h3 id="h53">5.5 键盘</h3>
+<h3 id="h56">5.5 键盘</h3>
 <table><tr><th>键</th><th>功能</th></tr><tr><td>← / →</td><td>平移 10 %</td></tr><tr><td>+ / −</td><td>放大 / 缩小</td></tr><tr><td>Home</td><td>回到整段</td></tr><tr><td><code>{</code> <code>}</code>（Shift + <code>[</code> <code>]</code>）</td><td>上 / 下一个坏段</td></tr><tr><td><code>[</code> <code>]</code></td><td>上 / 下一个待判读候选</td></tr><tr><td>S / E</td><td>在游标处放起点 / 终点（见第 7 节）</td></tr><tr><td><code>,</code> <code>.</code></td><td>上 / 下一个医生标记（见 7.0）</td></tr><tr><td>Ctrl+Z / Ctrl+Y</td><td>撤销 / 重做标签操作</td></tr></table>
 <hr>
-<h2 id="h56">6. 分析（选区 PSD、时频、频谱概览、ICA）</h2>
-<h3 id="h57">6.1 选区分析</h3>
+<h2 id="h59">6. 分析（选区 PSD、时频、频谱概览、ICA）</h2>
+<h3 id="h60">6.1 选区分析</h3>
 <p><img alt="PSD 与时频" src="img/分析-PSD与时频.png"></p>
 <p>“分析/框选”工具下拖出一段（2 s – 5 min），右侧自动打开“分析”页（无选区时用当前视图）。内容：Welch PSD（A 青、B 橙叠加）、两侧各自的时频图（对数功率，图题标出 dB 范围）、频带功率表（δ 0.5–4、θ 4–8、α 8–13、β 13–30、γ 30–70，单位 dB re 1 µV²）、RMS、工频占比，并给出 B−A。窗长（1/2/4/8 s）、上限频率、通道可选。</p>
 <p>要点：分析用各步骤<strong>原样的信号（含当前导联）</strong>，<strong>不含显示滤波</strong>；被坏道掩码覆盖超过 20 % 的通道不计入平均，页内会注明。</p>
-<h3 id="h61">6.2 全程频谱概览</h3>
+<h3 id="h64">6.2 全程频谱概览</h3>
 <p>“计算全程频谱概览”把整段分成 400 份，每份取 8 s 摘录算频带功率，每个频带单独着色显示在概览条上方。这是<strong>概览，不是连续测量</strong>；结果缓存，二次打开很快。</p>
-<h3 id="h63">6.3 ICA（简易，回顾性：仅显示、不保存）</h3>
+<h3 id="h66">6.3 ICA（简易，回顾性：仅显示、不保存）</h3>
 <p><img alt="ICA 成分与头皮图" src="img/ICA-成分.png"></p>
 <p>用来辅助看波形和标签，<strong>不参与任何处理，也不写入任何文件</strong>。</p>
 <ol><li>先在 A 窗格选好信号（建议选<strong>最终 S7</strong>或 S3，坏段已处理、漂移已去除），在“分析/框选”下框选 <strong>20 秒 – 5 分钟</strong>。</li><li>分析页底部点“<strong>对选区做 ICA</strong>”（通常 1–2 秒）。每个成分显示头皮分布图、所占方差、峰度、频谱特征和一个<strong>粗略提示</strong>（疑似眼动 / 肌电 / 工频 / 脉冲心电 / 脑电样）。提示只是按头皮分布和频谱的规则，<strong>请对照波形自己判断</strong>。</li><li>“<strong>看成分</strong>”：波形区改显示 IC1…ICn（每个成分按 10 µV/SD 缩放，单位是任意的，只看形状和时间）。勾选某些成分的“去除”，再点“<strong>看去除后</strong>”：显示去掉这些成分后的头皮通道；“回到原样”恢复；“丢弃”清除模型。</li><li>状态栏会写明“回顾性，仅显示，不保存”。ICA 使用整段选区（包括“未来”的样本），因此不能用来产生任何要保存的信号。被掩码的通道不参与拟合，去除成分时原样通过。</li></ol>
 <hr>
-<h2 id="h68">7. ④ 标注与判读</h2>
+<h2 id="h71">7. ④ 标注与判读</h2>
 <p><img alt="医生候选" src="img/判读-医生候选.png"></p>
 <p>四条轨道（可分别看）：<strong>医生</strong>（LOG 里的标记点，画成竖线，只读，见 7.0）、<strong>模型</strong>（自动检测器的候选，只读）、<strong>人工</strong>（你自己的草稿，可编辑）、<strong>最终</strong>（判读结果）。波形上方四条泳道：医生是竖线，其余显示色块（有起止）或旗标（单端）；外观表示状态：较浅＝待判读，实色＝已接受，很淡＝已拒绝/内部标签无效，黄边＝不确定，黑框＝当前选中，⚙＝模型自动。</p>
-<h3 id="h71">7.0 医生标记（竖线）与医生列表</h3>
+<h3 id="h74">7.0 医生标记（竖线）与医生列表</h3>
 <p><img alt="医生标记" src="img/医生标记.png"></p>
 <p>医生写的是<strong>标记点</strong>（LOG 里的一行行文字），不是明确的起止段，所以医生轨道<strong>不画色块，只画竖线</strong>：每条标记一根线，线上写文字，<strong>颜色是自动判断的类别</strong>（真实数据 5-6 盘 374 个文件、11539 行、2098 种不同文字归纳出来的）：</p>
 <table><tr><th>类别</th><th>例子</th><th>默认</th></tr><tr><td>发作起点词（红）</td><td><code>Sezure--on</code>、<code>Seizure</code>、<code>EEGs</code>、<code>Ss</code>、<code>SA…</code>、癫痫/发作</td><td>显示</td></tr><tr><td>终点词（棕）</td><td><code>end</code>、<code>--End</code>、<code>over</code>、<code>--OFF</code>、<code>epc</code></td><td>显示</td></tr><tr><td>通用起点（橙）</td><td><code>start</code>、<code>Start：…</code></td><td>显示</td></tr><tr><td>发作间期放电/HFO（紫）</td><td><code>IIDa</code>、<code>IIDs</code>、<code>IEDa</code>、<code>SW</code>、<code>HFOs</code></td><td>显示</td></tr><tr><td>快活动 β（青）</td><td><code>β</code></td><td>显示</td></tr><tr><td>背景/状态（绿）</td><td><code>Background</code>、<code>Asleep</code>、<code>Eyes closed</code>、<code>Stage 3</code></td><td>显示</td></tr><tr><td>事件键/备注（粉）</td><td><code>Event</code>、<code>P_COMMENT</code></td><td>显示</td></tr><tr><td>触点/脑区标注、临床描述、伪迹、其他</td><td><code>A&#x27;H&#x27;E&#x27;</code>、<code>N&#x27;7-9</code>、中文描述、<code>Artifact</code>、<code>L</code>、<code>CS</code></td><td>显示</td></tr><tr><td>电刺激（蓝）</td><td><code>Stim Start A&#x27;5-A&#x27;6 2.0 mA</code></td><td><strong>隐藏</strong>（数量很多，需要时勾上）</td></tr><tr><td>设备/系统（灰）</td><td><code>RESET ON/OFF</code>、<code>REC START…</code>、<code>MARK ON/OFF</code>、<code>A1+A2 OFF</code></td><td><strong>隐藏</strong></td></tr></table>
 <blockquote><p><code>L</code>、<code>CS</code>、<code>--G</code>、<code>--T</code> 这类短标记的含义我没有擅自解释，归在“其他”；如果你告诉我它们的含义可以单独成类。类别规则保存在该记录的 <code>labels\labels.json</code>（<code>rules.categories</code>），可以改。</p></blockquote>
 <p><strong>医生页签</strong>（右侧抽屉第 5 个）：</p>
 <ul><li>上方是类别勾选（带颜色和条数，只列出这条记录里有的类别）、“仅当前视图”、搜索框、◀ / ▶ 按钮（快捷键 <code>,</code> <code>.</code>）。</li><li>列表每行：时间、文字、类别；属于判读候选的（发作起点词/终点词）还显示候选状态。</li><li><strong>列表 → 波形</strong>：点一行，波形跳到该标记（视图宽于 2 分钟时自动缩到 2 分钟）并把游标放在标记上。<strong>波形 → 列表</strong>：点泳道里的小竖线，列表高亮并滚动到对应行，检查器显示它。</li><li>标记很密时（视图里超过 60 条），只有“发作起点词/终点词/通用起点”的线穿过波形，其余仍显示在泳道里，避免把波形盖住；被选中的标记总是穿过波形。</li><li>“发作起点词/终点词”同时是<strong>判读候选</strong>（7.2）；其余类别只是信息，不能“接受为最终”。</li></ul>
-<h3 id="h78">7.1 医生标签的自动识别（判读候选）</h3>
+<h3 id="h81">7.1 医生标签的自动识别（判读候选）</h3>
 <p>规则沿用旧软件：起点词 <code>SA…</code>、<code>seizure/sezure</code>、<code>癫痫/发作</code>，<strong>新增</strong> <code>EEGs</code>、<code>Ss</code>（整词、不分大小写，因此 <code>SS</code>/<code>ss</code> 也会命中，作为候选可以接受）；含终点词（<code>epc</code>、<code>end</code>）的行按终点处理，所以 <code>EEGS end</code> 是终点；含 <code>? 疑似 可能 无发作 未见 history no not…</code> 标为疑似。自动配对要求：两个起点之间恰有一个终点、相距 ≤ 600 s、不跨停采。其余成为“单起点”或“单终点”候选。规则版本随标签保存。</p>
-<h3 id="h80">7.2 判读队列与检查器（“判读”页签）</h3>
+<h3 id="h83">7.2 判读队列与检查器（“判读”页签）</h3>
 <p><img alt="检查器" src="img/判读-检查器.png"></p>
 <ul><li><strong>队列</strong>：医生/模型/人工三类候选合成一张表，可按轨道过滤、按时间或分数排序；<code>[</code> <code>]</code> 或“◀ [ / ] ▶”在待判读之间跳；点一行跳到该处并选中。</li><li><strong>检查器</strong>：起/止用 <code>时:分:秒.秒</code>（也可直接输入秒数）；可先改边界再点“<strong>接受为最终</strong>”，或“<strong>拒绝</strong>”“<strong>不确定</strong>”“恢复待判读”，备注可选。</li><li><strong>人工草稿</strong>：在“标注”模式下拖出一段即得草稿；选中后在波形上<strong>拖动边缘把手</strong>改边界，或用“起/止=游标”“±0.5 s”“保存边界”；<code>S</code>/<code>E</code> 键在游标处放起点/终点（E 会补全最近的单起点草稿）。时间落在采样网格上。</li><li><strong>手动配对</strong>：选中一个单起点候选，点“与下一个终点配对”（要求终点晚于起点、不跨停采、两端都还没属于某个最终事件）；配对后落在区间里的医生标签显示为“内部标签（无效）”，撤销配对即恢复。最终事件可“取消配对”（拆成单起点和单终点，之后规则刷新也不会改动）、单起点可补终点。</li><li><strong>最终事件</strong>列表可跳转；“撤销这条最终事件”会把来源候选恢复为待判读。</li></ul>
-<h3 id="h83">7.3 审计、撤销与审阅完成</h3>
+<h3 id="h86">7.3 审计、撤销与审阅完成</h3>
 <ul><li><strong>每一步都需要操作者姓名</strong>，否则被拒绝。审计日志追加写入（时间、操作者、动作、前后值、<strong>判读时模型轨道是否可见</strong>），页面底部显示最近 40 条；文件见第 10 节。</li><li><strong>撤销/重做</strong>（按钮或 Ctrl+Z/Ctrl+Y）本身也记入日志，重新打开后撤销栈从日志重建。</li><li><strong>审阅完成</strong>：勾选前所有医生/人工候选必须已有决定。记录状态：<strong>有发作</strong>（至少一个最终事件）/ <strong>无发作</strong>（审阅完成、没有最终事件、没有“不确定”）/ <strong>未知</strong>（其他）。状态条常显。</li><li><strong>盲评</strong>：隐藏模型轨道和模型候选，先自己判读，再取消盲评对照；日志记录每次决定时模型是否可见。</li></ul>
-<h3 id="h85">7.4 模型自动判别（默认关闭）</h3>
+<h3 id="h88">7.4 模型自动判别（默认关闭）</h3>
 <p>“允许模型自动判别”需要你勾选并设置置信阈值（0.5–1.0），并且只处理分数达标、<strong>至少 3 个通道支持</strong>的事件。通过的事件成为最终事件，标 <code>decision_source = model_auto</code>，带模型名/版本/阈值/权重哈希和 ⚙ 徽标；数据集导出时应单独统计、可一键排除。人工修改任何一条，它就变成人工判读（并保留“由模型自动修改而来”的痕迹）。关闭开关后不再自动判别；已产生的不会被删除，需要你逐条处理。“极少数情况”的具体条件由你以后定义。</p>
 <hr>
-<h2 id="h88">8. 自动模型（候选提议器）</h2>
+<h2 id="h91">8. 自动模型（候选提议器）</h2>
 <p>“判读”页签下半部分。模型只提议候选，<strong>从不自动变成最终标签</strong>。</p>
 <ol><li>选检测器（<strong>EventNet</strong> 或 <strong>DINO-EEG</strong>），点“<strong>扫描全程</strong>”（后台、可取消，已完成的分块保留、下次继续）或先框选再“<strong>扫描选区</strong>”（前后各带 30 s 上下文）。第一次启动检测环境和加载模型要几十秒；EventNet 4 小时记录约几秒（GPU），DINO-EEG 约 1–2 分钟。</li><li>扫描只做一次：结果按“模型版本 + 权重哈希 + 参数 + 数据指纹 + 范围”缓存。<strong>拖动阈值和“最少通道”滑块实时刷新模型轨道，不重新计算。</strong>DINO-EEG 的“支持通道数”是有效的过滤手段。</li><li>检测器有自己的输入分支：从原始记录读取微伏信号，套用质量掩码，由适配器自己做滤波/重采样/导联（EventNet：不滤波、未掩码通道的共同平均、256 Hz；DINO-EEG：50 Hz 陷波+0.1–70 Hz、200 Hz、TCP 双极）；<strong>不使用</strong>归档的最终信号。</li></ol>
 <p>参考成绩（P1/P3 已审核发作，16 条 4 小时记录、14 个事件，仅供量级参考；样本只有 2 名患者，旧标注本身也可能不准）：</p>
 <table><tr><th>设置</th><th>灵敏度</th><th>误报 / 24 h</th></tr><tr><td>EventNet 阈值 0.44</td><td>0.36</td><td>20</td></tr><tr><td>DINO-EEG 阈值 0.37，≥1 通道</td><td>0.93</td><td>48</td></tr><tr><td>DINO-EEG 阈值 0.37，≥3 通道</td><td>0.50</td><td>9.8</td></tr><tr><td>DINO-EEG 阈值 0.50，≥3 通道</td><td>0.36</td><td>1.9</td></tr></table>
 <p>命令行：<code>eegstudio scan 记录目录 --detector EventNet|DINO-EEG --cache 缓存目录 [--masks fitted.json] [--start 秒 --end 秒] [--threshold 0.44] [--min-channels 3]</code>。</p>
 <hr>
-<h2 id="h95">9. 消融台（比较方法与步骤顺序）</h2>
+<h2 id="h98">9. 消融台（比较方法与步骤顺序）</h2>
 <pre><code>eegstudio ablate 记录目录 --out 目录 --start 3000 --seconds 600 --event 300,360 [--variants plain,interp,full]</code></pre>
 <p>对同一段数据运行多个变体（插值、平均/稳健参考、ASR 阈值、高通 1 Hz、不陷波、三种步骤顺序），输出 <code>report.md</code> 和 <code>bench.json</code>。指标：<strong>事件保留比</strong>（事件窗内 1–30 Hz RMS 对参考）、<strong>对照保留比</strong>（远离标签的对照窗）、<strong>保留指数</strong>（两者之比，明显小于 1 说明更多地削弱了发作段）、与参考的相对差。<code>--event</code> 只用来放置事件窗，不会产生标签。<code>--variants</code> 必须包含 <code>plain</code>（其他变体的参考）。</p>
 <p>首次实验（4 个已审核发作 + 2 段坏道最多的窗口，详见 <code>docs/p5_ablation_report.md</code>）：参考方式影响最大；修复与高通的先后几乎无影响；<strong>重参考放在 ASR 之前会削弱发作段</strong>；因此保持默认顺序、ASR 默认关闭。</p>
 <hr>
-<h2 id="h100">10. 工作目录里有什么</h2>
+<h2 id="h103">10. 工作目录里有什么</h2>
 <pre><code>&lt;work&gt;/
   config.json            预处理卡片上的参数表（当前）
   current.json           哪一次运行是当前结果
@@ -124,9 +127,9 @@ eegstudio batch   D:\...\records --work D:\...\work --type seeg_with_scalp --for
   detections/&lt;键&gt;/       模型扫描缓存（meta.json、chunk_*.json、done.json）及 last_scan.json</code></pre>
 <ul><li>标签是<strong>侧车文件</strong>：增删改标签不重算信号。</li><li>ICA 不产生任何文件。</li></ul>
 <hr>
-<h2 id="h104">11. 常见问题</h2>
+<h2 id="h107">11. 常见问题</h2>
 <table><tr><th>现象</th><th>处理</th></tr><tr><td>窗口里“正在计算…”很久</td><td>步骤快照要在后台算；放大到 5 分钟以内再看，或等一会儿</td></tr><tr><td>点“运行”没反应</td><td>看红色错误/顶部提示；有参数错误时不能运行</td></tr><tr><td>接受/确认被拒绝</td><td>没有填操作者姓名</td></tr><tr><td>“审阅完成”勾不上</td><td>还有待判读的医生/人工候选；先判读完</td></tr><tr><td>模型扫描失败</td><td>提示里有原因；多数是检测环境缺失（<code>envs\detect</code>）或显存不足；缓存了的分块下次不会重做</td></tr><tr><td>进程无提示退出（Windows 退出码 <code>0xC0000409</code>）</td><td>曾由界面属性读取文件时撞上后台写入引起，已修复；如再遇到请保留日志反馈</td></tr><tr><td>屏幕变色/卡顿</td><td>不要用 OpenGL；窗口保持小尺寸，用默认 D3D11</td></tr></table>
-<h2 id="h106">12. 已知限制与尚未实现</h2>
+<h2 id="h109">12. 已知限制与尚未实现</h2>
 <ul><li>⑤ <strong>归档/数据集页</strong>尚未实现（计划中）；布局确认目前只有命令行；打包与安装程序暂缓；项目的类型 profile 目前只能改 <code>project.json</code>，没有界面。</li><li><strong>触控板手势未验证</strong>；Shift 临时取消吸附未做。</li><li>查看器里对坏段的“覆盖”按结果目录保存，<strong>还没有回流到流水线重新计算</strong>。界面上目前只有“不是坏段”，没有“把这段标为坏段”的按钮（后台已支持，界面待补）。</li><li>SeizureTransformer（权重缺失）、EEGNet 和基础模型未接入；sEEG 的专门流程尚未设计，目前只登记。</li><li>sEEG 文件里头皮导联的增益沿用 EEG 的系数（EEG 类型文件已逐点核验，sEEG 类型未核验）。</li><li>自动模型的评估只在 P1/P3 上做过，样本很小，不能当作性能结论。</li></ul>
 <p>*更详细的设计与发现见 <code>prep\PLAN_REFACTOR.md</code> 与 <code>docs\p0_findings.md</code> … <code>docs\p6_p7_findings.md</code>。*</p>
 </body></html>

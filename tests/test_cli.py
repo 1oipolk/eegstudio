@@ -61,3 +61,13 @@ def test_ablate_writes_a_report(root, tmp_path, capsys):
     md = (out / "report.md").read_text(encoding="utf-8")
     assert "| interp |" in md and "| full:hp→repair |" in md and (out / "bench.json").exists()
     assert main(["ablate", str(tmp_path / "rec" / "EEGREC"), "--out", str(out), "--variants", "interp"]) == 2  # no reference variant
+
+
+def test_window_size_argument():
+    import argparse
+
+    from eegstudio.cli import parse_size
+    assert parse_size("1280x800") == (1280, 800) and parse_size("1100X680") == (1100, 680)
+    for bad in ("1280", "axb", "100x100", "9000x9000", "1280x"):
+        with pytest.raises(argparse.ArgumentTypeError):
+            parse_size(bad)
