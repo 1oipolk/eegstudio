@@ -199,8 +199,9 @@ def main():
     labels.flagAtCursor("start")
     check("flagging a seizure start is refused on the timeline (with the reason)", "单个记录" in be._status and not labels.store.state["drafts"], be._status)
     be._status = ""
+    be.vm.set_selection(tl.segments[0].end - 5.0, tl.segments[1].offset + 5.0)  # a box across the boundary of two records
     analysis.run()
-    check("so is the spectral analysis", "单个记录" in be._status, be._status)
+    check("a spectral analysis over several records is refused (a span inside one record is fine)", "跨了记录边界" in be._status, be._status)
     be._status = ""
     be._operator = "tester"
     be.vm.set_selection(None)

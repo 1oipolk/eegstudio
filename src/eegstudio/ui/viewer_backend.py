@@ -3,7 +3,7 @@ step-snapshot computations on a worker thread (the view shows "正在计算…" 
 from __future__ import annotations
 
 import numpy as np
-from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtProperty, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QObject, QRunnable, QThreadPool, QTimer, pyqtProperty, pyqtSignal, pyqtSlot
 
 from ..viewer_core import quality_view as qv
 from ..viewer_core.viewmodel import MODES, TRACK_NAMES, ViewModel
@@ -16,19 +16,34 @@ ROW_HEIGHTS = ["自适应", "24", "32", "40", "56", "80", "120"]
 BAD_DISPLAY = {"原样": "as_is", "置零": "zero", "隐藏": "hide"}
 
 
-def record_only(what: str):
+def record_only(what: str, span_ok: bool = False, then: str = ""):
     """For slots of the other backends that decide or analyse something: on the timeline they say so (via the viewer's status line) and do nothing.
+    ``span_ok``: fine on the timeline when the span lies inside one record. ``then``: instead of refusing, ask the application to open the record that holds the
+    span and do it there (e.g. a label drafted from a box drawn on the timeline).
     Put it below ``@pyqtSlot``; the owner needs a ``viewer`` attribute."""
     import functools
 
     def deco(fn):
         @functools.wraps(fn)
         def wrapper(self, *a, **k):
-            if self.viewer.timeline_blocked(what):
+            if then and self.viewer.scope == "timeline":
+                self.viewer.request_record_action(then)
+                return None
+            if self.viewer.timeline_blocked(what, span_ok):
                 return None
             return fn(self, *a, **k)
         return wrapper
     return deco
+
+
+MASK_STATUSES = ("invalid", "unknown", "suspect", "reconstructed")
+# What a drag on the waveform does belongs to the drawer page that is open (the scene): bad stretches -> box a time span, analysis -> box and analyse,
+# judging -> box and draft a label, everything else -> move. Panning is always possible on the time axis, with Shift+drag, Shift+wheel and the arrow keys.
+TOOL_HINTS = {"browse": "拖动：平移", "badbox": "拖动：框选时间段（标坏段）· Shift+拖动平移", "analysis": "拖动：框选并分析 · Shift+拖动平移",
+              "annotate": "拖动：框选并起草标签 · Shift+拖动平移"}
+TAB_TOOLS = {0: "badbox", 1: "browse", 2: "analysis", 3: "annotate", 4: "browse", 5: "browse", 6: "browse"}
+LANE_H = 14  # px of one label lane (the same number as in Viewer.qml)
+DENSE_LABELS = 40  # more labels than this in view: drawn as rectangles in scene-graph items instead of one QML item each (and picked by position)
 
 
 class _Done(QObject):
@@ -57,6 +72,7 @@ class ViewerBackend(QObject):
     channelsChanged = pyqtSignal()
     stateChanged = pyqtSignal()
     selectionChanged = pyqtSignal()
+    labelPicked = pyqtSignal(str)  # a label drawn densely was clicked
     overridesChanged = pyqtSignal()  # the person marked a stretch bad / not bad: the preview and the results depend on it
     openRecordAt = pyqtSignal(str, float, str)  # (record id, time inside that record, mark id): the person picked a mark of another record on the timeline
 
@@ -64,6 +80,12 @@ class ViewerBackend(QObject):
         super().__init__()
         self.vm, self._steps = vm, steps
         self.items: list[list] = []
+        self.mask_items: list = []
+        self.overview_item = None
+        self._ov_sig = None
+        self.lane_items: list = []  # per pane: (items in the label lanes, items over the plot) for densely drawn labels
+        self._dense: list = [None, None]
+        self._scheduled = False
         self._pane_info: list = []
         self._overview: dict = {}
         self._bad: list = []
@@ -86,6 +108,7 @@ class ViewerBackend(QObject):
         self._bad = self._bad_rows()
         self._scroll = dict(visible=False, pos=0.0, size=1.0)
         self._vertical = False
+        self._tab = None  # the open drawer page (None: not told yet)
         self._locked: list[str] = []  # stages that do not exist yet (step-by-step preprocessing): shown, but not selectable
         self._scope = "record"  # "timeline": all records of the patient in one view (look and navigate only; deciding and analysing are done inside one record)
 
@@ -93,6 +116,8 @@ class ViewerBackend(QObject):
         """Show another state (e.g. after a new processing run) in the same window. ``base_masks``: the quality masks WITHOUT the person's decisions (the pipeline's
         masks already contain them; they are kept apart so a decision can be taken back)."""
         self.vm, self._steps = vm, steps
+        if self._tab is not None:
+            vm.tool = TAB_TOOLS.get(self._tab, "browse")  # (a new state keeps the tool of the open page)
         self._locked = []
         self.original_masks = qv.apply_overrides(list(vm.masks_raw if base_masks is None else base_masks), [])
         vm.masks_raw = list(self.original_masks)
@@ -202,13 +227,34 @@ class ViewerBackend(QObject):
         self._scope = scope if scope in ("record", "timeline") else "record"
         self.stateChanged.emit()
 
-    def timeline_blocked(self, what: str = "这个操作") -> bool:
-        """In the timeline nothing is decided or analysed (a decision belongs to one record): say so instead of acting."""
+    def span_record(self):
+        """The record that holds the whole selection (else the whole view) on the timeline, or None when it crosses a boundary or lies in a gap."""
+        vm = self.vm
+        a, b = vm.selection if vm.selection is not None else (vm.vp(0).t0, vm.vp(0).t1)
+        tl = vm.timeline
+        sa, sb = tl.locate(a)[0], tl.locate(max(a, b - 1e-6))[0]
+        return sa if sa is not None and sa is sb else None
+
+    def timeline_blocked(self, what: str = "这个操作", span_ok: bool = False) -> bool:
+        """In the timeline decisions are not taken (a decision belongs to one record): say so instead of acting. ``span_ok``: an analysis of a span that lies inside ONE
+        record is fine on the timeline."""
         if self._scope != "timeline":
             return False
-        self._status = f"{what}要在单个记录里做：点波形上的标记或“进入此记录”，或切到“当前记录”"
+        if span_ok and self.span_record() is not None:
+            return False
+        self._status = (f"{what}的范围跨了记录边界或落在间隔里：请在单个记录内框选" if span_ok else
+                        f"{what}要在单个记录里做：点波形上的标记或“进入此记录”，或切到“当前记录”")
         self.statusChanged.emit()
         return True
+
+    recordActionRequested = pyqtSignal(str)  # "draft": the person drew a span for a label on the timeline: the application opens the record that holds it
+
+    def request_record_action(self, action: str) -> None:
+        if self._scope == "timeline":
+            if self.span_record() is None:
+                self.timeline_blocked("起草标签", span_ok=True)
+                return
+            self.recordActionRequested.emit(action)
 
     @pyqtProperty("QVariantMap", notify=stateChanged)
     def timelineInfo(self):
@@ -241,7 +287,7 @@ class ViewerBackend(QObject):
         """Centre on a time (timeline seconds) and put the cursor there (a mark of the list)."""
         self.vm.jump_to(t)
         self.vm.cursor = t
-        self.refresh()
+        self.schedule()
 
     @pyqtSlot(str)
     def pickMark(self, mark_id):
@@ -264,6 +310,12 @@ class ViewerBackend(QObject):
         self._vertical = bool(on)
         self.stateChanged.emit()
         self.refresh()
+
+    @pyqtSlot(int)
+    def setTabTool(self, tab):
+        """The drawer page that is open decides what a drag on the waveform does."""
+        self._tab = tab
+        self.setTool(TAB_TOOLS.get(tab, "browse"))
 
     @pyqtProperty(str, notify=stateChanged)
     def tool(self):
@@ -307,6 +359,134 @@ class ViewerBackend(QObject):
         rows = qv.bad_list(self.vm.masks_raw, statuses=("invalid",))  # warm-up / recovery states are processing facts, not decisions for a person
         return [dict(r, statusName=qv.STATUS_NAMES.get(r["status"], r["status"]), color=qv.STATUS_COLORS.get(r["status"], "#667789")) for r in rows]
 
+    def set_mask_items(self, items: list, lane_items: list | None = None, overview_item=None) -> None:
+        self.mask_items = items
+        self.lane_items = lane_items or []
+        self.overview_item = overview_item
+        self._ov_sig = None
+        if overview_item is not None:
+            overview_item.normalized = True
+            overview_item.widthChanged.connect(overview_item.update)
+        self.refresh()
+
+    def _draw_overview(self, ov: dict) -> None:
+        """Mask density, label blocks and record blocks of the overview bar in ONE scene-graph item, rebuilt only when they changed (the view box and the cursor move
+        at every frame, these do not; a few hundred QML rectangles recreated per frame cost 16 ms)."""
+        it = self.overview_item
+        if it is None:
+            return
+        d = ov["density"]
+        bins = ov["bins"]
+        sig = (d.tobytes(), tuple((b["x0"], b["x1"], b["lane"], b["color"], b["flag"]) for b in ov["labels"]), tuple((r["x0"], r["x1"], r["kind"]) for r in ov.get("records", [])))
+        if sig == self._ov_sig:
+            return
+        self._ov_sig = sig
+        rects: dict[str, list] = {}
+        colors: dict[str, tuple] = {}
+        for i in np.flatnonzero(d > 0):
+            a = float(min(1.0, d[i] * 3 + 0.15))
+            k = f"d{int(a * 6)}"  # density in a few opacity steps: few nodes
+            rects.setdefault(k, []).append((i / bins, 0.0, 1.0 / bins, 18.0, 1.0))
+            colors[k] = ("#d0364a", round(int(a * 6) / 6 + 0.08, 2))
+        for j, r in enumerate(ov.get("records", [])):
+            k = "gap" if r["kind"] == "gap" else f"rec{j % 2}"
+            rects.setdefault(k, []).append((r["x0"], 39.0, r["x1"] - r["x0"], 5.0, 1.0))
+            colors[k] = ("#e0a020" if k == "gap" else "#7fb0c2" if k == "rec1" else "#8cc08a", 1.0)
+        for b in ov["labels"]:
+            k = "l" + b["color"]
+            rects.setdefault(k, []).append((b["x0"], 20.0 + b["lane"] * 5, max(b["x1"] - b["x0"], 0.0), 5.0, 2.0 if b["flag"] else 2.0))
+            colors[k] = (b["color"], 1.0)
+        it.set_rects({k: np.array(v, np.float32) for k, v in rects.items()}, colors)
+
+    def _draw_labels(self, p: int, pane, plot_h: float) -> list:
+        """Few labels: the list for QML items (text, clicks, handles). Many: rectangles in two scene-graph items (the lane marks and the lines through the traces),
+        and the clicks are resolved here by position (``pickLabelAt``). Returns the list QML builds items from."""
+        pair = self.lane_items[p] if p < len(self.lane_items) else None
+        labels = pane.labels
+        if pair is None or len(labels) <= DENSE_LABELS:
+            self._dense[p] = None
+            if pair is not None:
+                pair[0].set_rects({}, {})
+                pair[1].set_rects({}, {})
+            return labels
+        lane_r: dict[str, list] = {}
+        line_r: dict[str, list] = {}
+        colors_lane: dict[str, tuple] = {}
+        colors_line: dict[str, tuple] = {}
+        for l in labels:
+            sel = bool(l["selected"])
+            op = 0.3 if l["status"] in ("rejected", "covered") else 0.72 if l["status"] in ("pending", "uncertain") else 0.95
+            wlane = (4 if sel else 2) if l["kind"] == "line" else 5 if l["flag"] else max(l["w"], 3.0)
+            k = f"{l['color']}|{op}"
+            lane_r.setdefault(k, []).append((l["x"], l["lane"] * LANE_H + 1, wlane, LANE_H - 2))
+            colors_lane[k] = (l["color"], op)
+            if l.get("through", True):
+                kk = l["color"]
+                if l["kind"] == "line" or l["flag"]:
+                    line_r.setdefault(kk + "|l", []).append((l["x"] - (1 if sel else 0), 0.0, 3 if sel else 1, plot_h))
+                    colors_line[kk + "|l"] = (l["color"], 0.95 if sel else 0.6)
+                else:
+                    line_r.setdefault(kk + "|s", []).append((l["x"], 0.0, max(l["w"], 1.0), plot_h))
+                    colors_line[kk + "|s"] = (l["color"], 0.18 if sel else 0.08)
+                    line_r.setdefault(kk + "|e", []).append((l["x"], 0.0, 1, plot_h))
+                    line_r.setdefault(kk + "|e", []).append((l["x"] + l["w"] - 1, 0.0, 1, plot_h))
+                    colors_line[kk + "|e"] = (l["color"], 0.7)
+        arr = lambda d: {k: np.array(v, np.float32) for k, v in d.items()}  # noqa: E731
+        pair[0].set_rects(arr(lane_r), colors_lane)
+        pair[1].set_rects(arr(line_r), colors_line)
+        self._dense[p] = dict(id=[l["id"] for l in labels], x=np.array([l["x"] for l in labels]), w=np.array([max(l["w"], 3.0) for l in labels]), lane=np.array([l["lane"] for l in labels]))
+        return [l for l in labels if l["selected"]]  # (the selected ones stay QML items: their edges can be dragged)
+
+    @pyqtSlot(int, float, float)
+    def pickLabelAt(self, pane, x, y):
+        """A click in the label lanes while the labels are drawn as rectangles: the nearest label of that lane within a few pixels."""
+        d = self._dense[pane] if 0 <= pane < len(self._dense) else None
+        if d is None:
+            return
+        lane = int(y // LANE_H)
+        near = np.flatnonzero((d["lane"] == lane) & (d["x"] - 4 <= x) & (x <= d["x"] + d["w"] + 4))
+        if len(near):
+            k = near[np.argmin(np.abs(d["x"][near] + d["w"][near] / 2 - x))]
+            self.labelPicked.emit(d["id"][int(k)])
+    def _draw_masks(self, p: int, pane, w: float, h: float, row_h: float) -> None:
+        """The masks of a pane as pixel rectangles in one MaskItem: touching ones merged, the ones scrolled out of the window left out."""
+        it = self.mask_items[p] if p < len(self.mask_items) else None
+        if it is None:
+            return
+        masks = pane.masks
+        if not masks:
+            it.set_rects({}, {})
+            return
+        row = np.fromiter((m["row"] for m in masks), np.int64, len(masks))
+        x0 = np.fromiter((m["x0"] for m in masks), np.float64, len(masks)) * w
+        x1 = np.fromiter((m["x1"] for m in masks), np.float64, len(masks)) * w
+        order = list(MASK_STATUSES)
+        st = np.fromiter((order.index(m["status"]) if m["status"] in order else 0 for m in masks), np.int64, len(masks))
+        y = row * row_h - pane.v_offset
+        keep = (y + row_h > 0) & (y < h)
+        row, x0, x1, st = qv.merge_pixel_rects(row[keep], x0[keep], x1[keep], st[keep])
+        y = row * row_h - pane.v_offset
+        rects = {}
+        for k, name in enumerate(order):
+            sel = st == k
+            if sel.any():
+                rects[name] = np.stack([x0[sel], y[sel], x1[sel] - x0[sel], np.full(int(sel.sum()), row_h)], 1)
+        it.set_rects(rects, {n: (qv.STATUS_COLORS.get(n, "#667789"), 0.20 if n == "invalid" else 0.14) for n in order})
+
+    def schedule(self) -> None:
+        """Ask for a frame. Input arrives faster than frames can be shown (a wheel or a mouse sends hundreds of events a second): everything that comes before the
+        event loop gets to run is drawn once. Without a window (tests) it draws at once."""
+        if not self.items:
+            self.refresh()
+            return
+        if not self._scheduled:
+            self._scheduled = True
+            QTimer.singleShot(0, self._scheduled_refresh)
+
+    def _scheduled_refresh(self) -> None:
+        self._scheduled = False
+        self.refresh()
+
     @pyqtSlot()
     def refresh(self):
         import time
@@ -325,17 +505,15 @@ class ViewerBackend(QObject):
                     it.set_vertices(pane.layers[li]["vertices"], [pane.layers[li]["color"]])
                 else:
                     it.set_vertices(np.zeros((0, 0, 2), np.float32))
-            masks = [dict(x=m["x0"] * w, w=max((m["x1"] - m["x0"]) * w, 1.0), y=m["row"] * row_h - pane.v_offset, h=row_h, color=qv.STATUS_COLORS.get(m["status"], "#667789"),
-                          status=m["status"]) for m in pane.masks]
+            self._draw_masks(p, pane, w, h, row_h)
             info.append(dict(title=pane.title, notice=self._errors.get(pane.layers[0]["key"] if pane.layers else "", "") or pane.notice,
-                             rows=[dict(name=n, y=c) for n, c in zip(pane.rows, pane.centres)], masks=masks, labels=pane.labels,
+                             rows=[dict(name=n, y=c) for n, c in zip(pane.rows, pane.centres)], maskCount=len(pane.masks), labels=self._draw_labels(p, pane, pane.v_height),
                              cursorX=-1.0 if pane.cursor_x is None else float(pane.cursor_x), sel=[] if pane.selection is None else list(pane.selection),
                              t0=pane.t0, t1=pane.t1, ticks=pane.ticks, bands=pane.bands))
         self._pane_info = info
         ov = pk.overview
-        d = ov["density"]
-        dens = [dict(x=i / ov["bins"], w=1.0 / ov["bins"], a=float(min(1.0, v * 3 + 0.15))) for i, v in enumerate(d) if v > 0]
-        self._overview = dict(density=dens, labels=[dict(x=b["x0"], w=max(b["x1"] - b["x0"], 0.002), color=b["color"], lane=b["lane"], flag=b["flag"]) for b in ov["labels"]],
+        self._draw_overview(ov)
+        self._overview = dict(density=int((ov["density"] > 0).sum()), labels=len(ov["labels"]),
                               view=dict(x=ov["view"][0], w=ov["view"][1] - ov["view"][0]), cursor=-1.0 if ov["cursor"] is None else ov["cursor"],
                               records=[dict(x=r["x0"], w=max(r["x1"] - r["x0"], 0.001), kind=r["kind"], label=r["label"]) for r in ov.get("records", [])])
         self._status = pk.status
@@ -366,31 +544,31 @@ class ViewerBackend(QObject):
     @pyqtSlot(int, float, float, float, float, bool, bool, bool, float)
     def wheel(self, pane, angle_dy, angle_dx, pixel_dy, pixel_dx, ctrl, shift, alt, anchor_frac):
         self.vm.wheel(pane, angle_dy, angle_dx, pixel_dy, pixel_dx, ctrl=ctrl, shift=shift, alt=alt, anchor_frac=anchor_frac)
-        self.refresh()
+        self.schedule()
 
     @pyqtSlot(int, float, float)
     def drag(self, pane, dx_px, width_px):
         if width_px > 0:
             vp = self.vm.vp(pane)
             self.vm.split.pan("left" if pane == 0 else "right", -dx_px / width_px * vp.span)
-            self.refresh()
+            self.schedule()
 
     @pyqtSlot(int, float, float)
     def pinch(self, pane, factor, anchor_frac):
         vp = self.vm.vp(pane)
         self.vm.split.zoom_at("left" if pane == 0 else "right", factor, vp.t0 + anchor_frac * vp.span)
-        self.refresh()
+        self.schedule()
 
     @pyqtSlot(int, float)
     def panFraction(self, pane, fraction):
         self.vm.split.pan("left" if pane == 0 else "right", fraction * self.vm.vp(pane).span)
-        self.refresh()
+        self.schedule()
 
     @pyqtSlot(int, float)
     def zoomCentre(self, pane, factor):
         vp = self.vm.vp(pane)
         self.vm.split.zoom_at("left" if pane == 0 else "right", factor, (vp.t0 + vp.t1) / 2)
-        self.refresh()
+        self.schedule()
 
     @pyqtSlot()
     def fitAll(self):
@@ -415,9 +593,17 @@ class ViewerBackend(QObject):
 
     @pyqtSlot(str)
     def setTool(self, tool):
-        if tool in ("browse", "annotate", "analysis"):
+        if tool in TOOL_HINTS:
             self.vm.tool = tool
             self.stateChanged.emit()
+
+    @pyqtProperty(str, notify=stateChanged)
+    def tool(self):
+        return self.vm.tool
+
+    @pyqtProperty(str, notify=stateChanged)
+    def toolHint(self):
+        return TOOL_HINTS.get(self.vm.tool, "")
 
     @pyqtSlot(str, bool)
     def setLink(self, aspect, on):
@@ -473,30 +659,30 @@ class ViewerBackend(QObject):
         """Quick row height: the names column (drag), Ctrl+Up/Down, the +/- buttons."""
         self.vm.resize_rows(max(0.2, min(float(factor), 5.0)))
         self.stateChanged.emit()
-        self.refresh()
+        self.schedule()
 
     @pyqtSlot()
     def fitRows(self):
         self.vm.set_row_height(None)
         self.stateChanged.emit()
-        self.refresh()
+        self.schedule()
 
     @pyqtSlot(float)
     def scrollRows(self, dpx):
         self.vm.scroll_rows(dpx)
-        self.refresh()
+        self.schedule()
 
     @pyqtSlot(float)
     def setScrollFraction(self, f):
         self.vm.set_v_fraction(f)
-        self.refresh()
+        self.schedule()
 
     @pyqtSlot(int)
     def scrollPage(self, direction):
         """PageUp / PageDown: one screen of rows."""
         page = self._size()[1] * 0.9 if self.vm._v_range > 0 else 0.0
         self.vm.scroll_rows(direction * page)
-        self.refresh()
+        self.schedule()
 
     @pyqtSlot(str)
     def setGainMode(self, mode):
@@ -537,14 +723,14 @@ class ViewerBackend(QObject):
     def setCursorFraction(self, pane, frac, _unused=0.0):
         vp = self.vm.vp(pane)
         self.vm.set_cursor(vp.t0 + frac * vp.span)
-        self.refresh()
+        self.schedule()
 
     @pyqtSlot(int, float, float)
     def setSelectionFraction(self, pane, f0, f1):
         vp = self.vm.vp(pane)
         self.vm.set_selection(vp.t0 + f0 * vp.span, vp.t0 + f1 * vp.span)
         self.selectionChanged.emit()
-        self.refresh()
+        self.schedule()
 
     @pyqtSlot()
     def clearSelection(self):
@@ -555,19 +741,19 @@ class ViewerBackend(QObject):
     @pyqtSlot(float)
     def jumpTo(self, t):
         self.vm.jump_to(t)
-        self.refresh()
+        self.schedule()
 
     @pyqtSlot(float)
     def jumpOverview(self, frac):
         self.vm.jump_to(frac * self.vm.duration)
-        self.refresh()
+        self.schedule()
 
     @pyqtSlot(int)
     def nextBad(self, direction):
         t = self.vm.next_bad(direction)
         if t is not None:
             self.vm.jump_to(t)
-            self.refresh()
+            self.schedule()
 
     # ------------------------------------------------------------------ the person's decisions on bad stretches
     def _overrides_changed(self) -> None:

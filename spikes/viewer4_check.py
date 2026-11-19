@@ -85,6 +85,8 @@ def main():
 
     print("ready for drag", flush=True)
     # A. a real mouse drag over the left pane selects a span and starts the analysis
+    root.findChild(QQuickItem, "tabs").setProperty("currentIndex", 2)  # the analysis page is open: a drag boxes a span and analyses it
+    pump(app, 0.3)
     p0 = wave0.mapToScene(QPointF(0, 0))
     x_a, x_b = p0.x() + wave0.width() * 0.30, p0.x() + wave0.width() * 0.55
     y = p0.y() + wave0.height() * 0.5
@@ -96,7 +98,7 @@ def main():
     check("mouse drag selects a span", vm.selection is not None and 20 < vm.selection[1] - vm.selection[0] < 40, f"{vm.selection}")
     ok = pump_until(app, lambda: bool(analysis.data) and not analysis.busy, 60)
     d = analysis.data
-    check("the drag opened the analysis tab and the result arrived", ok and d.get("origin") == "选区", f"{analysis.message}")
+    check("the drag on the analysis page analysed the box and the result arrived", ok and d.get("origin") == "选区", f"{analysis.message}")
     tabs = root.findChild(QQuickItem, "tabs")
     check("analysis tab is the visible one", tabs.property("currentIndex") == 2)
     t0, t1 = vm.selection

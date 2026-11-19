@@ -340,6 +340,11 @@ class TimelineSource(SignalSource):
         return out
 
     def robust_amplitude(self):
+        if getattr(self, "_amp_cache", None) is None:  # the sources' statistics never change: the view asks at every frame
+            self._amp_cache = self._robust_amplitude()
+        return self._amp_cache
+
+    def _robust_amplitude(self):
         amps = []
         for _, src in self.parts:
             if src is None:
@@ -353,6 +358,11 @@ class TimelineSource(SignalSource):
         return np.median(np.stack(amps), axis=0).astype(np.float32)
 
     def baseline(self):
+        if getattr(self, "_base_cache", None) is None:
+            self._base_cache = self._baseline()
+        return self._base_cache
+
+    def _baseline(self):
         bases = [src.baseline()[self._rows[id(src)]] for _, src in self.parts if src is not None]
         return np.median(np.stack(bases), axis=0).astype(np.float32)
 

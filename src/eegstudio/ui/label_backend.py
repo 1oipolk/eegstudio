@@ -492,7 +492,7 @@ class LabelBackend(QObject):
 
     # ------------------------------------------------------------------ the person's own annotations
     @pyqtSlot()
-    @record_only("起草标签")
+    @record_only("起草标签", then="draft")
     def draftFromSelection(self):
         sel = self.viewer.vm.selection
         if sel is None or sel[1] - sel[0] < 0.2:

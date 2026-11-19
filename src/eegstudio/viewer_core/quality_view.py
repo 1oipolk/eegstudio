@@ -42,20 +42,82 @@ def visible_masks(masks: list[dict], names: list[str], t0: float, t1: float, sta
     return out
 
 
+STATUS_CODES = ("invalid", "unknown", "suspect", "reconstructed")
+
+
+class MaskTable:
+    """The masks of a record as arrays, built once: what is in view is then picked by comparing numbers (a timeline of many hours holds ten thousand masks and
+    a frame cannot afford to look at each one in Python)."""
+
+    def __init__(self, masks: list[dict]):
+        self.channels = {c: i for i, c in enumerate(sorted({m["channel"] for m in masks}))}
+        n = self.n = len(masks)
+        self.ch = np.fromiter((self.channels[m["channel"]] for m in masks), np.int64, n)
+        self.start = np.fromiter((m["start"] for m in masks), np.float64, n)
+        self.end = np.fromiter((m["end"] for m in masks), np.float64, n)
+        self.status = np.fromiter((STATUS_CODES.index(m.get("status", "invalid")) if m.get("status", "invalid") in STATUS_CODES else 0 for m in masks), np.int64, n)
+
+    def rects(self, names: list[str], t0: float, t1: float, px: float) -> list[dict]:
+        """Masks overlapping [t0, t1) on the channels in ``names`` (their row = index in ``names``) as rectangles in view fractions, touching ones of one row and
+        status merged at the resolution of ``px`` pixels."""
+        row_of = np.full(len(self.channels), -1, np.int64)
+        for i, name in enumerate(names):
+            if name in self.channels:
+                row_of[self.channels[name]] = i
+        row = row_of[self.ch]
+        sel = (self.end > t0) & (self.start < t1) & (row >= 0)
+        if not sel.any():
+            return []
+        span = t1 - t0
+        x0 = (np.maximum(self.start[sel], t0) - t0) / span * px
+        x1 = (np.minimum(self.end[sel], t1) - t0) / span * px
+        r, a, e, st = merge_pixel_rects(row[sel], x0, x1, self.status[sel])
+        return [dict(row=int(i), x0=float(u) / px, x1=float(v) / px, status=STATUS_CODES[int(k)], reason="", id="") for i, u, v, k in zip(r, a, e, st)]
+
+
 def overview_strip(masks: list[dict], duration: float, bins: int, n_channels: int, statuses=HARD) -> np.ndarray:
     """Fraction of channels masked in each of ``bins`` equal time bins (0..1), for the overview bar."""
-    acc = np.zeros(bins)
+    sel = [m for m in masks if m.get("status", "invalid") in statuses]
+    if not sel:
+        return np.zeros(bins)
     edge = duration / bins
-    for m in masks:
-        if m.get("status", "invalid") not in statuses:
-            continue
-        a, b = max(m["start"], 0.0), min(m["end"], duration)
-        if b <= a:
-            continue
-        i0, i1 = int(a // edge), min(int(np.ceil(b / edge)), bins)
-        for i in range(i0, i1):
-            acc[i] += max(0.0, min(b, (i + 1) * edge) - max(a, i * edge)) / edge
-    return np.clip(acc / max(n_channels, 1), 0.0, 1.0)
+    a = np.clip(np.array([m["start"] for m in sel]), 0.0, duration)
+    b = np.clip(np.array([m["end"] for m in sel]), 0.0, duration)
+    ok = b > a
+    a, b = a[ok], b[ok]
+    # overlap of every mask with every bin it touches, by cumulative sums: no Python loop over bins
+    edges = np.arange(bins + 1) * edge
+    i0 = np.minimum((a // edge).astype(int), bins - 1)
+    i1 = np.minimum(np.ceil(b / edge).astype(int), bins)
+    acc = np.zeros(bins + 1)
+    cover = lambda x: np.clip(x[:, None] - edges[None, :-1], 0.0, edge)  # noqa: E731 (a few thousand masks x bins: small)
+    if len(a) * bins <= 4_000_000:
+        acc[:bins] = (cover(b) - cover(a)).sum(axis=0)
+    else:  # very many masks: bin by bin from sorted starts
+        for lo, hi in zip(a, b):
+            for i in range(int(lo // edge), min(int(np.ceil(hi / edge)), bins)):
+                acc[i] += max(0.0, min(hi, (i + 1) * edge) - max(lo, i * edge))
+    return np.clip(acc[:bins] / edge / max(n_channels, 1), 0.0, 1.0)
+
+
+def merge_pixel_rects(row: np.ndarray, x0: np.ndarray, x1: np.ndarray, status: np.ndarray, tol: float = 0.5, min_width: float = 1.0):
+    """Rectangles of one row and status that touch (within ``tol`` px) become one, and none is thinner than ``min_width`` px: thousands of one-second masks on
+    a view of many hours collapse into the few runs the eye can tell apart. Vectorised: returns (row, x0, x1, status) arrays."""
+    if len(x0) == 0:
+        return row, x0, x1, status
+    gid = row.astype(np.int64) * 16 + status.astype(np.int64)
+    order = np.lexsort((x0, gid))
+    gid, x0, x1, row, status = gid[order], x0[order], x1[order], row[order], status[order]
+    big = float(max(x1.max(), 1.0) * 4 + 10)  # keeps the groups apart on one number line
+    off = np.unique(gid, return_inverse=True)[1] * big
+    a, e = x0 + off, x1 + off
+    run_end = np.maximum.accumulate(e)
+    start = np.ones(len(a), bool)
+    start[1:] = a[1:] > run_end[:-1] + tol
+    idx = np.flatnonzero(start)
+    ends = np.maximum.reduceat(e, idx)
+    nx0, nx1 = a[idx] - off[idx], ends - off[idx]
+    return row[idx], nx0, np.maximum(nx1, nx0 + min_width), status[idx]
 
 
 def bad_list(masks: list[dict], statuses=HARD, min_seconds: float = 0.0) -> list[dict]:

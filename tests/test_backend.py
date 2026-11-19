@@ -102,3 +102,73 @@ def test_state_slots_do_not_need_a_window():
     assert list(be.paneKeys) == ["S0", "S7"]
     be.jumpTo(60.0)
     assert (be.vm.vp(0).t0 + be.vm.vp(0).t1) / 2 == pytest.approx(60.0)
+
+
+class FakeRects:
+    def __init__(self):
+        self.rects, self.colors = {}, {}
+
+    def set_rects(self, rects, colors):
+        self.rects, self.colors = rects, colors
+
+
+def dense_backend(n_labels):
+    from eegstudio.viewer_core.viewmodel import LabelItem
+    be = make([])
+    be.vm.labels = [LabelItem("doctor", 1.0 + 0.5 * i, None, f"m{i}", "info", f"id{i}", "line", color="#d0364a" if i % 2 else "#2f7fb0", category="onset") for i in range(n_labels)]
+    be.lane_items = [(FakeRects(), FakeRects()), (FakeRects(), FakeRects())]
+    return be
+
+
+def test_many_labels_are_drawn_as_rectangles_and_picked_by_position():
+    be = dense_backend(200)
+    pk = be.vm.render(600, 380)
+    labs = pk.panes[0].labels
+    assert len(labs) > 40
+    shown = be._draw_labels(0, pk.panes[0], 380.0)
+    assert shown == []  # no QML item per label
+    lane, lines = be.lane_items[0]
+    assert sum(len(v) for v in lane.rects.values()) == len(labs) and sum(len(v) for v in lines.rects.values()) == len(labs) and len(lane.rects) == 2  # one entry per colour
+    got = []
+    be.labelPicked.connect(got.append)
+    target = labs[7]
+    be.pickLabelAt(0, target["x"] + 1, target["lane"] * 14 + 5)
+    assert got == [target["id"]]
+    be.pickLabelAt(0, target["x"] + 1, 3 * 14 + 5)  # another lane: nothing there
+    be.pickLabelAt(0, 1.0, 5)
+    assert len(got) in (1, 2)  # (x=1 may still be near the first label; anything else must not fire)
+
+
+def test_few_labels_stay_qml_items_and_the_selected_ones_of_a_dense_view_do_too():
+    be = dense_backend(10)
+    pk = be.vm.render(600, 380)
+    assert be._draw_labels(0, pk.panes[0], 380.0) == pk.panes[0].labels and be._dense[0] is None
+    be = dense_backend(200)
+    be.vm.labels[3].selected = True
+    pk = be.vm.render(600, 380)
+    shown = be._draw_labels(0, pk.panes[0], 380.0)
+    assert [l["id"] for l in shown] == ["id3"]  # the selected one keeps its edge handles
+
+
+def test_what_a_drag_does_follows_the_open_drawer_page():
+    from eegstudio.ui.viewer_backend import TAB_TOOLS, TOOL_HINTS
+    be = make([])
+    assert be.tool == "browse"
+    be.setTabTool(0)
+    assert be.tool == "badbox" and "标坏段" in be.toolHint
+    be.setTabTool(2)
+    assert be.tool == "analysis"
+    be.setTabTool(3)
+    assert be.tool == "annotate"
+    for tab in (1, 4, 5, 6):
+        be.setTabTool(tab)
+        assert be.tool == "browse" and be.toolHint == TOOL_HINTS["browse"]
+    be.setTabTool(0)
+    x = np.zeros((6, 250 * 120), np.float32)
+    from eegstudio.viewer_core.source import ArraySource
+    from eegstudio.viewer_core.viewmodel import ViewModel
+    vm2 = ViewModel({"S0": ArraySource("S0", "原始", CH, 250.0, x)}, CH, 120.0)
+    be.rebind(vm2, [("S0", "原始")])
+    assert be.tool == "badbox"  # a new state (a new run, another view) keeps the tool of the open page
+    be.setTool("nonsense")
+    assert be.tool == "badbox" and set(TAB_TOOLS.values()) <= set(TOOL_HINTS)

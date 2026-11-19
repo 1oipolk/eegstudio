@@ -93,9 +93,9 @@ def test_the_ruler_reads_clock_times_across_records(project):
 
 
 def test_the_records_folders_are_left_alone_and_a_failing_record_does_not_hide_the_rest(project, tmp_path):
-    before = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if "viewer_cache" not in str(p) and ".pytest" not in str(p))
+    before = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if "viewer_cache" not in str(p) and ".pytest" not in str(p) and p.name != "pyramid.npz")  # (the pyramid of a result is a cache, like viewer_cache)
     build_timeline_state(project, "E0")
-    after = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if "viewer_cache" not in str(p) and ".pytest" not in str(p))
+    after = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if "viewer_cache" not in str(p) and ".pytest" not in str(p) and p.name != "pyramid.npz")  # (the pyramid of a result is a cache, like viewer_cache)
     created = set(after) - set(before)
     assert not any("labels" in c or "results" in c or "current.json" in c for c in created), created  # (work folders of unprocessed records may be created; nothing of a label store)
     (project.entry("S1").path / "meta.json").write_text("{broken", encoding="utf-8")

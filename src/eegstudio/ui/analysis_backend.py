@@ -109,7 +109,7 @@ class AnalysisBackend(QObject):
                     span=f"{m.span[0]:.1f}–{m.span[1]:.1f} s", converged=m.converged, montage=self.vm.montage)
 
     @pyqtSlot()
-    @record_only("ICA")
+    @record_only("ICA", span_ok=True)
     def fitIca(self):
         if self._ica_busy or self._busy:
             return
@@ -242,7 +242,7 @@ class AnalysisBackend(QObject):
 
     # ------------------------------------------------------------------ actions
     @pyqtSlot()
-    @record_only("频谱分析")
+    @record_only("频谱分析", span_ok=True)
     def run(self):
         if self._busy:
             return

@@ -378,10 +378,21 @@ class ViewModel:
                 lo[r, c0:c1], hi[r, c0:c1] = -e, e
         return lo, hi
 
+    def _mask_table(self, masks: list[dict]) -> "qv.MaskTable":
+        cache = getattr(self, "_mask_tables", None)
+        if cache is None or cache[0] is not masks or cache[1].n != len(masks):  # (the list itself, not its id: an id can be reused by another list)
+            cache = self._mask_tables = (masks, qv.MaskTable(masks))
+        return cache[1]
+
     def _mask_source(self, key: str):
         if key in ("S0", "S1") or not self.masks_final:
             return self.masks_raw
-        return self.masks_final + (self.flags_final if self.show_flags else [])
+        if not self.show_flags:
+            return self.masks_final
+        c = getattr(self, "_with_flags", None)  # one list per (masks, flags): the caches downstream compare lists, a fresh concatenation at every frame would defeat them
+        if c is None or c[0] is not self.masks_final or c[1] is not self.flags_final:
+            c = self._with_flags = (self.masks_final, self.flags_final, self.masks_final + self.flags_final)
+        return c[2]
 
     def _label_geometry(self, vp: Viewport, width: float) -> list[dict]:
         out = []
@@ -453,7 +464,7 @@ class ViewModel:
             if not (notice and (diff or any(not s.uses_pyramid for s in srcs))):
                 key0 = srcs[0].key
                 masks = self._mask_source(key0) if self.show_masks else []
-                rect_masks = qv.visible_masks(masks, [names[i] for i in vis], t0, t1) if masks else []
+                rect_masks = self._mask_table(masks).rects([names[i] for i in vis], t0, t1, width) if masks else []
                 try:
                     if use_samples:
                         a, b = self._margin_span(t0, t1)
@@ -510,7 +521,11 @@ class ViewModel:
 
     def _overview(self, bins: int = 400) -> dict:
         masks = self.masks_final or self.masks_raw
-        dens = qv.overview_strip(masks, self.duration, bins, len(self.names)) if masks else np.zeros(bins)
+        key = getattr(self, "_dens_key", None)  # the masks do not change while the person looks around: the strip is computed once, not at every frame
+        if key is None or key[0] is not masks or key[1:] != (len(masks), self.duration, bins):
+            self._dens_key = (masks, len(masks), self.duration, bins)
+            self._dens = qv.overview_strip(masks, self.duration, bins, len(self.names)) if masks else np.zeros(bins)
+        dens = self._dens
         vp = self.vp(0)
         blocks = [dict(x0=l.start / self.duration, x1=(l.end if l.end is not None else l.start) / self.duration, color=TRACK_COLORS.get(l.track, "#667789"),
                        lane=LANES.index(l.track) if l.track in LANES else 0, flag=l.end is None) for l in self.labels]

@@ -16,6 +16,9 @@ Rectangle {
     property int paneCount: (backend.mode === "single" || backend.mode === "overlay") ? 1 : 2
     property bool vertical: backend.vertical && paneCount === 2
 
+    Component.onCompleted: backend.setTabTool(tabs.currentIndex)
+    Connections { target: backend; function onLabelPicked(id) { if (backend.scope === "timeline") backend.pickMark(id); else labels.select(id) } }
+
     Keys.onPressed: (e) => {
         if (e.key === Qt.Key_Left) backend.panFraction(0, -0.1)
         else if (e.key === Qt.Key_Right) backend.panFraction(0, 0.1)
@@ -88,6 +91,8 @@ Rectangle {
         Item { id: lanes; x: 54; y: root.titleH + root.axisH; width: parent.width - 54; height: root.lanesH; clip: true
             Repeater { model: 4
                 Rectangle { y: index * root.laneH; width: lanes.width; height: root.laneH; color: index % 2 ? "#f6f8fa" : "#eef2f5" } }
+            MaskItem { objectName: "laneRects_" + pane.index; anchors.fill: parent }  // many labels: drawn as rectangles
+            MouseArea { anchors.fill: parent; onClicked: (m) => backend.pickLabelAt(pane.index, m.x, m.y) }  // (below the QML items of few labels: those take their own clicks)
             Repeater { model: ["医生", "模型", "人工", "最终"]
                 Text { y: index * root.laneH + 1; x: 2; font.pixelSize: 10; color: "#8796a5"; text: modelData } }
             Repeater { model: pane.info ? pane.info.labels : []
@@ -128,11 +133,9 @@ Rectangle {
                 onPositionChanged: (m) => { if (pressed) backend.setScrollFraction((m.y - thumb.height / 2) / Math.max(1, vbar.height - thumb.height)) } } }
 
         Item { id: plot; x: 54; y: root.titleH + root.axisH + root.lanesH; width: parent.width - 54; height: parent.height - y; clip: true
-            // quality masks (below the traces)
-            Repeater { model: pane.info ? pane.info.masks : []
-                Rectangle { x: modelData.x; y: modelData.y; width: modelData.w; height: modelData.h; color: modelData.color
-                    opacity: modelData.status === "invalid" ? 0.20 : 0.14 }
-            }
+            // quality masks (below the traces): one scene-graph item per pane, however many there are
+            MaskItem { objectName: "masks_" + pane.index; anchors.fill: parent }
+            MaskItem { objectName: "lineRects_" + pane.index; anchors.fill: parent; z: 5 }  // many labels: the lines through the traces
             WaveItem { objectName: "wave_" + pane.index + "_0"; anchors.fill: parent }
             WaveItem { objectName: "wave_" + pane.index + "_1"; anchors.fill: parent; opacity: 0.8 }
             // label spans tinted over all channels, with an edge line at each end
@@ -177,6 +180,7 @@ Rectangle {
                 property real lastX: 0
                 property real pressX: 0
                 property bool moved: false
+                property bool panning: false
                 property string edge: ""
                 function edgeAt(x) {  // the selected editable block's edge within 6 px of x
                     var labs = pane.info ? pane.info.labels : []
@@ -189,18 +193,20 @@ Rectangle {
                     }
                     return ""
                 }
-                onPressed: (m) => { lastX = m.x; pressX = m.x; moved = false; edge = (backend.tool === "browse" || backend.tool === "annotate") ? edgeAt(m.x) : ""; root.forceActiveFocus() }
+                onPressed: (m) => { lastX = m.x; pressX = m.x; moved = false; panning = backend.tool === "browse" || (m.modifiers & Qt.ShiftModifier) !== 0
+                    edge = (backend.tool === "browse" || backend.tool === "annotate") ? edgeAt(m.x) : ""; root.forceActiveFocus() }
                 onPositionChanged: (m) => {
                     if (pressed && edge !== "") { labels.dragBoundary(edge, m.x - lastX, plot.width, pane.index); lastX = m.x; moved = true; return }
                     if (!pressed) return
                     if (Math.abs(m.x - pressX) > 3) moved = true
-                    if (backend.tool === "analysis" || backend.tool === "annotate") backend.setSelectionFraction(pane.index, Math.max(0, Math.min(pressX, m.x)) / plot.width, Math.min(plot.width, Math.max(pressX, m.x)) / plot.width)
-                    else if (backend.tool === "browse") { backend.drag(pane.index, m.x - lastX, plot.width); lastX = m.x }
+                    if (panning) { backend.drag(pane.index, m.x - lastX, plot.width); lastX = m.x }
+                    else backend.setSelectionFraction(pane.index, Math.max(0, Math.min(pressX, m.x)) / plot.width, Math.min(plot.width, Math.max(pressX, m.x)) / plot.width)
                 }
                 onReleased: (m) => { if (edge !== "") { edge = ""; return }
                     if (!moved) backend.setCursorFraction(pane.index, m.x / plot.width, 0)
-                    else if (backend.tool === "analysis") { tabs.currentIndex = 2; analysis.run() }
-                    else if (backend.tool === "annotate") { tabs.currentIndex = 3; labels.draftFromSelection() } }
+                    else if (panning) return
+                    else if (backend.tool === "analysis") analysis.run()
+                    else if (backend.tool === "annotate") labels.draftFromSelection() }
             }
             PinchHandler { id: pinch; target: null
                 property real prev: 1
@@ -232,8 +238,7 @@ Rectangle {
             CB { objectName: "nextRecord"; visible: backend.scope === "timeline"; text: "记录 ▶"; ToolTip.visible: hovered; ToolTip.text: "下一个记录"; onClicked: backend.jumpRecord(1) }
             CT { id: clockField; objectName: "clockField"; implicitWidth: 150; placeholderText: "跳到 时:分:秒 / 月-日 时:分"; selectByMouse: true; onAccepted: backend.jumpClock(text) }
             CB { objectName: "clockGo"; text: "跳转"; onClicked: backend.jumpClock(clockField.text) }
-            Repeater { model: [["browse", "浏览"], ["annotate", "标注"], ["analysis", "框选"]]
-                Chip { text: modelData[1]; checked: backend.tool === modelData[0]; onClicked: backend.setTool(modelData[0]) } }
+            CL { objectName: "toolHint"; text: backend.toolHint; color: "#286579"; font.pixelSize: 11 }
             CB { text: "全程"; onClicked: backend.fitAll() }
             CB { objectName: "moreButton"; text: "更多 ▾"; onClicked: moreMenu.open() }
             CB { text: "取消"; visible: timeline.busy; onClicked: timeline.cancel() }
@@ -299,7 +304,7 @@ Rectangle {
             Rectangle { Layout.fillHeight: true; width: 1; color: "#c9d3db" }
             Rectangle { objectName: "drawer"; Layout.fillHeight: true; Layout.preferredWidth: 340; Layout.maximumWidth: 340; clip: true; color: "#f7f9fb"
                 ColumnLayout { anchors.fill: parent; spacing: 0
-                    TabBar { id: tabs; objectName: "tabs"; Layout.fillWidth: true
+                    TabBar { id: tabs; objectName: "tabs"; Layout.fillWidth: true; currentIndex: 1; onCurrentIndexChanged: backend.setTabTool(currentIndex)
                         TabButton { text: "坏道"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 44 }
                         TabButton { text: "通道"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 44 }
                         TabButton { text: "分析"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 44 }
@@ -324,9 +329,8 @@ Rectangle {
                             Rectangle { Layout.fillWidth: true; Layout.margins: 4; Layout.preferredHeight: manualCol.height + 10; color: "#eef3f7"; radius: 3
                                 Column { id: manualCol; x: 6; y: 5; width: parent.width - 12; spacing: 4
                                     Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#41546a"
-                                        text: backend.selection.length === 2 ? "选区 " + backend.selection[0].toFixed(1) + "–" + backend.selection[1].toFixed(1) + " s：" : "手动标坏：先用“框选”在波形上拖出一段时间，再选通道" }
+                                        text: backend.selection.length === 2 ? "选区 " + backend.selection[0].toFixed(1) + "–" + backend.selection[1].toFixed(1) + " s：" : "手动标坏：在波形上拖动框选一段时间，再选通道" }
                                     Row { spacing: 4
-                                        CB { objectName: "boxTool"; text: "框选"; checkable: true; checked: backend.tool === "analysis"; onClicked: backend.setTool(backend.tool === "analysis" ? "browse" : "analysis") }
                                         CC { id: badCh; objectName: "badChannelBox"; implicitWidth: 100; model: ["所有通道"].concat(backend.channels.map(function (c) { return c.name })) }
                                         CB { objectName: "markBad"; text: "标为坏段"; enabled: backend.selection.length === 2
                                             onClicked: backend.addBadFromSelection(badCh.currentIndex === 0 ? "*" : badCh.currentText) } }
@@ -628,13 +632,7 @@ Rectangle {
             Text { x: 3; y: 1; font.pixelSize: 9; color: "white"; text: "频谱概览（上：γ … 下：δ，各频带分别着色）" } }
         Item { id: overview; Layout.fillWidth: true; height: 44
             Rectangle { anchors.fill: parent; color: "#eef2f5" }
-            Repeater { model: backend.overview.density ? backend.overview.density : []
-                Rectangle { x: modelData.x * overview.width; width: Math.max(modelData.w * overview.width, 1); y: 0; height: 18; color: "#d0364a"; opacity: modelData.a } }
-            Repeater { model: backend.overview.records ? backend.overview.records : []
-                Rectangle { x: modelData.x * overview.width; width: Math.max(modelData.w * overview.width, 1); y: 39; height: 5
-                    color: modelData.kind === "gap" ? "#e0a020" : index % 2 ? "#7fb0c2" : "#8cc08a" } }
-            Repeater { model: backend.overview.labels ? backend.overview.labels : []
-                Rectangle { x: modelData.x * overview.width; width: Math.max(modelData.flag ? 2 : modelData.w * overview.width, 2); y: 20 + modelData.lane * 5; height: 5; color: modelData.color } }
+            MaskItem { objectName: "overviewRects"; anchors.fill: parent }  // mask density, label blocks, record blocks: one item, rebuilt only when they change
             Rectangle { visible: backend.overview.view !== undefined; x: backend.overview.view ? backend.overview.view.x * overview.width : 0
                 width: backend.overview.view ? Math.max(backend.overview.view.w * overview.width, 3) : 0; y: 0; height: parent.height
                 color: "#2f7fb0"; opacity: 0.25; border.color: "#2f7fb0"; border.width: 1 }

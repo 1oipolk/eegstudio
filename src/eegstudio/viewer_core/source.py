@@ -24,6 +24,23 @@ class NotAvailable(Exception):
     """The requested view cannot be produced (e.g. a step snapshot over a span that is too long)."""
 
 
+def load_levels(path):
+    if path is None or not Path(path).exists():
+        return None
+    try:
+        z = np.load(path)
+        return [(int(b), z[f"lo{i}"], z[f"hi{i}"]) for i, b in enumerate(z["blocks"])]
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def save_levels(path, pyr) -> None:
+    st = pyr.levels_state()
+    tmp = Path(str(path) + ".tmp.npz")
+    np.savez(tmp, blocks=np.array([b for b, _, _ in st]), **{f"lo{i}": lo for i, (_, lo, _) in enumerate(st)}, **{f"hi{i}": hi for i, (_, _, hi) in enumerate(st)})
+    tmp.replace(path)
+
+
 class SignalSource:
     key = ""
     label = ""
@@ -76,11 +93,14 @@ def _pad_window(arr: np.ndarray, start_sample: int, n: int, total: int) -> np.nd
 class ArraySource(SignalSource):
     """In-memory or memory-mapped float array (channels, samples) with its own pyramid; used for the stored final result and in tests."""
 
-    def __init__(self, key: str, label: str, names: list[str], fs: float, data: np.ndarray, first_block: int = 1):
+    def __init__(self, key: str, label: str, names: list[str], fs: float, data: np.ndarray, first_block: int = 1, cache: str | Path | None = None):
         self.key, self.label, self.names, self.fs = key, label, list(names), float(fs)
         self.data = data
         self.duration = data.shape[1] / fs
-        self.pyr = MinMaxPyramid(data, fs, first_block=first_block)
+        levels = load_levels(cache)  # the pyramid of a stored result is computed once (seconds per hour of recording), not at every opening
+        self.pyr = MinMaxPyramid(data, fs, first_block=first_block, levels=levels)
+        if cache is not None and levels is None:
+            save_levels(cache, self.pyr)
 
     def envelope(self, t0, t1, px):
         return self.pyr.window(t0, t1, px)
@@ -89,13 +109,18 @@ class ArraySource(SignalSource):
         a, n = int(round(t0 * self.fs)), int(round((t1 - t0) * self.fs))
         return _pad_window(np.asarray(self.data[:, max(a, 0):max(a, 0) + n], np.float32), a, n, self.data.shape[1])
 
+    def _stats(self):
+        """(baseline, robust amplitude) from the coarsest level: computed once (the view asks for them at every frame)."""
+        if getattr(self, "_stats_cache", None) is None:
+            _, lo, hi = self.pyr.levels[-1]
+            self._stats_cache = coarse_stats(lo, hi)
+        return self._stats_cache
+
     def robust_amplitude(self):
-        _, lo, hi = self.pyr.levels[-1]
-        return coarse_stats(lo, hi)[1]
+        return self._stats()[1]
 
     def baseline(self):
-        _, lo, hi = self.pyr.levels[-1]
-        return coarse_stats(lo, hi)[0]
+        return self._stats()[0]
 
 
 class ReaderSource(SignalSource):
@@ -154,13 +179,17 @@ class ReaderSource(SignalSource):
         got = self.reader.read_uv(max(a, 0), max(a, 0) + n, self.names) if n > 0 else np.zeros((len(self.names), 0), np.float32)
         return _pad_window(got, a, n, self.reader.samples)
 
+    def _stats(self):
+        if getattr(self, "_stats_cache", None) is None:
+            _, lo, hi = self.pyr.levels[-1]
+            self._stats_cache = coarse_stats(lo.astype(np.float32) * self.gains[:, None], hi.astype(np.float32) * self.gains[:, None])
+        return self._stats_cache
+
     def robust_amplitude(self):
-        _, lo, hi = self.pyr.levels[-1]
-        return coarse_stats(lo.astype(np.float32) * self.gains[:, None], hi.astype(np.float32) * self.gains[:, None])[1]
+        return self._stats()[1]
 
     def baseline(self):
-        _, lo, hi = self.pyr.levels[-1]
-        return coarse_stats(lo.astype(np.float32) * self.gains[:, None], hi.astype(np.float32) * self.gains[:, None])[0]
+        return self._stats()[0]
 
 
 class StepSource(SignalSource):

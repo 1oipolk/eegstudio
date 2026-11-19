@@ -70,7 +70,7 @@ def build_state(record: ScalpRecord, processed: str | Path, cache_dir: str | Pat
     names = list(fitted.names)
     sources = _step_sources(record, fitted, cache_dir, raw if raw and "S1" in raw else None)
     out_fs = output_rate(fitted.config["processing"], fitted.fs)
-    sources["S7"] = ArraySource("S7", SNAPSHOTS["S7"], names, out_fs, np.load(processed / "processed.npy", mmap_mode="r"), first_block=16)
+    sources["S7"] = ArraySource("S7", SNAPSHOTS["S7"], names, out_fs, np.load(processed / "processed.npy", mmap_mode="r"), first_block=16, cache=processed / "pyramid.npz")
     if labels is None:
         labels = doctor_flags(record.doctor_events["log"])
     vm = ViewModel(sources, names, record.samples / record.fs, masks_raw=fitted.masks, masks_final=quality["masks"], flags_final=quality["flags"],
@@ -146,6 +146,7 @@ def open_viewer(record_dir: str, processed_dir: str, cache_dir: str | None = Non
     view.show()
     root = view.rootObject()
     backend.set_items([[root.findChild(wave_item.WaveItem, f"wave_{p}_{l}") for l in (0, 1)] for p in (0, 1)])
+    backend.set_mask_items([root.findChild(wave_item.MaskItem, f"masks_{p}") for p in (0, 1)])
     return app, view, backend
 
 
@@ -401,7 +402,22 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
         backend.stateChanged.emit()
         backend.refresh()
 
+    def record_action(action: str) -> None:
+        """A box drawn on the timeline for something that belongs to one record (a label): open that record with the box in it, then do it."""
+        seg = backend.span_record()
+        sel = backend.vm.selection
+        if seg is None or sel is None:
+            return
+        a, b = sel[0] - seg.offset, sel[1] - seg.offset
+        leave_timeline(seg.id, (a + b) / 2, "")
+        backend.vm.set_selection(a, b)
+        backend.selectionChanged.emit()
+        if action == "draft":
+            labels.draftFromSelection()
+        backend.refresh()
+
     timeline = TimelineBackend(backend, build_timeline, apply_timeline, leave_timeline, lambda: cur["id"])
+    backend.recordActionRequested.connect(record_action)
     backend.openRecordAt.connect(lambda rid, t, mark: leave_timeline(rid, t, mark))
 
     projects = ProjectBackend(project, open_record, "" if rid0 == PLACEHOLDER else rid0, start_page=1 if single else 0, switch_workspace=switch_workspace)
@@ -479,6 +495,9 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
     view.show()
     root = view.rootObject()
     backend.set_items([[root.findChild(wave_item.WaveItem, f"wave_{p}_{l}") for l in (0, 1)] for p in (0, 1)])
+    backend.set_mask_items([root.findChild(wave_item.MaskItem, f"masks_{p}") for p in (0, 1)],
+                           [(root.findChild(wave_item.MaskItem, f"laneRects_{p}"), root.findChild(wave_item.MaskItem, f"lineRects_{p}")) for p in (0, 1)],
+                           root.findChild(wave_item.MaskItem, "overviewRects"))
     if multi():  # the records of the work folder are one timeline: that is what the viewer shows
         QTimer.singleShot(0, timeline.enter)
     return app, view, backend, prep, analysis

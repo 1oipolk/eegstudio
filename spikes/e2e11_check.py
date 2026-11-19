@@ -214,6 +214,8 @@ def main():
     img.save(str(OUT / "e2e11_4_single_stage.png"))
 
     # H. overlay: both stages in one window, panned by the mouse
+    find(root, "tabs").setProperty("currentIndex", 1)  # (a plain drag moves the time on the channels page; on the bad-channel page it boxes a span)
+    pump(app, 0.3)
     be.vm.jump_to(3000.0, span=60.0)
     be.setMode("overlay")
     pump(app, 0.4)

@@ -162,3 +162,25 @@ def test_a_timeline_that_was_being_built_when_the_person_went_elsewhere_is_dropp
     assert wait(lambda: not tb.busy) and applied == [] and be.scope == "record"
     tb.refresh()  # a new request after that is honoured
     assert wait(lambda: not tb.busy) and len(applied) == 1 and be.scope == "timeline"
+
+
+def test_a_span_inside_one_record_may_be_analysed_or_labelled_from_the_timeline(rig):
+    be, tb, applied, left, _ = rig
+    tb.enter()
+    assert wait(lambda: not tb.busy)
+    tl = be.vm.timeline
+    e0, e2 = tl.segment("E0"), tl.segment("E2")
+    be.vm.set_selection(e0.offset + 10.0, e0.offset + 30.0)
+    assert be.span_record().id == "E0" and be.timeline_blocked("频谱分析", span_ok=True) is False
+    assert be.timeline_blocked("起草标签") is True  # (decisions still need the record: asked for by name)
+    got = []
+    be.recordActionRequested.connect(got.append)
+    be.request_record_action("draft")
+    assert got == ["draft"]  # the application opens the record that holds the box and drafts there
+    be.vm.set_selection(e0.end - 5.0, e2.offset + 5.0)  # across the boundary of two records
+    assert be.span_record() is None and be.timeline_blocked("频谱分析", span_ok=True) is True and "跨了记录边界" in be._status
+    be.request_record_action("draft")
+    assert got == ["draft"]
+    be.vm.set_selection(None)
+    be.vm.jump_to(e0.offset + 50.0, span=20.0)
+    assert be.span_record().id == "E0"  # no selection: the view decides
