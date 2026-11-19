@@ -80,7 +80,7 @@ def test_validation_errors_and_warnings():
     c = cfg()
     c["repair"]["asr"] = True
     c["repair"]["asr_calibration_seconds"] = 100
-    assert any("记录长度" in t for t in levels(cards.validate(c, 500.0, samples=500 * 60), "error"))
+    assert any("记录的长度" in t for t in levels(cards.validate(c, 500.0, samples=500 * 60), "warning"))  # a short record in a group must not block the others: it only gets no ASR
     c = cfg()
     cards.set_switch(c, "asr", True)
     cards.set_value(c, "repair.asr_cutoff", 5)

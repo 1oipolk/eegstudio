@@ -159,10 +159,29 @@ def _cmd_project(a) -> int:
 def _cmd_batch(a) -> int:
     from .project import Project, batch_process
     proj = Project(a.records, a.work)
+    if a.params:  # the same parameter table for every record (what "导入参数" does in the window)
+        from .pipeline.group import GroupSession
+        res = GroupSession(proj).import_params(a.params)
+        if res["error"]:
+            print("parameter file refused: " + res["error"], file=sys.stderr)
+            return 2
+        print(f"parameters taken from {a.params}: {len(res['changed'])} differ from before" + (f", ignored {res['ignored']}" if res["ignored"] else ""))
     rep = batch_process(proj, a.ids, record_type=a.type, force=a.force, jobs=a.jobs, progress=lambda f, r: print(f"  {f * 100:5.1f}%  {r['id']:<10} " + (f"error: {r['error']}" if r.get("error") else r.get("skipped", f"{r.get('seconds', 0):.0f} s, {r.get('masks', 0)} masks, {r.get('pending', 0)} checks to confirm")), flush=True))
     s = rep["summary"]
     print(f"{s['processed']} processed, {s['skipped']} skipped, {s['failed']} failed; report: {Path(a.work) / 'batch_report.json'}")
     return 1 if s["failed"] else 0
+
+
+def _cmd_params_export(a) -> int:
+    from .pipeline.group import GroupSession
+    from .project import Project
+    g = GroupSession(Project(a.records, a.work))
+    if not len(g):
+        print("no processable records in this work folder", file=sys.stderr)
+        return 2
+    g.export_params(a.out, a.by)
+    print(f"parameter table of {len(g)} records saved to {a.out}")
+    return 0
 
 
 def parse_size(text: str) -> tuple[int, int]:
@@ -254,7 +273,14 @@ def main(argv=None) -> int:
     bt.add_argument("--ids", nargs="*")
     bt.add_argument("--force", action="store_true", help="process again even when the result is fresh")
     bt.add_argument("--jobs", type=int, default=1, help="records processed in parallel (processes)")
+    bt.add_argument("--params", help="parameter file (from the window's 参数 > 导出参数, or params-export): used for every record")
     bt.set_defaults(fn=_cmd_batch)
+    pe = sub.add_parser("params-export", help="save the parameter table of a work folder as a file (to import elsewhere)")
+    pe.add_argument("records")
+    pe.add_argument("--work", required=True)
+    pe.add_argument("--out", required=True)
+    pe.add_argument("--by", default="")
+    pe.set_defaults(fn=_cmd_params_export)
     ap = sub.add_parser("app", help="open the application window: one record folder, or a folder of records (project)")
     ap.add_argument("record", nargs="?", help="a record folder, or a folder that contains many records (default: <work>/records, filled by importing an NKT folder in the window)")
     ap.add_argument("--work", required=True, help="work folder for parameters, results and confirmations")

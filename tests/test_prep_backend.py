@@ -57,11 +57,11 @@ def test_preview_runs_the_quality_check_once_then_shows_at_once(be):
     assert not be.workActive and "未做" in be.workText
     be.preview("hp_notch")
     assert be.previewing and be.selected == "hp_notch"
-    be.preview("repair")  # busy: refused politely, the running one is not disturbed
-    assert "正在处理" in be.message
-    assert wait(lambda: not be.previewing) and be.shown == [("S3", True)] and be.workActive and "已做" in be.workText
-    be.preview("repair")  # nothing left to compute: the preview is announced immediately
-    assert be.shown[-1] == ("S2", True) and not be.previewing and be.selected == "repair"
+    be.preview("repair")  # asked while the first one is still being made: the later request wins once the work is done (no flash of the first)
+    assert be._queued == "repair"
+    assert wait(lambda: not be.previewing and ("S2", True) in be.shown) and be.shown == [("S2", True)] and be.workActive and "已做" in be.workText
+    be.preview("hp_notch")  # nothing left to compute: the preview is announced immediately
+    assert be.shown[-1] == ("S3", True) and not be.previewing and be.selected == "hp_notch"
 
 
 def test_editing_while_previewing_refreshes_quietly_and_a_quality_edit_asks_for_a_new_check(be):
@@ -105,3 +105,54 @@ def test_the_final_run_takes_the_view_back_from_the_preview(be):
     be.run()
     assert be.running and not be.previewing
     assert wait(lambda: done, 120) and not be.workActive and be.state == "fresh"
+
+
+def test_stages_after_the_step_being_worked_on_are_locked_in_the_viewer(be):
+    assert be.lockedStages == []  # not working step by step: nothing is locked
+    be.preview("repair")
+    assert wait(lambda: not be.previewing)
+    assert be.lockedStages == ["S3", "S6"]  # repair (S2) is the step looked at; hp (S3) and lp (S6) are not there yet (ASR and re-reference are off)
+    be.select("lp_decimate")
+    assert be.lockedStages == []  # looking at the last step: everything before it is reachable
+    be.select("qc_mask")
+    assert be.lockedStages == ["S2", "S3", "S6"]
+    be.operatorName = "tester"
+    be.confirmStep("qc_mask")
+    be.confirmStep("repair")  # the first unconfirmed step is now hp_notch: its stage (and the ones before) are open
+    be.select("qc_mask")
+    assert be.lockedStages == ["S6"]
+    be.setParam("processing.highpass_hz", 1.0)  # the change takes the confirmation of hp_notch away again
+    wait(lambda: not be.previewing, 10)
+    be.run()
+    assert wait(lambda: not be.running, 120) and be.lockedStages == []  # after a full run the viewer has every stage
+
+
+def test_parameters_can_be_exported_and_imported_from_the_page(be, tmp_path):
+    from PyQt6.QtCore import QUrl
+    be.setParam("processing.highpass_hz", 1.0)
+    be.setSwitch("residual", False)
+    url = QUrl.fromLocalFile(str(tmp_path / "mine")).toString()  # no extension typed: .json is added
+    be.exportParams(url)
+    assert (tmp_path / "mine.json").exists() and "参数已导出" in be.message
+    be.resetDefaults()
+    assert be.session.cfg["processing"]["highpass_hz"] == 0.5
+    be.importParams(QUrl.fromLocalFile(str(tmp_path / "mine.json")).toString())
+    assert be.session.cfg["processing"]["highpass_hz"] == 1.0 and not card(be, "residual")["enabled"] and "项和原来不同" in be.message
+    be.importParams(QUrl.fromLocalFile(str(tmp_path / "nothing.json")).toString())
+    assert "导入失败" in be.message and be.session.cfg["processing"]["highpass_hz"] == 1.0
+
+
+def test_confirming_does_not_start_a_refresh_and_a_preview_asked_during_one_is_not_lost(be):
+    be.operatorName = "tester"
+    be.preview("qc_mask")
+    assert wait(lambda: not be.previewing)
+    be.shown.clear()
+    be.confirmStep("qc_mask")
+    assert not be._timer.isActive() and not be._working and be.shown == []  # a confirmation changes no parameter: nothing is recomputed, the button stays usable
+    be.setParam("processing.highpass_hz", 1.0)  # the quiet refresh after an edit
+    be._timer.stop()
+    be._refresh_working()
+    assert be._working == "refresh" and be.previewing is False  # it does not take the preview button away
+    be.preview("repair")  # asked while it runs: it waits for it
+    assert be._queued == "repair" and be.selected == "repair"
+    assert wait(lambda: ("S2", True) in be.shown, 20) and be._queued == ""

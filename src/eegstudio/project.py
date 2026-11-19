@@ -121,6 +121,10 @@ class Project:
             raise KeyError(rid)
         return e
 
+    def job_location(self) -> dict:
+        """What a worker process needs to find the same work folders (the single-record use of the application puts the work in one fixed folder)."""
+        return dict(only=self.only, fixed_work=None if self.fixed_work is None else str(self.fixed_work))
+
     def work_dir(self, rid: str) -> Path:
         return self.fixed_work if self.fixed_work is not None else self.work_root / rid
 
@@ -155,7 +159,7 @@ class Project:
         for e in self.entries():
             if record_type and e.record_type != record_type:
                 continue
-            rows.append(dict(id=e.id, type=e.record_type, typeName=e.type_name, fs=e.fs, hours=round(e.hours, 2), channels=e.channels, hasA1A2=e.has_a1a2, contacts=e.seeg_contacts,
+            rows.append(dict(id=e.id, start=e.start_local[:16].replace("T", " "), type=e.record_type, typeName=e.type_name, fs=e.fs, hours=round(e.hours, 2), channels=e.channels, hasA1A2=e.has_a1a2, contacts=e.seeg_contacts,
                              onsetWords=e.onset_words, logLines=e.log_lines, patient=e.patient_key[:6], processable=e.record_type in ("eeg_only", "seeg_with_scalp"), **self.status(e.id)))
         return rows
 
@@ -185,7 +189,7 @@ def process_one(job: dict) -> dict:
     t = time.time()
     rid = job["id"]
     try:
-        proj = Project(job["records_dir"], job["work_root"])
+        proj = Project(job["records_dir"], job["work_root"], only=job.get("only"), fixed_work=job.get("fixed_work"))
         e = proj.entry(rid)
         if e.record_type not in ("eeg_only", "seeg_with_scalp"):
             return dict(id=rid, type=e.record_type, skipped="没有头皮导联（仅 sEEG）")
@@ -214,7 +218,7 @@ def batch_process(project: Project, ids: list[str] | None = None, *, record_type
         if progress:
             progress(len(report["records"]) / max(len(pool), 1), res)
 
-    base = dict(records_dir=str(project.records_dir), work_root=str(project.work_root), force=force)
+    base = dict(records_dir=str(project.records_dir), work_root=str(project.work_root), force=force, **project.job_location())
     if jobs <= 1:
         for e in pool:
             if cancelled and cancelled():

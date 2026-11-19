@@ -35,6 +35,7 @@ Rectangle {
     }
     Connections { target: project
         function onOpened(rid) { pages.currentIndex = 1 }
+        function onViewRequested(rid) { pages.currentIndex = 2 }
     }
     Connections { target: prep
         function onCompareRequested(key) { pages.currentIndex = 2; backend.compareWithPrevious(key) }

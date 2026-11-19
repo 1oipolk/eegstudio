@@ -226,7 +226,8 @@ class Fitted:
 
     @classmethod
     def from_json(cls, d: dict) -> "Fitted":
-        return cls(d["names"], d["fs"], d["config"], d["masks"], d["calibration"], d["asr"])
+        from .config import complete
+        return cls(d["names"], d["fs"], complete(d["config"]), d["masks"], d["calibration"], d["asr"])
 
 
 @dataclass

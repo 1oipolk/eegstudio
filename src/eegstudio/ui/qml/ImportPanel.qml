@@ -39,24 +39,23 @@ Rectangle {
         Rectangle { Layout.fillWidth: true; Layout.fillHeight: true; visible: importer.channels.length > 0; color: "white"; border.color: "#c9d3db"
             Column { anchors.fill: parent
                 Rectangle { width: parent.width; height: 22; color: "#e9eef2"
-                    Row { x: 8; anchors.verticalCenter: parent.verticalCenter
-                        Repeater { model: [["#", 40], ["原名", 110], ["规范名", 120], ["类别", 140], ["提取辅助", 70], ["依据", 400]]
-                            Text { width: modelData[1]; font.pixelSize: 11; font.bold: true; color: "#41546a"; text: modelData[0] } } } }
+                    Item { anchors.fill: parent
+                        Repeater { model: [["#", 8], ["原名", 48], ["规范名", 158], ["类别", 278], ["提取辅助", 428], ["依据", 508]]
+                            Text { x: modelData[1]; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 11; font.bold: true; color: "#41546a"; text: modelData[0] } } } }
                 ListView { id: chView; objectName: "importChannels"; width: parent.width; height: parent.height - 22; clip: true; model: importer.channels
                     ScrollBar.vertical: ScrollBar { }
-                    delegate: Rectangle { width: chView.width; height: 28; color: modelData.edited ? "#fff4d6" : index % 2 ? "#f7f9fb" : "white"
-                        Row { x: 8; anchors.verticalCenter: parent.verticalCenter; spacing: 0
-                            Text { width: 40; font.pixelSize: 11; color: "#6b7a89"; text: modelData.index }
-                            Text { width: 110; font.pixelSize: 11; text: modelData.original }
-                            TextField { objectName: "chname_" + modelData.index; width: 110; height: 24; font.pixelSize: 11; topPadding: 1; bottomPadding: 1; text: modelData.name; selectByMouse: true
-                                onEditingFinished: if (text !== modelData.name) importer.setChannelName(modelData.index, text) }
-                            Item { width: 10; height: 1 }
-                            ComboBox { objectName: "chkind_" + modelData.index; width: 130; height: 24; font.pixelSize: 11; model: panel.kindNames; currentIndex: modelData.kindIndex; onActivated: importer.setChannelKind(modelData.index, currentIndex) }
-                            Item { width: 10; height: 1 }
-                            CheckBox { objectName: "chaux_" + modelData.index; width: 60; visible: modelData.aux; checked: modelData.auxOn; onToggled: importer.setAuxOn(modelData.index, checked) }
-                            Item { width: 10; height: 1; visible: !modelData.aux }
-                            Text { width: 400; font.pixelSize: 10; color: "#6b7a89"; elide: Text.ElideRight; text: modelData.evidence }
-                        } } } } }
+                    delegate: Rectangle { objectName: "chrow_" + modelData.index; width: chView.width; height: 30; clip: true; color: modelData.edited ? "#fff4d6" : index % 2 ? "#f7f9fb" : "white"
+                        // fixed columns and fixed control sizes: a row never grows (a taller check box used to push the rows into each other)
+                        Text { x: 8; width: 32; height: 30; verticalAlignment: Text.AlignVCenter; font.pixelSize: 11; color: "#6b7a89"; text: modelData.index }
+                        Text { x: 48; width: 104; height: 30; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: 11; text: modelData.original }
+                        TextField { objectName: "chname_" + modelData.index; x: 158; y: 3; width: 110; height: 24; font.pixelSize: 11; topPadding: 1; bottomPadding: 1; text: modelData.name; selectByMouse: true
+                            onEditingFinished: if (text !== modelData.name) importer.setChannelName(modelData.index, text) }
+                        ComboBox { objectName: "chkind_" + modelData.index; x: 278; y: 3; width: 140; height: 24; implicitHeight: 24; font.pixelSize: 11; topPadding: 0; bottomPadding: 0; model: panel.kindNames; currentIndex: modelData.kindIndex
+                            onActivated: importer.setChannelKind(modelData.index, currentIndex) }
+                        CheckBox { objectName: "chaux_" + modelData.index; x: 440; y: 3; width: 30; height: 24; implicitHeight: 24; padding: 0; topPadding: 0; bottomPadding: 0; visible: modelData.aux; checked: modelData.auxOn
+                            onToggled: importer.setAuxOn(modelData.index, checked) }
+                        Text { x: 508; width: parent.width - 514; height: 30; verticalAlignment: Text.AlignVCenter; font.pixelSize: 10; color: "#6b7a89"; elide: Text.ElideRight; text: modelData.evidence }
+                    } } } }
 
         RowLayout { Layout.fillWidth: true; spacing: 8; visible: importer.layouts.length > 0
             Text { objectName: "extractInfo"; font.pixelSize: 12; color: "#243746"; text: importer.extractInfo }

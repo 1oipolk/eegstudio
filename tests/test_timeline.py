@@ -167,3 +167,13 @@ def test_composite_of_step_sources_waits_for_every_part_it_overlaps():
     assert sa.prepared == [(50.0, 60.0)] and sb.prepared == [(0.0, 10.0)] and src.ready(50.0, 70.0, True)  # each record is asked for its own part, in its own time
     src.prepare(0.0, 5.0)
     assert len(sa.prepared) == 2 and len(sb.prepared) == 1  # B is not involved in a view that does not reach it
+
+
+def test_labels_that_would_overlap_are_left_out_record_starts_first():
+    t = Timeline.build([(f"R{i}", f"2025-12-01T{8 + i}:00:07", 600.0) for i in range(12)])
+    crowded = t.ticks(0, t.total, target=40, px=300)  # 12 record starts in 300 px do not fit
+    xs = sorted((k["t"] / t.total * 300, 6.3 * len(k["label"]) + 10) for k in crowded)
+    assert all(a + w <= b + 1e-6 for (a, w), (b, _) in zip(xs, xs[1:]))  # no two labels overlap
+    assert 0 < sum(1 for k in crowded if k.get("start")) < 12
+    roomy = t.ticks(0, 600.0, target=6, px=900)  # one record, plenty of room: the start and the round times
+    assert roomy[0].get("start") and len(roomy) >= 3

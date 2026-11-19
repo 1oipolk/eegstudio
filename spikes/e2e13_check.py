@@ -90,6 +90,9 @@ def main():
     root = view.rootObject()
     pages = find(root, "pages")
     projects.openRecord(RID)
+    pump_until(app, lambda: not timeline.busy, 300)  # (the viewer starts on the timeline of the folder; this part of the check is about one record)
+    if be.scope == "timeline":
+        timeline.leaveToRecord()
     pump(app, 1.0)
     pages.setProperty("currentIndex", 2)
     pump(app, 1.0)
@@ -199,7 +202,9 @@ def main():
     analysis.run()
     check("so is the spectral analysis", "单个记录" in be._status, be._status)
     be._status = ""
-    check("and editing bad stretches", be.addBadFromSelection("Fp1") is False and "单个记录" in be._status)
+    be._operator = "tester"
+    be.vm.set_selection(None)
+    check("marking a bad stretch needs a selection (it is allowed on the timeline)", be.addBadFromSelection("Fp1") is False and "框选" in be._status)
 
     # F. a mark opens its record at that moment
     tabs.setProperty("currentIndex", 6)

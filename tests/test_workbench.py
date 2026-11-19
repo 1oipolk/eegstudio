@@ -84,14 +84,39 @@ def test_a_step_left_out_can_be_confirmed_without_a_preview_and_the_choice_is_re
 
 
 def test_the_run_uses_the_reviewed_quality_check_and_stores_its_own(s, monkeypatch):
-    calls = []
-    real = session_module.run_record
-    monkeypatch.setattr(session_module, "run_record", lambda *a, **k: (calls.append(k.get("qc")), real(*a, **k))[1])
+    scans = []
+    real = session_module.fit_qc
+    monkeypatch.setattr(session_module, "fit_qc", lambda *a, **k: (scans.append(1), real(*a, **k))[1])
     s.run()
-    assert calls[-1] is None and s.stored_qc() is not None  # no quality check yet: the run makes it, and keeps it
+    assert len(scans) == 1 and s.stored_qc() is not None  # no quality check yet: the run makes it, and keeps it
     s.set_value("processing.highpass_hz", 1.0)
     s.run()
-    assert calls[-1] is not None and calls[-1].masks == s.stored_qc().masks  # later runs use it (no second scan)
+    assert len(scans) == 1  # later runs use it: no second scan
     s.set_value("quality.abs_max_uv", 1500.0)
     s.run()
-    assert calls[-1] is None  # the quality parameters changed: scanned again
+    assert len(scans) == 2  # the quality parameters changed: scanned again
+
+
+def test_a_stretch_marked_bad_by_hand_changes_what_the_pipeline_does(s):
+    import numpy as np
+    from eegstudio.viewer_core.quality_view import QcOverride
+    s.ensure_working()
+    plain = s.working_fitted()
+    assert not any(m.get("reason") == "manual" for m in plain.masks)
+    s.save_overrides([QcOverride("add", "F3", 20.0, 30.0, by="tester", note="hand")])
+    f = s.working_fitted()
+    manual = [m for m in f.masks if m.get("reason") == "manual"]
+    assert [(m["channel"], m["start"], m["end"], m["status"]) for m in manual] == [("F3", 20.0, 30.0, "invalid")]
+    assert any(m["channel"] == "F3" and m["start"] <= 20.0 and m["end"] >= 30.0 for m in f.calibration)  # and ASR does not learn from it
+    s.run()
+    assert s.state() == "fresh"
+    res = np.load(s.result_dir / "processed.npy", mmap_mode="r")
+    i = s.names.index("F3")
+    assert np.abs(np.asarray(res[i, int(22 * 250):int(28 * 250)])).max() < 1e-3  # the stretch is quarantined (zeroed) in the result
+    assert any(m.get("reason") == "manual" for m in s.stored_fitted().masks)
+    s.save_overrides([])
+    assert s.state() == "stale"  # the decision was taken back: the result is out of date
+    s.save_overrides([QcOverride("dismiss", "F3", 20.0, 30.0, by="tester")])
+    assert s.state() == "stale"
+    s.run()
+    assert s.state() == "fresh"

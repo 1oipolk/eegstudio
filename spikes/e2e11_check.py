@@ -101,7 +101,7 @@ def main():
     if WORK.exists():
         shutil.rmtree(WORK)
     app, view, be, prep, analysis = open_app(str(WORK / "records"), str(WORK), size=(1100, 680))
-    projects, labels, importer = view._keep[5], view._keep[4], view._keep[6]
+    projects, labels, importer, timeline = view._keep[5], view._keep[4], view._keep[6], view._keep[7]
     pump(app, 1.5)
     root = view.rootObject()
     pages = find(root, "pages")
@@ -180,21 +180,27 @@ def main():
     arr, img = grab(view)
     img.save(str(OUT / "e2e11_3_records.png"))
 
-    # F. batch processing of both kinds together
+    # F. processing of both kinds together (page 2 works on all records; the records page only shows the state)
     t = time.time()
-    click(view, find(root, "batchTodo"))
-    ok = pump_until(app, lambda: not projects.busy and "批量完成" in projects.message, 900)
+    prep.operatorName = "tester"
+    prep.run()
+    pump(app, 0.5)
+    ok = pump_until(app, lambda: not prep.running, 900)
+    projects.refresh()
     states = {r["id"]: (r["state"], r.get("error", "")) for r in projects.rows}
-    check("batch processing of the EEG and sEEG-scalp records", ok, f"{time.time() - t:.0f} s | {projects.message} | {states}")
+    check("batch processing of the EEG and sEEG-scalp records", ok, f"{time.time() - t:.0f} s | {prep.message} | {states}")
     done = [k for k, (st, _) in states.items() if st == "fresh"]
     check("most records are processed (a failure is shown in the table, not hidden)", len(done) >= 4, f"{done}")
 
     # G. open an EEG record and use the stage strip
-    click(view, find(root, "open_DC0382IZ"))
-    pump(app, 2.0)
-    check("opening a record moves to the preprocessing page", pages.property("currentIndex") == 1 and projects.current == "DC0382IZ")
+    projects.showRecord("DC0382IZ")  # a click on the row: the record on the timeline
+    pump_until(app, lambda: not timeline.busy, 300)
     pages.setProperty("currentIndex", 2)
     pump(app, 1.5)
+    check("clicking a row of the record table shows that record on the viewer's timeline", be.scope == "timeline" and be.vm.timeline.segment("DC0382IZ") is not None)
+    timeline.leaveToRecord()  # the single-record tools (labels, analysis) work on one record: the one under the middle of the window
+    pump(app, 2.0)
+    check("'当前记录' is that record", be.scope == "record" and projects.current == "DC0382IZ", f"{be.scope} {projects.current}")
     be.setMode("single")
     pump(app, 0.5)
     check("single window shows one stage and the strip lets me choose which", find(root, "stageA_S3") is not None and find(root, "stageB_S3") is not None and not find(root, "stageB_S3").isVisible())
@@ -209,7 +215,7 @@ def main():
 
     # H. overlay: both stages in one window, panned by the mouse
     be.vm.jump_to(3000.0, span=60.0)
-    click(view, find(root, "modeOverlay"))
+    be.setMode("overlay")
     pump(app, 0.4)
     click(view, find(root, "stageA_S0"))
     click(view, find(root, "stageB_S7"))
@@ -236,7 +242,8 @@ def main():
     img.save(str(OUT / "e2e11_5_overlay.png"))
 
     # I. stacked split and the links
-    click(view, find(root, "modeSplitV"))
+    be.setVertical(True)
+    be.setMode("split")
     pump(app, 1.0)
     a, b = find(root, "wave_0_0"), find(root, "wave_1_0")
     pa, pb = a.mapToScene(QPointF(0, 0)), b.mapToScene(QPointF(0, 0))
@@ -254,7 +261,8 @@ def main():
     check("time is linked between the stacked windows by default", abs(be.panes[0]["t0"] - be.panes[1]["t0"]) < 1e-6 and be.panes[0]["t0"] > t0a + 3, f"{be.panes[0]['t0']:.1f} / {be.panes[1]['t0']:.1f}")
     arr, img = grab(view)
     img.save(str(OUT / "e2e11_6_split_stacked.png"))
-    click(view, find(root, "modeSplitH"))
+    be.setVertical(False)
+    be.setMode("split")
     pump(app, 0.8)
     a, b = find(root, "wave_0_0"), find(root, "wave_1_0")
     check("'左右分屏' puts them side by side again", b.mapToScene(QPointF(0, 0)).x() > a.mapToScene(QPointF(0, 0)).x() + a.width() * 0.5)
@@ -266,7 +274,7 @@ def main():
     check("with the default 'fit' the 24 channels of this record fit the window, nothing to scroll", be.scroll["visible"] is False, f"{n_rows} rows")
     be.setRowHeight("80")
     pump(app, 0.6)
-    check("a fixed row height makes the rows scroll and shows a scroll bar", be.scroll["visible"] is True and find(root, "rowHeightBox") is not None and be.rowHeightLabel == "80")
+    check("a fixed row height makes the rows scroll and shows a scroll bar", be.scroll["visible"] is True and be.rowHeightLabel == "80")
     y0 = be.panes[0]["rows"][0]["y"]
     w = find(root, "wave_0_0")
     pw = w.mapToScene(QPointF(w.width() * 0.5, w.height() * 0.5))
@@ -304,13 +312,15 @@ def main():
     key(view, Qt.Key.Key_Return)
     pump(app, 1.0)
     check("opening another (new) work folder shows an empty record list and no open record", projects.workspace == str(other) and not projects.rows and not projects.hasRecord and other.exists(), projects.message)
+    check("the viewer of an empty work folder has nothing of the old one", be.scope == "record" and prep.recordInfo != "" and not view._keep[8]["g"])
     projects.setWorkspaceText(str(WORK))
     key(view, Qt.Key.Key_Return)
     pump(app, 1.0)
-    check("and the first one again, with its five records", len(projects.rows) == 5 and not projects.hasRecord, projects.message)
-    click(view, find(root, "open_DR0462MD"))
-    pump(app, 2.0)
-    check("a record of the reopened work folder can be opened", projects.current == "DR0462MD" and projects.hasRecord and labels.store.dir.parent.name == "DR0462MD")
+    check("and the first one again, with its five records, all still processed (the progress is inherited), a record open", len(projects.rows) == 5 and projects.hasRecord and all(r["state"] == "fresh" for r in projects.rows if r["processable"]), projects.message)
+    projects.showRecord("DR0462MD")
+    pump_until(app, lambda: not timeline.busy, 300)
+    pump(app, 1.0)
+    check("a record of the reopened work folder can be shown", be.vm.timeline.segment("DR0462MD") is not None and prep.state == "fresh", f"{prep.stateText}")
     print("   doctor categories:", {c["id"]: c["count"] for c in labels.doctorCategories if c["count"]})
     print(f"\n{sum(r[1] for r in results)}/{len(results)} checks passed")
     view.close()

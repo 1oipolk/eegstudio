@@ -11,6 +11,17 @@ def defaults() -> dict:
     return tomllib.loads(files("eegstudio.pipeline").joinpath("default.toml").read_text(encoding="utf-8"))
 
 
+def complete(cfg: dict) -> dict:
+    """Fill in (in place) the parameters a saved table does not have yet: tables and results written by an older version lack the newer switches
+    (``repair.enabled``, ``processing.notch_enabled`` ...), and every one of those means "as before". Returns ``cfg``."""
+    for section, values in defaults().items():
+        mine = cfg.setdefault(section, {})
+        for key, value in values.items():
+            if key not in mine:
+                mine[key] = copy.deepcopy(value)
+    return cfg
+
+
 def make_config(channels: list[str], **sections) -> dict:
     """Defaults + the output channel list + per-section overrides, e.g. ``make_config(names, repair=dict(asr=True))``."""
     cfg = copy.deepcopy(defaults())

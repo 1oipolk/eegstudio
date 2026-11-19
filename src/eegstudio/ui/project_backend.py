@@ -33,6 +33,7 @@ class _Batch(QRunnable):
 class ProjectBackend(QObject):
     changed = pyqtSignal()
     opened = pyqtSignal(str)  # a record was opened: the window moves to the preprocessing page
+    viewRequested = pyqtSignal(str)  # a row was clicked: show this record (on the timeline)
 
     def __init__(self, project: Project, open_record, current: str = "", jobs: int = 2, start_page: int = 0, switch_workspace=None):
         super().__init__()
@@ -113,8 +114,7 @@ class ProjectBackend(QObject):
             self._message = f"打开工作文件夹失败：{type(e).__name__}: {e}"
             self.changed.emit()
             return
-        self._current = ""
-        self._ws_text = str(self.project.work_root)
+        self._ws_text = str(self.project.work_root)  # (the open record is set by the application: the first record of the folder, or none)
         self._message = f"已打开工作文件夹，{len(self.project.entries(refresh=True))} 条记录"
         self.refresh()
 
@@ -156,7 +156,8 @@ class ProjectBackend(QObject):
             for r in allrows:
                 by[r["typeName"]] = by.get(r["typeName"], 0) + 1
             todo = sum(1 for r in allrows if r["processable"] and r["state"] != "fresh")
-            self._summary = "，".join(f"{k} {v}" for k, v in by.items()) + f" · 待处理 {todo} · 工作目录 {self.project.work_root}"
+            hours = sum(r["hours"] for r in allrows if r["processable"])
+            self._summary = "，".join(f"{k} {v}" for k, v in by.items()) + f" · 共 {hours:.1f} 小时 · 待处理 {todo}"
         except Exception as e:  # pragma: no cover - defensive
             self._message = f"读取记录失败：{type(e).__name__}: {e}"
         self.changed.emit()
@@ -177,6 +178,10 @@ class ProjectBackend(QObject):
         """The open record changed without the page being asked (back from the timeline): mark it in the table, stay on the page."""
         self._current = rid
         self.refresh()
+
+    @pyqtSlot(str)
+    def showRecord(self, rid):
+        self.viewRequested.emit(rid)
 
     @pyqtSlot(str)
     def openRecord(self, rid):

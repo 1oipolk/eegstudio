@@ -91,19 +91,29 @@ def test_picking_a_mark_asks_for_its_record_at_its_moment(rig):
     assert be.vm.cursor == pytest.approx(m["time"]) and abs((be.vm.vp(0).t0 + be.vm.vp(0).t1) / 2 - m["time"]) < 1e-6
 
 
-def test_what_is_decided_or_analysed_is_refused_on_the_timeline(rig):
+def test_decisions_are_refused_on_the_timeline_except_marking_bad_stretches(rig):
     be, tb, applied, left, _ = rig
-    assert be.addBadFromSelection("Fp1") is False and "框选" in be._status  # on a record: the usual refusal (no selection yet)
     tb.enter()
     assert wait(lambda: not tb.busy)
-    be.vm.set_selection(10.0, 20.0)
-    be._operator = "tester"
-    assert be.addBadFromSelection("Fp1") is False and "单个记录" in be._status and be.overrides == []
-    be._status = ""
-    assert be.dismissBad("anything") is False and "单个记录" in be._status
-    assert be.timeline_blocked("x") is True
+    assert be.timeline_blocked("x") is True and "单个记录" in be._status
     be.set_scope("record")
     assert be.timeline_blocked("x") is False
+    be.set_scope("timeline")
+    saved = []
+    be.on_overrides = lambda o: saved.append(list(o))
+    be.vm.set_selection(10.0, 20.0)
+    assert be.addBadFromSelection("Fp1") is False and "操作者" in be._status  # no name, no decision
+    be._operator = "tester"
+    changed = []
+    be.overridesChanged.connect(lambda: changed.append(1))
+    assert be.addBadFromSelection("Fp1") is True and len(be.overrides) == 1 and saved and changed == [1]
+    assert any(m["channel"] == "Fp1" and m["status"] == "invalid" and m["reason"] == "manual" for m in be.vm.masks_raw)
+    assert [r["what"] for r in be.overridesList] == ["标为坏段"] and be.overridesList[0]["channel"] == "Fp1"
+    assert be.addBadFromSelection("*") is True and len(be.overrides) == 1 + len(be.vm.names)  # every channel for the selected stretch
+    be.undoOverride(0)
+    assert len(be.overrides) == len(be.vm.names)  # the first decision is gone, the 17 of the second remain
+    be.undoOverride(99)  # no such decision: nothing happens
+    assert be.addBadFromSelection("nonsense") is False
 
 
 def test_jumping_by_clock_and_record_from_the_backend(rig):
@@ -142,3 +152,13 @@ def test_cancelling_a_load_changes_nothing(rig):
         assert be.scope == "timeline"
     else:
         assert tb.message == "已取消" and be.scope == "record"
+
+
+def test_a_timeline_that_was_being_built_when_the_person_went_elsewhere_is_dropped(rig):
+    be, tb, applied, left, _ = rig
+    tb.refresh()
+    assert tb.busy
+    tb.invalidate()  # e.g. a record was opened meanwhile
+    assert wait(lambda: not tb.busy) and applied == [] and be.scope == "record"
+    tb.refresh()  # a new request after that is honoured
+    assert wait(lambda: not tb.busy) and len(applied) == 1 and be.scope == "timeline"

@@ -150,9 +150,10 @@ class Timeline:
                 out.append(dict(t0=max(g.t0, t0), t1=min(g.t1, t1), kind="gap", label=lab, whole=(g.t0 >= t0 and g.t1 <= t1)))
         return sorted(out, key=lambda b: b["t0"])
 
-    def ticks(self, t0: float, t1: float, target: int = 9) -> list[dict]:
+    def ticks(self, t0: float, t1: float, target: int = 9, px: float | None = None) -> list[dict]:
         """Ruler ticks at round times of day inside each visible record (``t``: timeline seconds; ``label``; ``major``), about ``target`` over the view.
-        The start of every record that begins inside the view is labelled too (a short record may contain no round time at all)."""
+        The start of every record that begins inside the view is labelled too (a short record may contain no round time at all).
+        ``px`` (width of the axis): labels that would run into an earlier one are left out (record starts first, then the round times)."""
         want = (t1 - t0) / max(target, 1)
         step = next((s for s in STEPS if s >= want * 0.6), STEPS[-1])
         out = []
@@ -177,8 +178,8 @@ class Timeline:
                 k += 1
             if s.offset >= t0:  # the record begins in view: its start gets a label of its own, and a round time just after it gives way
                 out[mine:] = [x for x in out[mine:] if x["t"] - s.offset >= 0.35 * step]
-                out.insert(mine, dict(t=s.offset, major=True, label=_start_label(d)))
-        return out
+                out.insert(mine, dict(t=s.offset, major=True, start=True, label=_start_label(d)))
+        return out if px is None else _declutter(out, t0, t1, px)
 
     def starts(self) -> list[tuple[str, float]]:
         return [(s.id, s.offset) for s in self.segments]
@@ -253,6 +254,21 @@ def _tick_label(ms: int, step: float, clock: bool, first: bool, last_day: int | 
     day = sec // 86400
     date = d.strftime("%m-%d ") if (first or (last_day is not None and day != last_day)) and step < 86400 else ""
     return date + (d.strftime("%H:%M") if step >= 60 else d.strftime("%H:%M:%S") + fraction)
+
+
+def _declutter(ticks: list[dict], t0: float, t1: float, px: float) -> list[dict]:
+    """Keep the ticks whose labels do not overlap (about 6.3 px per character at the ruler's font): starts of records have priority."""
+    def x(k):
+        return (k["t"] - t0) / (t1 - t0) * px
+
+    taken: list[tuple[float, float]] = []
+    keep = []
+    for k in sorted(ticks, key=lambda k: (not k.get("start"), not k["major"], k["t"])):
+        a, b = x(k), x(k) + 6.3 * len(k["label"]) + 10
+        if all(b <= c or a >= d for c, d in taken):
+            taken.append((a, b))
+            keep.append(k)
+    return sorted(keep, key=lambda k: k["t"])
 
 
 def _start_label(d: datetime | None) -> str:

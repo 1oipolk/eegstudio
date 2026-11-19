@@ -131,7 +131,7 @@ def main():
     seen = set()
     pump_until(app, lambda: (seen.add(round(prep.progress, 1)) or True) and not prep.running, 600)
     dt = time.time() - t
-    check("run finished with a fresh result", prep.state == "fresh" and (prep.session.result_dir / "processed.npy").exists(), f"{dt:.0f} s, message: {prep.message}")
+    check("run finished with a fresh result", prep.state == "fresh" and (prep.session.sessions[0].result_dir / "processed.npy").exists(), f"{dt:.0f} s, message: {prep.message}")
     check("progress advanced through the run", len(seen) >= 3, f"{sorted(seen)}")
     pump(app, 1.0)
     check("viewer follows the new result (steps listed in run order)", [k for k, _ in be._steps] == ["S0", "S1", "S2", "S3", "S4", "S6", "S7"], f"{[k for k, _ in be._steps]}")
@@ -152,7 +152,7 @@ def main():
     click(view, btn)
     pump(app, 0.3)
     check("confirming without an operator name is refused", prep.pending == before and "姓名" in prep.message, prep.message)
-    op = find(root, "operatorField")
+    op = find(root, "globalOperator")
     op.forceActiveFocus()
     op.setProperty("text", "tester")
     QCoreApplication.sendEvent(view, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_A, Qt.KeyboardModifier.NoModifier, "a"))  # makes textEdited fire

@@ -25,7 +25,7 @@ if not exist "%RECORDS%" (
 echo EEG Studio 2.0
 echo   records : %RECORDS%
 echo   work    : %WORK%
-echo   (the first page lists the records; "Open" hands one to the other pages)
+echo   (page 1: folders and the state of the records; page 2: preprocessing of all of them; page 3: all of them on one timeline)
 ".venv\Scripts\python.exe" -X utf8 -m eegstudio.cli app "%RECORDS%" --work "%WORK%" --operator "%~1" --size %SIZE%
 if errorlevel 1 (
   echo.

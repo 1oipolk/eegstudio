@@ -120,3 +120,22 @@ def test_cancel_stops_between_records_and_inside_a_record(project):
 def test_parallel_jobs(project):
     rep = batch_process(project, jobs=2)
     assert rep["summary"]["processed"] == 3 and all(project.status(r)["state"] == "fresh" for r in ("E0", "E1", "S1"))
+
+
+def test_command_line_exports_a_parameter_file_and_batch_uses_it(project, tmp_path, capsys):
+    import json as _json
+    from eegstudio.cli import main
+    from eegstudio.pipeline.group import GroupSession
+    g = GroupSession(project, jobs=1)
+    g.set_value("processing.highpass_hz", 1.0)
+    f = tmp_path / "p.json"
+    assert main(["params-export", str(project.records_dir), "--work", str(project.work_root), "--out", str(f), "--by", "tester"]) == 0
+    assert _json.loads(f.read_text(encoding="utf-8"))["config"]["processing"]["highpass_hz"] == 1.0
+    work2 = tmp_path / "work2"
+    assert main(["batch", str(project.records_dir), "--work", str(work2), "--params", str(f), "--ids", "E0"]) == 0
+    out = capsys.readouterr().out
+    assert "parameters taken from" in out and "1 processed" in out
+    assert project.__class__(project.records_dir, work2).open_session("E0").stored_fitted().config["processing"]["highpass_hz"] == 1.0  # the result was made with the file's table
+    bad = tmp_path / "bad.json"
+    bad.write_text("{}", encoding="utf-8")
+    assert main(["batch", str(project.records_dir), "--work", str(work2), "--params", str(bad)]) == 2

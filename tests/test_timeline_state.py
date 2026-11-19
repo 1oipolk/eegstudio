@@ -101,3 +101,50 @@ def test_the_records_folders_are_left_alone_and_a_failing_record_does_not_hide_t
     (project.entry("S1").path / "meta.json").write_text("{broken", encoding="utf-8")
     got = build_timeline_state(Project(project.records_dir, project.work_root), "E0")
     assert got["records"] == ["E0", "E2"]  # an unreadable record is not a record to the project: the others still show
+
+
+def test_decisions_on_bad_stretches_are_cut_at_record_boundaries_and_saved_per_record(project):
+    from eegstudio.viewer_core.quality_view import QcOverride
+    got = build_timeline_state(project, "E0")
+    tl = got["timeline"]
+    e0, e2 = tl.segment("E0"), tl.segment("E2")
+    assert got["overrides"] == [] and got["base_masks"] is not None
+    over = QcOverride("add", "F3", e0.end - 10.0, e2.offset + 5.0, by="tester")  # across the boundary between E0 and E2
+    gap_one = QcOverride("add", "C3", tl.segment("S1").offset - 20.0, tl.segment("S1").offset - 10.0, by="tester")  # inside the gap before S1
+    got["save_overrides"]([over, gap_one])
+    mine = {rid: project.open_session(rid).overrides() for rid in ("E0", "E2", "S1")}
+    assert [(o.channel, o.start, o.end) for o in mine["E0"]] == [("F3", 90.0, 100.0)] and [(o.channel, o.start, o.end) for o in mine["E2"]] == [("F3", 0.0, 5.0)] and mine["S1"] == []
+    again = build_timeline_state(project, "E0")
+    assert sorted((o.channel, round(o.start, 3), round(o.end, 3)) for o in again["overrides"]) == [("F3", e0.end - 10.0, e0.end), ("F3", e2.offset, e2.offset + 5.0)]
+    assert all(o.by == "tester" for o in again["overrides"])
+
+
+def test_working_preview_of_all_records_uses_the_groups_fitted_state(project):
+    from eegstudio.pipeline.group import GroupSession
+    g = GroupSession(project, jobs=1)
+    assert g.ensure_working()
+    mine = [e for e in g.entries if e.patient_key == "pat_a"]  # the timeline is one patient's (the group may hold several)
+    got = build_timeline_state(project, entries=mine, fitted=g.working_fitted())
+    vm = got["vm"]
+    assert list(vm.sources) == ["S0", "S1", "S2", "S3", "S6"] and "S7" not in vm.sources  # the working preview has no final stage
+    assert got["records"] == ["E0", "E2", "S1"] and all(m["id"].count("|") == 1 for m in got["marks"])
+    s3 = vm.sources["S3"]
+    s3.prepare(5.0, 15.0)  # a step is computed on demand, per record, from the group's fitted state
+    assert np.isfinite(s3.window(5.0, 15.0)).all()
+    s3.prepare(95.0, 110.0)  # a window over the boundary of E0 and E2
+    assert np.isfinite(s3.window(95.0, 110.0)).all()
+    assert vm.sources["S6"].fs == 250.0
+
+
+def test_a_cache_filled_by_the_raw_view_serves_the_working_preview_too(project):
+    from eegstudio.pipeline.group import GroupSession
+    from eegstudio.ui.timeline_state import StateCache
+    cache = StateCache()
+    mine = [e for e in GroupSession(project, jobs=1).entries if e.patient_key == "pat_a"]
+    first = build_timeline_state(project, entries=mine, cache=cache)  # results (E0, E2) / raw (S1): the cache holds what it built
+    g = GroupSession(project, jobs=1)
+    assert g.ensure_working()
+    again = build_timeline_state(project, entries=mine, fitted=g.working_fitted(), cache=cache)  # the same cache, a different kind of state
+    assert list(again["vm"].sources) == ["S0", "S1", "S2", "S3", "S6"]
+    back = build_timeline_state(project, entries=mine, cache=cache)
+    assert "S7" in back["vm"].sources and first["records"] == again["records"] == back["records"]

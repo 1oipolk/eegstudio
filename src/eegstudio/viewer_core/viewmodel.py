@@ -487,7 +487,7 @@ class ViewModel:
             gain = self.split.gain["left" if p == 0 else "right"]
             pxv = [float(row_h * 0.45 / ref[i] * gain * self.channel_gain.get(names[i], 1.0)) for i in vis]
             span = t1 - t0
-            ticks = [dict(f=(k["t"] - t0) / span, label=k["label"], major=k["major"]) for k in self.timeline.ticks(t0, t1, target=max(3, int(width / 120)))]
+            ticks = [dict(f=(k["t"] - t0) / span, label=k["label"], major=k["major"]) for k in self.timeline.ticks(t0, t1, target=max(3, int(width / 100)), px=width)]
             bands = [dict(f0=(b["t0"] - t0) / span, f1=(b["t1"] - t0) / span, kind=b["kind"], label=b["label"], whole=b["whole"]) for b in self.timeline.bands(t0, t1)]
             panes.append(PaneRender(title, layers, [names[i] for i in vis], centres, rect_masks, self._label_geometry(vp, width), notice, cursor_x, sel, t0, t1, pxv,
                                     row_h, self.v_offset, total, float(height), ticks, bands))

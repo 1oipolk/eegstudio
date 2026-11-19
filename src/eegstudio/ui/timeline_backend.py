@@ -58,6 +58,9 @@ class TimelineBackend(QObject):
         self._marks: list[dict] = []
         self._records: list[dict] = []
         self._search, self._important = "", False
+        self._again = False
+        self._gen = 0  # bumped when the person goes elsewhere (opens a record): a build that was already running must not take the viewer back
+        self._started_gen = 0
         self._timeline: Timeline | None = None
 
     # ------------------------------------------------------------------ properties
@@ -111,9 +114,19 @@ class TimelineBackend(QObject):
     # ------------------------------------------------------------------ slots
     @pyqtSlot()
     def enter(self):
-        if self.viewer.scope == "timeline" or self._busy:
+        if self.viewer.scope == "timeline":
+            return
+        self.refresh()
+
+    @pyqtSlot()
+    def refresh(self):
+        """(Re)build the timeline state now (a different stage of the work, or new results). While one is being built, one more is queued."""
+        if self._busy:
+            self._again = True
             return
         self._busy, self._progress, self._label, self._message = True, 0.0, "开始载入", ""
+        self._again = False
+        self._started_gen = self._gen
         self._flag["cancel"] = False
         self.changed.emit()
         self._pool.start(_Build(self._build, self._sig, self._flag))
@@ -155,8 +168,17 @@ class TimelineBackend(QObject):
         self._progress, self._label = f, label
         self.progressChanged.emit()
 
+    def invalidate(self) -> None:
+        """The person went somewhere else (another record is open): a timeline being built now is not wanted any more."""
+        self._gen += 1
+
     def _on_done(self, res):
         self._busy = False
+        if self._started_gen != self._gen:  # built for a state that is gone
+            self.changed.emit()
+            if self._again:
+                self.refresh()
+            return
         try:
             tl = res["timeline"]
             self._timeline = tl
@@ -171,6 +193,8 @@ class TimelineBackend(QObject):
             traceback.print_exc()
             self._message = f"时间线载入失败：{type(e).__name__}: {e}"
         self.changed.emit()
+        if self._again:
+            self.refresh()
 
     def _on_failed(self, msg):
         self._busy = False
@@ -181,9 +205,12 @@ class TimelineBackend(QObject):
         self._busy = False
         self._message = "已取消"
         self.changed.emit()
+        if self._again:
+            self.refresh()
 
     def clear(self) -> None:
         """Another record or workspace is open: the timeline of the old one is gone."""
+        self.invalidate()
         self._marks, self._records, self._timeline = [], [], None
         self._message = ""
         self.changed.emit()

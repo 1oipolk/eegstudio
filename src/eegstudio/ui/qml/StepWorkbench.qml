@@ -8,7 +8,7 @@ Column {
     id: wb
     property bool compact: false
     property bool showChecks: true
-    property bool showAdvanced: false
+    property bool showMore: false
     readonly property int idx: { for (var i = 0; i < prep.cards.length; i++) if (prep.cards[i].name === prep.selected) return i; return 0 }
     readonly property var card: prep.cards.length > 0 ? prep.cards[idx] : null
     spacing: 8
@@ -36,8 +36,6 @@ Column {
         }
     }
 
-    Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#6b7a89"
-        text: "勾选＝加入这一步，去掉勾＝跳过它（质量检测一直保留）。点名字查看和调整它的参数。" }
     Flow { objectName: "stepChips"; width: parent.width; spacing: 6
         Repeater { model: prep.cards; Chip { c: modelData } } }
     Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#41546a"
@@ -65,7 +63,7 @@ Column {
         CB { objectName: "stopPreview"; text: "取消"; visible: prep.previewing; onClicked: prep.cancel() }
     }
     Text { objectName: "stepConfirmText"; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: wb.card && wb.card.confirmed ? "#2e9b5b" : "#a06a00"
-        text: wb.card && wb.card.confirmed ? "✓ 已由 " + wb.card.confirmedBy + " 确认（" + wb.card.confirmedAt + "）" : "未确认（这一步或它之前的参数一改，确认就失效）" }
+        text: wb.card && wb.card.confirmed ? "✓ " + wb.card.confirmedBy + " 已确认（" + wb.card.confirmedAt + "）" : "未确认" }
 
     Text { visible: wb.showChecks && wb.card !== null && wb.card.pending > 0; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#a06a00"
         text: wb.card ? wb.card.pending + " 项人工检查等你确认（见页面最下方的“人工检查项”）" : "" }
@@ -77,16 +75,14 @@ Column {
 
     Column { width: parent.width; spacing: 2; opacity: wb.card && wb.card.hasSwitch && !wb.card.enabled ? 0.45 : 1.0
         Repeater { model: wb.card ? wb.card.key : []; ParamRow { p: modelData; compact: wb.compact; enabled: !prep.running } } }
-    CB { visible: wb.card !== null && wb.card.advanced.length > 0; text: wb.showAdvanced ? "▾ 高级参数" : "▸ 高级参数（" + (wb.card ? wb.card.advanced.length : 0) + "）"; onClicked: wb.showAdvanced = !wb.showAdvanced }
-    Column { width: parent.width; spacing: 2; visible: wb.showAdvanced
-        Repeater { model: wb.card && wb.showAdvanced ? wb.card.advanced : []; ParamRow { p: modelData; compact: wb.compact; enabled: !prep.running } } }
-
-    // ---------------------------------------------------------------- order of the middle steps
-    Rectangle { visible: !wb.compact; width: parent.width; height: 1; color: "#c9d3db" }
-    Row { visible: !wb.compact; spacing: 8
-        Text { anchors.verticalCenter: parent.verticalCenter; text: "步骤顺序（高级）"; font.pixelSize: 12; color: "#41546a" }
-        ComboBox { objectName: "orderBox"; implicitWidth: 260; implicitHeight: 26; font.pixelSize: 11; model: prep.orderLabels; currentIndex: prep.orderIndex; onActivated: prep.setOrderIndex(currentIndex) } }
-    Text { visible: !wb.compact; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: "默认是旧引擎的顺序。其他顺序请先在消融台比较，ASR 必须在高通之后。" }
+    // ---------------------------------------------------------------- rarely needed: the other parameters of the step, and the order of the steps
+    CB { objectName: "moreSettings"; text: wb.showMore ? "▾ 更多设置" : "▸ 更多设置"; onClicked: wb.showMore = !wb.showMore }
+    Column { width: parent.width; spacing: 4; visible: wb.showMore
+        Repeater { model: wb.card && wb.showMore ? wb.card.advanced : []; ParamRow { p: modelData; compact: wb.compact; enabled: !prep.running } }
+        Row { spacing: 8; visible: !wb.compact
+            Text { anchors.verticalCenter: parent.verticalCenter; text: "步骤顺序"; font.pixelSize: 12; color: "#41546a" }
+            ComboBox { objectName: "orderBox"; implicitWidth: 260; implicitHeight: 26; font.pixelSize: 11; model: prep.orderLabels; currentIndex: prep.orderIndex; onActivated: prep.setOrderIndex(currentIndex) } }
+        Text { visible: !wb.compact; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: "默认是旧引擎的顺序；其他顺序请先在消融台比较，ASR 必须在高通之后。" } }
 
     // ---------------------------------------------------------------- manual checks of the stored result
     Rectangle { visible: wb.showChecks; width: parent.width; height: 1; color: "#c9d3db" }

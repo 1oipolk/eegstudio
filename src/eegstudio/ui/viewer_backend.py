@@ -56,6 +56,8 @@ class ViewerBackend(QObject):
     badListChanged = pyqtSignal()
     channelsChanged = pyqtSignal()
     stateChanged = pyqtSignal()
+    selectionChanged = pyqtSignal()
+    overridesChanged = pyqtSignal()  # the person marked a stretch bad / not bad: the preview and the results depend on it
     openRecordAt = pyqtSignal(str, float, str)  # (record id, time inside that record, mark id): the person picked a mark of another record on the timeline
 
     def __init__(self, vm: ViewModel, steps: list[tuple[str, str]], overrides=None, operator: str = "", on_overrides=None):
@@ -84,12 +86,15 @@ class ViewerBackend(QObject):
         self._bad = self._bad_rows()
         self._scroll = dict(visible=False, pos=0.0, size=1.0)
         self._vertical = False
+        self._locked: list[str] = []  # stages that do not exist yet (step-by-step preprocessing): shown, but not selectable
         self._scope = "record"  # "timeline": all records of the patient in one view (look and navigate only; deciding and analysing are done inside one record)
 
-    def rebind(self, vm: ViewModel, steps: list[tuple[str, str]], overrides=None, on_overrides=None) -> None:
-        """Show another state (e.g. after a new processing run) in the same window."""
+    def rebind(self, vm: ViewModel, steps: list[tuple[str, str]], overrides=None, on_overrides=None, base_masks=None) -> None:
+        """Show another state (e.g. after a new processing run) in the same window. ``base_masks``: the quality masks WITHOUT the person's decisions (the pipeline's
+        masks already contain them; they are kept apart so a decision can be taken back)."""
         self.vm, self._steps = vm, steps
-        self.original_masks = qv.apply_overrides(list(vm.masks_raw), [])
+        self._locked = []
+        self.original_masks = qv.apply_overrides(list(vm.masks_raw if base_masks is None else base_masks), [])
         vm.masks_raw = list(self.original_masks)
         self.overrides = list(overrides or [])
         if self.overrides:
@@ -101,6 +106,7 @@ class ViewerBackend(QObject):
         self._bad = self._bad_rows()
         self.badListChanged.emit()
         self.channelsChanged.emit()
+        self.selectionChanged.emit()
         self.stateChanged.emit()
         self.refresh()
 
@@ -151,9 +157,42 @@ class ViewerBackend(QObject):
     def channels(self):
         return [dict(name=n, hidden=n in self.vm.hidden, solo=n in self.vm.solo, gain=self.vm.channel_gain.get(n, 1.0)) for n in self.vm.names]
 
+    @pyqtProperty("QVariantList", notify=selectionChanged)
+    def selection(self):
+        s = self.vm.selection
+        return [] if s is None else [float(s[0]), float(s[1])]
+
     @pyqtProperty(str, notify=stateChanged)
     def mode(self):
         return self.vm.mode
+
+    @pyqtProperty("QStringList", notify=stateChanged)
+    def lockedStages(self):
+        return list(self._locked)
+
+    def set_locked(self, keys) -> None:
+        """Lock the buttons of stages that have not been worked out yet; a pane that shows one falls back to the last open stage before it."""
+        keys = [k for k in keys if k in {k2 for k2, _ in self._steps}]
+        if keys == self._locked:
+            return
+        self._locked = keys
+        order = [k for k, _ in self._steps]
+        for p in (0, 1):
+            if self.vm.pane_keys[p] in keys:
+                open_before = [k for k in order[:order.index(self.vm.pane_keys[p])] if k not in keys]
+                self.vm.pane_keys[p] = open_before[-1] if open_before else order[0]
+        self.stateChanged.emit()
+        self.refresh()
+
+    @pyqtSlot(int, str)
+    def setStep(self, pane, key):
+        if key in self._locked:
+            self._status = "这个阶段还没有处理：先在预处理里确认前面的步骤，或点“预览”"
+            self.statusChanged.emit()
+            return
+        self.vm.set_step(pane, key)
+        self.stateChanged.emit()
+        self.refresh()
 
     @pyqtProperty(str, notify=stateChanged)
     def scope(self):
@@ -359,12 +398,6 @@ class ViewerBackend(QObject):
             self.vm.vp(p).fit()
         self.refresh()
 
-    @pyqtSlot(int, str)
-    def setStep(self, pane, key):
-        self.vm.set_step(pane, key)
-        self.stateChanged.emit()
-        self.refresh()
-
     @pyqtSlot(str)
     def compareWithPrevious(self, key):
         order = [k for k, _ in self._steps]
@@ -510,11 +543,13 @@ class ViewerBackend(QObject):
     def setSelectionFraction(self, pane, f0, f1):
         vp = self.vm.vp(pane)
         self.vm.set_selection(vp.t0 + f0 * vp.span, vp.t0 + f1 * vp.span)
+        self.selectionChanged.emit()
         self.refresh()
 
     @pyqtSlot()
     def clearSelection(self):
         self.vm.set_selection(None)
+        self.selectionChanged.emit()
         self.refresh()
 
     @pyqtSlot(float)
@@ -535,19 +570,34 @@ class ViewerBackend(QObject):
             self.refresh()
 
     # ------------------------------------------------------------------ the person's decisions on bad stretches
-    def _record_override(self, o: qv.QcOverride) -> None:
-        self.overrides.append(o)
+    def _overrides_changed(self) -> None:
         self.vm.masks_raw = qv.apply_overrides(self.original_masks, self.overrides)
         self._bad = self._bad_rows()
         if self.on_overrides:
             self.on_overrides(self.overrides)
         self.badListChanged.emit()
+        self.overridesChanged.emit()
         self.refresh()
+
+    def _record_override(self, o: qv.QcOverride) -> None:
+        self.overrides.append(o)
+        self._overrides_changed()
+
+    @pyqtProperty("QVariantList", notify=badListChanged)
+    def overridesList(self):
+        """The person's own decisions, in the order taken, each can be taken back."""
+        tl = self.vm.timeline
+        return [dict(index=i, add=o.action == "add", what=("标为坏段" if o.action == "add" else "不是坏段"), channel=o.channel, start=o.start, end=o.end, by=o.by,
+                     at=o.at[:16].replace("T", " "), clock=tl.clock_text(o.start)[:19]) for i, o in enumerate(self.overrides)]
+
+    @pyqtSlot(int)
+    def undoOverride(self, i):
+        if 0 <= i < len(self.overrides):
+            del self.overrides[i]
+            self._overrides_changed()
 
     @pyqtSlot(str, result=bool)
     def dismissBad(self, mask_id):
-        if self.timeline_blocked("改坏段"):
-            return False
         row = next((r for r in self._bad if r["id"] == mask_id), None)
         if row is None or not self._operator.strip():
             self._status = "请先在右侧填写操作者姓名" if row is not None else "没有这条坏段"
@@ -559,12 +609,15 @@ class ViewerBackend(QObject):
 
     @pyqtSlot(str, result=bool)
     def addBadFromSelection(self, channel):
-        if self.timeline_blocked("标坏段"):
-            return False
+        """Mark the selected time span bad on one channel (``"*"``: on every channel: a stretch of bad signal for the whole recording)."""
         sel = self.vm.selection
-        if sel is None or not self._operator.strip() or channel not in self.vm.names:
-            self._status = "请先框选时间段并填写操作者姓名" if sel is None or not self._operator.strip() else "未知通道"
+        if sel is None or not self._operator.strip() or (channel != "*" and channel not in self.vm.names):
+            self._status = "请先框选时间段（工具选“分析/框选”后在波形上拖动）并填写操作者姓名" if sel is None or not self._operator.strip() else "未知通道"
             self.statusChanged.emit()
             return False
-        self._record_override(qv.QcOverride("add", channel, sel[0], sel[1], by=self._operator, note="marked bad in the viewer"))
+        for ch in (self.vm.names if channel == "*" else [channel]):
+            self.overrides.append(qv.QcOverride("add", ch, sel[0], sel[1], by=self._operator, note="marked bad in the viewer"))
+        self._overrides_changed()
+        self._status = f"已把 {sel[0]:.1f}–{sel[1]:.1f} s 标为坏段（{'所有通道' if channel == '*' else channel}）：重新预览或处理后生效"
+        self.statusChanged.emit()
         return True

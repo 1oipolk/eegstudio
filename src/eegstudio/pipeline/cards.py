@@ -105,7 +105,11 @@ PARAM_BY_KEY = {p.key: p for c in CARDS for p in c.params}
 # ---------------------------------------------------------------------------------------------------- values
 def get_value(cfg: dict, key: str):
     section, name = key.split(".")
-    v = cfg[section][name]
+    try:
+        v = cfg[section][name]
+    except KeyError:  # a table of an older version: the parameter did not exist then, the default is what it did
+        from .config import defaults
+        v = defaults()[section][name]
     if key == "processing.notch_hz":
         return next((label for label, hz in NOTCH_CHOICES.items() if hz == list(v)), "自定义")
     return v
@@ -227,7 +231,7 @@ def validate(cfg: dict, fs: float, samples: int | None = None, n_channels: int |
     if r["interpolate"] and r["interpolation_min_good"] > (n_channels or 99) - 1:
         out.append(Issue("error", "repair", "至少需要的好通道数超过了通道总数"))
     if samples is not None and r["asr"] and r["asr_calibration_seconds"] * fs >= samples:
-        out.append(Issue("error", "asr", "校准时长超过记录长度"))
+        out.append(Issue("warning", "asr", "校准时长超过这条记录的长度：这条记录没有足够的干净数据校准，不会做去伪迹（信号原样通过）"))
     if q["line_hz"] != 50 and 50 in p["notch_hz"]:
         out.append(Issue("warning", "hp_notch", f"质量检测按 {q['line_hz']:g} Hz 判工频，但陷波设为 50 Hz，两者不一致"))
     if q["line_hz"] == 50 and p["notch_hz"] and 50 not in p["notch_hz"]:

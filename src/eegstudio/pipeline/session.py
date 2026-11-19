@@ -22,8 +22,9 @@ from pathlib import Path
 
 import numpy as np
 
-from . import cards, checks
-from .config import make_config
+from . import cards, checks, params
+from .config import complete, make_config
+from ..viewer_core import quality_view as qv
 from .runner import Fitted, QcFit, adc_limits, fit_asr, fit_qc, run_record, save_result
 
 PREVIEW_AFTER_FLAG_S = 60.0  # a doctor onset flag is used as the start of a 60 s retention window (no end is known)
@@ -45,12 +46,13 @@ class PrepSession:
         self.flags = list(flags or [])  # seconds of doctor onset candidates (only used to place windows for the ASR check)
         saved = self.dir / "config.json"
         if saved.exists():
-            self.cfg = json.loads(saved.read_text(encoding="utf-8"))
+            self.cfg = complete(json.loads(saved.read_text(encoding="utf-8")))  # (a table saved by an older version lacks the newer switches)
             self.cfg["processing"]["channels"] = list(self.names)
         else:
             self.cfg = make_config(self.names)
         self.conf = checks.Confirmations(self.dir / "checks.json")
         self._json_cache: dict = {}
+        self._fit_cache = None
 
     # ------------------------------------------------------------------ parameters
     @property
@@ -87,6 +89,30 @@ class PrepSession:
         self.cfg = make_config(self.names)
         self.save_config()
 
+    def export_params(self, path, by: str = "") -> None:
+        params.export_params(self.cfg, path, by)
+
+    def trial_from_file(self, path) -> tuple[dict, list[str], str]:
+        """(the table the file would give this record, keys ignored, "" or why it cannot be used here)"""
+        loaded = params.read_params(path)
+        trial, ignored = params.merged(self.cfg, loaded)
+        trial["processing"]["channels"] = list(self.names)
+        errors = [i.text for i in cards.validate(trial, self.fs, self.record.samples, len(self.names)) if i.level == "error"]
+        return trial, ignored, ("；".join(dict.fromkeys(errors)) if errors else "")
+
+    def import_params(self, path) -> dict:
+        """Take the parameter table from a file. Nothing changes when the file is not usable (``error`` says why)."""
+        try:
+            trial, ignored, error = self.trial_from_file(path)
+        except ValueError as e:
+            return dict(error=str(e), changed=[], ignored=[])
+        if error:
+            return dict(error="这个文件的参数在这条记录上不能用：" + error, changed=[], ignored=ignored)
+        changed = cards.changed_keys(self.cfg, trial)
+        self.cfg = trial
+        self.save_config()
+        return dict(error="", changed=changed, ignored=ignored)
+
     def issues(self) -> list[cards.Issue]:
         return cards.validate(self.cfg, self.fs, self.record.samples, len(self.names))
 
@@ -107,17 +133,69 @@ class PrepSession:
     def stored_fitted(self) -> Fitted | None:
         if not self.has_result():
             return None
+        path = self.result_dir / "fitted.json"
         try:
-            return Fitted.from_json(json.loads((self.result_dir / "fitted.json").read_text(encoding="utf-8")))
+            st = path.stat()
+            stamp = (str(path), st.st_mtime_ns, st.st_size)
+            if self._fit_cache is not None and self._fit_cache[0] == stamp:  # the page asks for the state after every edit: parse the file once per version
+                return self._fit_cache[1]
+            fitted = Fitted.from_json(json.loads(path.read_text(encoding="utf-8")))
         except (OSError, ValueError, KeyError):
             return None
+        self._fit_cache = (stamp, fitted)
+        return fitted
 
     def state(self) -> str:
         """none | fresh | stale"""
         f = self.stored_fitted()
         if f is None:
             return "none"
-        return "fresh" if not cards.changed_keys(f.config, self.cfg) and f.config["processing"]["channels"] == self.names else "stale"
+        same = not cards.changed_keys(f.config, self.cfg) and f.config["processing"]["channels"] == self.names
+        try:
+            used = (self.result_dir / "overrides_sig.txt").read_text(encoding="utf-8")
+        except OSError:
+            used = ""
+        return "fresh" if same and used == self.overrides_sig() else "stale"
+
+    # ------------------------------------------------------------------ the person's decisions on bad stretches (they change what the pipeline does)
+    @property
+    def overrides_path(self) -> Path:
+        return self.dir / "qc_overrides.json"
+
+    def overrides(self) -> list:
+        """Dismissed false alarms and stretches marked bad by hand, in the order decided (an old result folder's file is read when there is none here)."""
+        p = self.overrides_path
+        if not p.exists():
+            legacy = self.result_dir / "qc_overrides.json"
+            p = legacy if legacy.exists() else p
+        try:
+            return qv.load_overrides(p)
+        except (OSError, ValueError, TypeError):
+            return []
+
+    def save_overrides(self, overrides: list) -> None:
+        self.dir.mkdir(parents=True, exist_ok=True)
+        qv.save_overrides(self.overrides_path, overrides)
+
+    def overrides_sig(self) -> str:
+        ov = self.overrides()
+        return "" if not ov else hashlib.sha1(json.dumps([(o.action, o.channel, round(o.start, 3), round(o.end, 3), o.status) for o in ov]).encode()).hexdigest()[:12]
+
+    def effective_qc(self, qc: QcFit | None = None) -> QcFit | None:
+        """The stored quality check with the person's decisions applied: what the preview and the run actually use."""
+        qc = qc or self.stored_qc()
+        ov = self.overrides()
+        if qc is None or not ov:
+            return qc
+        return QcFit(qv.apply_overrides(qc.masks, ov), qv.apply_overrides(qc.calibration, ov))
+
+    def info(self) -> str:
+        r = self.record
+        return f"{len(self.names)} 通道 · {r.fs:g} Hz · {r.samples / r.fs / 3600:.2f} h"
+
+    def counts(self) -> dict:
+        st = self.state()
+        return dict(total=1, fresh=int(st == "fresh"), none=int(st == "none"), stale=int(st == "stale"))
 
     def run(self, progress=None, cancelled=None) -> dict:
         """Run the pipeline with the current table and store the result; returns a short summary. Raises ValueError for an invalid table."""
@@ -126,7 +204,7 @@ class PrepSession:
             raise ValueError("；".join(problems))
         rec, names = self.record, self.names
         limits = self._limits()
-        qc = self.stored_qc()  # the quality check the person has looked at (if any) is the one the run uses
+        raw_qc = self.stored_qc()  # the quality check the person has looked at (if any) is the one the run uses
 
         def tick(f):
             if cancelled and cancelled():
@@ -136,7 +214,10 @@ class PrepSession:
 
         t = time.time()
         read = lambda a, b: rec.read_uv(a, b, names).astype(np.float64)
-        res = run_record(read, rec.samples, int(rec.fs), names, self.cfg, limits=limits, qc=qc, progress=tick)
+        if raw_qc is None:
+            raw_qc = fit_qc(read, rec.samples, int(rec.fs), names, self.cfg, limits, progress=lambda f: tick(0.4 * f))
+            self._store_qc(raw_qc)
+        res = run_record(read, rec.samples, int(rec.fs), names, self.cfg, limits=limits, qc=self.effective_qc(raw_qc), progress=tick)
         if cancelled and cancelled():
             raise Cancelled()
         run_id = time.strftime("%Y%m%d_%H%M%S")
@@ -146,8 +227,7 @@ class PrepSession:
             n += 1
             target = self.dir / "results" / f"{run_id}_{n}"
         save_result(res, target)
-        if qc is None:
-            self._store_qc(QcFit(res.fitted.masks, res.fitted.calibration))
+        (target / "overrides_sig.txt").write_text(self.overrides_sig(), encoding="utf-8")
         if progress:
             progress(0.93, "计算检查项")
         self.compute_items(res.fitted, res.report, dict(masks=res.quality_masks, flags=res.quality_flags), read, target)
@@ -183,7 +263,7 @@ class PrepSession:
         cfg = cfg or self.cfg
         c = copy.deepcopy(cfg)
         c["processing"].pop("residual_enabled", None)  # the residual check comes after ASR
-        return hashlib.sha1((json.dumps(c, sort_keys=True) + self.qc_key(cfg)).encode()).hexdigest()[:16]
+        return hashlib.sha1((json.dumps(c, sort_keys=True) + self.qc_key(cfg) + self.overrides_sig()).encode()).hexdigest()[:16]
 
     def _read_json(self, name: str):
         """Stored working state (parsed once per version of the file: the page asks for the status after every edit)."""
@@ -241,7 +321,7 @@ class PrepSession:
         """The fitted state for the parameters as they stand now (quality masks, ASR calibration), or None while a part is missing."""
         if not self.work_ready():
             return None
-        qc = self.stored_qc()
+        qc = self.effective_qc()
         _, state = self.stored_asr()
         return Fitted(list(self.names), self.fs, copy.deepcopy(self.cfg), qc.masks, qc.calibration, state if self._asr_on() else None)
 
@@ -270,7 +350,7 @@ class PrepSession:
         if self._asr_on(cfg) and not self.stored_asr()[0]:
             tick(0.88, "校准去伪迹（ASR）")
             try:
-                state = fit_asr(self._reader(), self.record.samples, self.fs, self.names, cfg, qc, cancelled=cancelled)
+                state = fit_asr(self._reader(), self.record.samples, self.fs, self.names, cfg, self.effective_qc(qc), cancelled=cancelled)
             except InterruptedError:
                 raise Cancelled()
             self._write_json("asr.json", dict(key=asr_key, state=state))

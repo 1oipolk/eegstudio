@@ -217,65 +217,76 @@ Rectangle {
         Rectangle { Layout.fillWidth: true; height: 24; color: "#243746"
             Text { anchors.verticalCenter: parent.verticalCenter; x: 8; width: parent.width - 16; elide: Text.ElideRight; font.pixelSize: 12; color: "white"; text: backend.status } }
 
-        // layout of the view: one window, two windows (side by side / stacked), both stages in one window, or their difference
+        // ---- the toolbar: what is needed all the time; everything else is under "更多"
         Flow { Layout.fillWidth: true; Layout.margins: 3; spacing: 4
-            CL { text: "布局"; color: "#41546a" }
-            CB { objectName: "modeSingle"; text: "单窗"; checkable: true; checked: backend.mode === "single"; onClicked: backend.setMode("single") }
-            CB { objectName: "modeSplitH"; text: "左右分屏"; checkable: true; checked: backend.mode === "split" && !backend.vertical; onClicked: { backend.setVertical(false); backend.setMode("split") } }
-            CB { objectName: "modeSplitV"; text: "上下分屏"; checkable: true; checked: backend.mode === "split" && backend.vertical; onClicked: { backend.setVertical(true); backend.setMode("split") } }
-            CB { objectName: "modeOverlay"; text: "叠加"; checkable: true; checked: backend.mode === "overlay"; onClicked: backend.setMode("overlay") }
-            CB { objectName: "modeDiff"; text: "差值 A−B"; checkable: true; checked: backend.mode === "diff"; onClicked: backend.setMode("diff") }
-            CB { text: "对比上一步"; onClicked: backend.compareWithPrevious(backend.paneKeys[1]) }
-            CK { visible: root.paneCount === 2; text: "时间联动"; checked: backend.links.time; onToggled: backend.setLink("time", checked) }
-            CK { visible: root.paneCount === 2; text: "光标联动"; checked: backend.links.cursor; onToggled: backend.setLink("cursor", checked) }
-            CK { visible: root.paneCount === 2; text: "幅值联动"; checked: backend.links.gain; onToggled: backend.setLink("gain", checked) }
-        }
-        // the time axis: one record or the whole timeline of the patient (all records in time order), jumping by clock time
-        Flow { Layout.fillWidth: true; Layout.margins: 3; spacing: 4
-            CL { text: "时间轴"; color: "#41546a" }
-            Chip { objectName: "scopeRecord"; text: "当前记录"; checked: backend.scope === "record"; onClicked: { if (backend.scope === "timeline") timeline.leaveToRecord(); else checked = true } }
-            Chip { objectName: "scopeTimeline"; text: timeline.busy ? "载入中…" : "时间线（患者全部记录）"; checked: backend.scope === "timeline"; enabled: !timeline.busy
+            CC { objectName: "layoutBox"; implicitWidth: 104; model: ["单窗", "左右分屏", "上下分屏", "叠加", "差值 A−B"]
+                currentIndex: backend.mode === "single" ? 0 : backend.mode === "overlay" ? 3 : backend.mode === "diff" ? 4 : backend.vertical ? 2 : 1
+                onActivated: (i) => { if (i === 0) backend.setMode("single"); else if (i === 1) { backend.setVertical(false); backend.setMode("split") } else if (i === 2) { backend.setVertical(true); backend.setMode("split") }
+                    else if (i === 3) backend.setMode("overlay"); else backend.setMode("diff") } }
+            Chip { objectName: "scopeTimeline"; text: timeline.busy ? "载入中…" : "全部记录"; checked: backend.scope === "timeline"; enabled: !timeline.busy
+                ToolTip.visible: hovered; ToolTip.delay: 600; ToolTip.text: "这个工作文件夹里的所有记录按时间排成一条（只看；判读、分析在“当前记录”里做）"
                 onClicked: { if (backend.scope !== "timeline") timeline.enter(); else checked = true } }
-            CB { objectName: "prevRecord"; visible: backend.scope === "timeline"; text: "◀ 上一记录"; onClicked: backend.jumpRecord(-1) }
-            CB { objectName: "nextRecord"; visible: backend.scope === "timeline"; text: "下一记录 ▶"; onClicked: backend.jumpRecord(1) }
-            CL { text: "跳到"; color: "#41546a" }
-            CT { id: clockField; objectName: "clockField"; implicitWidth: 170; placeholderText: "时:分:秒，或 月-日 时:分"; selectByMouse: true; onAccepted: backend.jumpClock(text) }
+            Chip { objectName: "scopeRecord"; text: "当前记录"; checked: backend.scope === "record"
+                onClicked: { if (backend.scope === "timeline") timeline.leaveToRecord(); else checked = true } }
+            CB { objectName: "prevRecord"; visible: backend.scope === "timeline"; text: "◀ 记录"; ToolTip.visible: hovered; ToolTip.text: "上一个记录"; onClicked: backend.jumpRecord(-1) }
+            CB { objectName: "nextRecord"; visible: backend.scope === "timeline"; text: "记录 ▶"; ToolTip.visible: hovered; ToolTip.text: "下一个记录"; onClicked: backend.jumpRecord(1) }
+            CT { id: clockField; objectName: "clockField"; implicitWidth: 150; placeholderText: "跳到 时:分:秒 / 月-日 时:分"; selectByMouse: true; onAccepted: backend.jumpClock(text) }
             CB { objectName: "clockGo"; text: "跳转"; onClicked: backend.jumpClock(clockField.text) }
+            Repeater { model: [["browse", "浏览"], ["annotate", "标注"], ["analysis", "框选"]]
+                Chip { text: modelData[1]; checked: backend.tool === modelData[0]; onClicked: backend.setTool(modelData[0]) } }
+            CB { text: "全程"; onClicked: backend.fitAll() }
+            CB { objectName: "moreButton"; text: "更多 ▾"; onClicked: moreMenu.open() }
             CB { text: "取消"; visible: timeline.busy; onClicked: timeline.cancel() }
             CL { visible: timeline.busy; text: Math.round(timeline.progress * 100) + " %  " + timeline.progressLabel; color: "#8a5a00" }
-            CL { visible: !timeline.busy && backend.scope === "timeline"; text: backend.timelineInfo.records + " 个记录 · " + backend.timelineInfo.first + " → " + backend.timelineInfo.last; color: "#286579" }
         }
-        Text { visible: timeline.message !== "" && !timeline.busy; Layout.fillWidth: true; Layout.leftMargin: 6; Layout.rightMargin: 6; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#8a5a00"; text: timeline.message }
-        // the stage strip: which stage of the processing is shown (A; and B when two stages are compared)
+        Text { visible: timeline.message !== "" && !timeline.busy && backend.scope === "timeline"; Layout.fillWidth: true; Layout.leftMargin: 6; Layout.rightMargin: 6; elide: Text.ElideRight; font.pixelSize: 10; color: "#6b7a89"; text: timeline.message }
+        // the stages of the processing: A (and B when two are compared); a stage that has not been worked out yet is locked
         Flow { Layout.fillWidth: true; Layout.leftMargin: 3; Layout.rightMargin: 3; spacing: 4
-            CL { text: backend.mode === "single" ? "显示阶段" : "A 阶段"; color: "#286579"; font.bold: true }
+            CL { text: backend.mode === "single" ? "阶段" : "A"; color: "#286579"; font.bold: true }
             Repeater { model: backend.steps
                 Chip { objectName: "stageA_" + modelData.key; text: modelData.short; accent: "#286579"; checked: backend.paneKeys[0] === modelData.key
+                    enabled: backend.lockedStages.indexOf(modelData.key) < 0; opacity: enabled ? 1.0 : 0.4
+                    ToolTip.visible: !enabled && hovered; ToolTip.text: "还没处理：先确认前面的步骤，或在预处理里点“预览”"
                     onClicked: backend.setStep(0, modelData.key) } }
         }
         Flow { Layout.fillWidth: true; Layout.leftMargin: 3; Layout.rightMargin: 3; spacing: 4; visible: backend.mode !== "single"
-            CL { text: "B 阶段"; color: "#d9822b"; font.bold: true }
+            CL { text: "B"; color: "#d9822b"; font.bold: true }
             Repeater { model: backend.steps
                 Chip { objectName: "stageB_" + modelData.key; text: modelData.short; accent: "#d9822b"; checked: backend.paneKeys[1] === modelData.key
+                    enabled: backend.lockedStages.indexOf(modelData.key) < 0; opacity: enabled ? 1.0 : 0.4
+                    ToolTip.visible: !enabled && hovered; ToolTip.text: "还没处理：先确认前面的步骤，或在预处理里点“预览”"
                     onClicked: backend.setStep(1, modelData.key) } }
+            CB { text: "对比上一步"; onClicked: backend.compareWithPrevious(backend.paneKeys[1]) }
         }
-        Flow { Layout.fillWidth: true; Layout.margins: 3; spacing: 4
-            CL { text: "导联" }
-            CC { implicitWidth: 150; model: backend.montageNames; currentIndex: backend.montageIndex; onActivated: backend.setMontage(currentText) }
-            CL { text: "显示滤波" }
-            CC { implicitWidth: 150; model: backend.filterNames; onActivated: backend.setFilterPreset(currentText) }
-            CL { text: "坏段" }
-            CC { implicitWidth: 80; model: backend.badDisplayNames; onActivated: backend.setBadDisplay(currentText) }
-            CK { text: "显示掩码"; checked: true; onToggled: backend.setShowMasks(checked) }
-            CB { text: "自动增益"; checkable: true; checked: true; onClicked: backend.setGainMode(checked ? "auto" : "fixed") }
-            CL { text: "行高" }
-            CB { objectName: "rowsThinner"; text: "−"; implicitWidth: 26; leftPadding: 2; rightPadding: 2; onClicked: backend.resizeRows(1 / 1.2) }
-            CC { objectName: "rowHeightBox"; implicitWidth: 86; model: backend.rowHeightChoices; currentIndex: Math.max(0, backend.rowHeightChoices.indexOf(backend.rowHeightLabel)); displayText: backend.rowHeightLabel; onActivated: backend.setRowHeight(currentText) }
-            CB { objectName: "rowsTaller"; text: "＋"; implicitWidth: 26; leftPadding: 2; rightPadding: 2; onClicked: backend.resizeRows(1.2) }
-            Repeater { model: [["browse", "浏览"], ["annotate", "标注"], ["analysis", "分析/框选"]]
-                CB { text: modelData[1]; checkable: true; checked: backend.tool === modelData[0]; onClicked: backend.setTool(modelData[0]) } }
-            CB { text: "全程"; onClicked: backend.fitAll() }
-        }
+
+        // ---- less used: display options
+        Popup { id: moreMenu; objectName: "moreMenu"; parent: Overlay.overlay; x: Math.max(4, root.width - 380); y: 70; width: 370; padding: 10; modal: false; focus: true
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+            background: Rectangle { color: "#fbfcfd"; border.color: "#9fb0bf"; radius: 4 }
+            contentItem: Column { spacing: 6
+                Text { text: "显示选项"; font.pixelSize: 13; font.bold: true; color: "#243746" }
+                Flow { width: parent.width; spacing: 6
+                    CL { text: "导联"; color: "#41546a" }
+                    CC { implicitWidth: 150; model: backend.montageNames; currentIndex: backend.montageIndex; onActivated: backend.setMontage(currentText) }
+                    CL { text: "显示滤波"; color: "#41546a" }
+                    CC { implicitWidth: 150; model: backend.filterNames; onActivated: backend.setFilterPreset(currentText) } }
+                Flow { width: parent.width; spacing: 6
+                    CL { text: "坏段"; color: "#41546a" }
+                    CC { implicitWidth: 80; model: backend.badDisplayNames; onActivated: backend.setBadDisplay(currentText) }
+                    CK { text: "显示掩码"; checked: true; onToggled: backend.setShowMasks(checked) }
+                    CK { text: "自动增益"; checked: true; onToggled: backend.setGainMode(checked ? "auto" : "fixed") } }
+                Flow { width: parent.width; spacing: 6
+                    CL { text: "行高"; color: "#41546a" }
+                    CB { objectName: "rowsThinner"; text: "−"; implicitWidth: 26; leftPadding: 2; rightPadding: 2; onClicked: backend.resizeRows(1 / 1.2) }
+                    CC { objectName: "rowHeightBox"; implicitWidth: 86; model: backend.rowHeightChoices; currentIndex: Math.max(0, backend.rowHeightChoices.indexOf(backend.rowHeightLabel)); displayText: backend.rowHeightLabel; onActivated: backend.setRowHeight(currentText) }
+                    CB { objectName: "rowsTaller"; text: "＋"; implicitWidth: 26; leftPadding: 2; rightPadding: 2; onClicked: backend.resizeRows(1.2) }
+                    Text { text: "（通道名上下拖动、Ctrl+↑/↓ 也行）"; font.pixelSize: 10; color: "#6b7a89"; anchors.verticalCenter: parent.verticalCenter } }
+                Flow { width: parent.width; spacing: 8; visible: root.paneCount === 2
+                    CL { text: "两个窗口联动"; color: "#41546a" }
+                    CK { text: "时间"; checked: backend.links.time; onToggled: backend.setLink("time", checked) }
+                    CK { text: "光标"; checked: backend.links.cursor; onToggled: backend.setLink("cursor", checked) }
+                    CK { text: "幅值"; checked: backend.links.gain; onToggled: backend.setLink("gain", checked) } }
+            } }
 
         RowLayout { Layout.fillWidth: true; Layout.fillHeight: true; spacing: 0
             Item { id: panes; Layout.fillWidth: true; Layout.fillHeight: true
@@ -299,7 +310,7 @@ Rectangle {
                     }
                     StackLayout { Layout.fillWidth: true; Layout.fillHeight: true; currentIndex: tabs.currentIndex
                         // bad stretches
-                        ColumnLayout { spacing: 2
+                        ColumnLayout { id: badTab; property bool showMine: false; spacing: 2
                             RowLayout { Layout.margins: 4
                                 CL { text: "操作者" }
                                 CT { Layout.fillWidth: true; implicitWidth: 60; placeholderText: "姓名（决定会被记录）"; text: backend.operatorName; onTextEdited: backend.operatorName = text }
@@ -309,6 +320,26 @@ Rectangle {
                                 CB { text: "下一个 ▶"; onClicked: backend.nextBad(1) }
                                 CL { text: backend.badList.length + " 段" }
                             }
+                            // mark a stretch bad by hand: select a time span with the box tool, choose the channel
+                            Rectangle { Layout.fillWidth: true; Layout.margins: 4; Layout.preferredHeight: manualCol.height + 10; color: "#eef3f7"; radius: 3
+                                Column { id: manualCol; x: 6; y: 5; width: parent.width - 12; spacing: 4
+                                    Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#41546a"
+                                        text: backend.selection.length === 2 ? "选区 " + backend.selection[0].toFixed(1) + "–" + backend.selection[1].toFixed(1) + " s：" : "手动标坏：先用“框选”在波形上拖出一段时间，再选通道" }
+                                    Row { spacing: 4
+                                        CB { objectName: "boxTool"; text: "框选"; checkable: true; checked: backend.tool === "analysis"; onClicked: backend.setTool(backend.tool === "analysis" ? "browse" : "analysis") }
+                                        CC { id: badCh; objectName: "badChannelBox"; implicitWidth: 100; model: ["所有通道"].concat(backend.channels.map(function (c) { return c.name })) }
+                                        CB { objectName: "markBad"; text: "标为坏段"; enabled: backend.selection.length === 2
+                                            onClicked: backend.addBadFromSelection(badCh.currentIndex === 0 ? "*" : badCh.currentText) } }
+                                    Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: "标了以后，预览和处理都把这段当坏段（置零/插值）；“不是坏段”同理。需要重新预览或处理才生效。" }
+                                    Row { spacing: 6
+                                        CB { objectName: "myEdits"; text: (badTab.showMine ? "▾ " : "▸ ") + "我的修改（" + backend.overridesList.length + "）"; onClicked: badTab.showMine = !badTab.showMine } } } }
+                            ListView { id: mineView; objectName: "mineView"; visible: badTab.showMine; Layout.fillWidth: true; Layout.preferredHeight: badTab.showMine ? Math.min(backend.overridesList.length, 5) * 40 + 2 : 0; clip: true; model: backend.overridesList
+                                delegate: Rectangle { width: mineView.width; height: 40; color: index % 2 ? "#f7f9fb" : "#eef2f5"
+                                    Rectangle { width: 4; height: parent.height; color: modelData.add ? "#d0364a" : "#2e9b5b" }
+                                    Column { x: 10; y: 3
+                                        Text { width: 190; elide: Text.ElideRight; font.pixelSize: 11; color: "#243746"; text: modelData.what + " · " + modelData.channel }
+                                        Text { width: 190; elide: Text.ElideRight; font.pixelSize: 10; color: "#6b7a89"; text: modelData.clock + " · " + modelData.by } }
+                                    CB { anchors.right: parent.right; anchors.rightMargin: 4; anchors.verticalCenter: parent.verticalCenter; text: "撤销"; implicitWidth: 50; onClicked: backend.undoOverride(modelData.index) } } }
                             ListView { id: badView; objectName: "badView"; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; model: backend.badList
                                 delegate: Rectangle { width: badView.width; height: 46; color: index % 2 ? "#f7f9fb" : "#eef2f5"
                                     Rectangle { width: 4; height: parent.height; color: modelData.color }

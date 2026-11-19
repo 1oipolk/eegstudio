@@ -40,36 +40,31 @@ Rectangle {
                 text: importer.busy !== "" ? Math.round(importer.progress * 100) + " %  " + importer.progressLabel : importer.message } }
 
         // ---- import settings (after a scan; folds away when everything is extracted)
-        ImportPanel { objectName: "importPanel"; Layout.fillWidth: true; Layout.preferredHeight: visible ? Math.max(260, page.height * 0.5) : 0; visible: importer.panelOpen && importer.layouts.length > 0 }
+        ImportPanel { objectName: "importPanel"; Layout.fillWidth: true; Layout.preferredHeight: visible ? Math.max(300, page.height * 0.66) : 0; visible: importer.panelOpen && importer.layouts.length > 0 }
 
-        // ---- all records of the work folder
+        // ---- all records of the work folder: their state (processing happens on page ②, looking on page ③, both for all of them together)
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 34; color: "#e1e8ee"
             Row { x: 10; anchors.verticalCenter: parent.verticalCenter; spacing: 12
                 Text { font.pixelSize: 13; font.bold: true; color: "#243746"; text: "记录" }
-                Text { objectName: "projectSummary"; font.pixelSize: 11; color: "#41546a"; width: page.width - 700; elide: Text.ElideMiddle; text: project.summary } }
+                Text { objectName: "projectSummary"; font.pixelSize: 11; color: "#41546a"; width: page.width - 360; elide: Text.ElideMiddle; text: project.summary } }
             Row { anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; spacing: 6
                 Text { text: "类型"; color: "#41546a"; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
                 ComboBox { objectName: "typeFilter"; implicitWidth: 150; implicitHeight: 26; font.pixelSize: 12; model: project.typeFilters; onActivated: project.setTypeFilter(currentText) }
-                Text { text: "并行"; color: "#41546a"; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
-                SpinBox { objectName: "jobsBox"; from: 1; to: 8; value: project.jobs; implicitWidth: 100; implicitHeight: 26; font.pixelSize: 11; onValueModified: project.setJobs(value) }
-                CB { objectName: "batchTodo"; text: project.busy ? "批量处理中…" : "批量处理未处理的记录"; enabled: !project.busy; onClicked: project.batchTodo() }
-                CB { text: "取消"; visible: project.busy; onClicked: project.cancel() }
                 CB { text: "刷新"; enabled: !project.busy; onClicked: project.refresh() }
             } }
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: project.busy || project.message !== "" ? 24 : 0; visible: Layout.preferredHeight > 0; color: "#fff7e0"
-            Rectangle { visible: project.busy; width: parent.width * project.progress; height: parent.height; color: "#cfe8d8" }
-            Text { objectName: "projectMessage"; x: 8; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 12; color: "#243746"; width: parent.width - 16; elide: Text.ElideRight
-                text: project.busy ? Math.round(project.progress * 100) + " %  " + project.progressLabel : project.message } }
+            Text { objectName: "projectMessage"; x: 8; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 12; color: "#243746"; width: parent.width - 16; elide: Text.ElideRight; text: project.message } }
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 24; color: "#e9eef2"
             Row { x: 8; anchors.verticalCenter: parent.verticalCenter; spacing: 0
-                Repeater { model: [["记录", 90], ["类型", 150], ["采样率", 70], ["时长", 60], ["通道", 50], ["状态", 80], ["待确认", 60], ["标签", 130], ["发作词", 60], ["说明", 250]]
+                Repeater { model: [["记录", 90], ["开始时间", 130], ["类型", 150], ["采样率", 70], ["时长", 60], ["通道", 50], ["状态", 80], ["待确认", 60], ["标签", 130], ["说明", 250]]
                     Text { width: modelData[1]; font.pixelSize: 11; font.bold: true; color: "#41546a"; text: modelData[0] } } } }
         ListView { id: table; objectName: "recordTable"; Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 90; clip: true; model: project.rows
             ScrollBar.vertical: ScrollBar { }
-            delegate: Rectangle { objectName: "rec_" + modelData.id; width: table.width; height: 30; color: modelData.current ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "#eef2f5"
+            delegate: Rectangle { objectName: "rec_" + modelData.id; width: table.width; height: 28; color: rowMouse.containsMouse ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "#eef2f5"
                 Rectangle { width: 4; height: parent.height; color: page.typeColor[modelData.type] }
                 Row { x: 8; anchors.verticalCenter: parent.verticalCenter; spacing: 0
-                    Text { width: 90; font.pixelSize: 12; font.bold: modelData.current; color: "#243746"; text: modelData.id }
+                    Text { width: 90; font.pixelSize: 12; color: "#243746"; text: modelData.id }
+                    Text { width: 130; font.pixelSize: 11; color: "#41546a"; text: modelData.start }
                     Text { width: 150; font.pixelSize: 11; color: page.typeColor[modelData.type]; text: modelData.typeName }
                     Text { width: 70; font.pixelSize: 11; text: modelData.fsText }
                     Text { width: 60; font.pixelSize: 11; text: modelData.hours.toFixed(2) + " h" }
@@ -77,15 +72,14 @@ Rectangle {
                     Row { width: 80; spacing: 4; Rectangle { width: 9; height: 9; radius: 5; y: 3; color: page.stateColor[modelData.state] } Text { font.pixelSize: 11; text: modelData.stateText } }
                     Text { width: 60; font.pixelSize: 11; color: modelData.pending > 0 ? "#a06a00" : "#243746"; text: modelData.state === "none" ? "—" : modelData.pending }
                     Text { width: 130; font.pixelSize: 11; text: modelData.labelText }
-                    Text { width: 60; font.pixelSize: 11; text: modelData.onsetWords }
                     Text { width: 250; font.pixelSize: 10; color: "#8a5a00"; elide: Text.ElideRight; text: modelData.note }
                 }
-                Row { anchors.right: parent.right; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter; spacing: 4
-                    CB { objectName: "process_" + modelData.id; text: "处理"; visible: modelData.processable; enabled: !project.busy; onClicked: project.batchOne(modelData.id) }
-                    CB { objectName: "open_" + modelData.id; text: "打开"; visible: modelData.processable; onClicked: project.openRecord(modelData.id) } }
+                // a click shows the record on the timeline
+                MouseArea { id: rowMouse; anchors.fill: parent; hoverEnabled: true; enabled: modelData.processable; onClicked: project.showRecord(modelData.id) }
             }
-            Text { visible: project.rows.length === 0; anchors.centerIn: parent; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 13; color: "#6b7a89"; text: "这个工作文件夹里还没有记录。\n选好数据源文件夹（NKT 或其上级），点“扫描并导入”。" } }
+            Text { visible: project.rows.length === 0; anchors.centerIn: parent; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 13; color: "#6b7a89"; text: "这个工作文件夹里还没有记录。
+选好数据源文件夹（NKT 或其上级），点“扫描并导入”。" } }
         Text { Layout.fillWidth: true; Layout.margins: 6; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"
-            text: "EEG 文件（500 Hz）与 sEEG 文件里的头皮导联（2000 Hz，参考方式不明，通常没有 A1/A2）放在同一个列表里，一次批量处理，输出采样率都是 250 Hz；两类各有初始参数（工作文件夹里 project.json 的 profiles），已被编辑过的记录不会被覆盖。仅含 sEEG 触点的文件只登记，不能在这里处理。" }
+            text: "这一页只看状态。所有记录按时间排好、一起预处理（② 预处理：一步一步或自动）、一起显示在 ③ 检查的时间线上；点一行就在时间线上看它。EEG（500 Hz）和 sEEG 文件里的头皮导联（2000 Hz）一起处理，输出都是 250 Hz；仅含 sEEG 触点的文件只登记。" }
     }
 }

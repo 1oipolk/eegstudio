@@ -107,7 +107,7 @@ def main():
     pump(app, 0.3)
 
     # B. open an EEG record with a seizure: the doctor list and the marks on the waveform
-    click(view, find(root, "open_DC0382JG"))
+    projects.openRecord("DC0382JG")
     pump(app, 1.5)
     check("opening a record moves to the preprocessing page and hands the record to every page", pages.property("currentIndex") == 1 and projects.current == "DC0382JG" and labels.store.dir.parent.name == "DC0382JG", f"{labels.store.dir}")
     pages.setProperty("currentIndex", 2)
@@ -189,7 +189,7 @@ def main():
     # G. another type: sEEG-file scalp record with many marks
     pages.setProperty("currentIndex", 0)
     pump(app, 0.5)
-    click(view, find(root, "open_DT0306AQ"))
+    projects.openRecord("DT0306AQ")
     pump(app, 2.5)
     pages.setProperty("currentIndex", 2)
     pump(app, 1.0)
