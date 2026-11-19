@@ -148,3 +148,31 @@ def test_a_cache_filled_by_the_raw_view_serves_the_working_preview_too(project):
     assert list(again["vm"].sources) == ["S0", "S1", "S2", "S3", "S6"]
     back = build_timeline_state(project, entries=mine, cache=cache)
     assert "S7" in back["vm"].sources and first["records"] == again["records"] == back["records"]
+
+
+def test_stages_that_were_run_are_drawn_whole_at_any_zoom_the_others_on_demand(project):
+    import numpy as np
+    from eegstudio.pipeline.group import GroupSession
+    from eegstudio.viewer_core.source import StagedSource, StepSource
+    g = GroupSession(project, jobs=1)
+    g.run_step("hp_notch")
+    mine = [e for e in g.entries if e.patient_key == "pat_a"]
+    got = build_timeline_state(project, entries=mine, fitted=g.working_fitted(), cache=None)
+    vm = got["vm"]
+    s3, s6 = vm.sources["S3"], vm.sources["S6"]
+    assert all(isinstance(p[1], StagedSource) for p in s3.parts) and all(isinstance(p[1], StepSource) and not isinstance(p[1], StagedSource) for p in s6.parts)
+    total = vm.timeline.total
+    assert s3.pyramid_for(0.0, total) and not s3.pyramid_for(0.0, 50.0) and not s6.pyramid_for(0.0, total)
+    lo, hi = s3.envelope(0.0, total, 400)  # the whole timeline, at once, nothing computed
+    assert lo.shape == (len(vm.names), 400) and np.isfinite(lo[:, :10]).all() and (hi >= lo)[np.isfinite(hi)].all()
+    assert s3.ready(0.0, total) and not s6.ready(0.0, 100.0)
+    vm.pane_keys[:] = ["S3", "S3"]
+    vm.mode = "single"
+    vm.split.left.set_range(0.0, total)
+    pk = vm.render(500, 300)
+    assert pk.panes[0].notice == "" and len(pk.panes[0].layers) == 1 and pk.needs == []  # the whole range of a stage that was run: drawn, nothing to wait for
+    vm.pane_keys[:] = ["S6", "S6"]
+    assert vm.render(500, 300).panes[0].notice != ""  # a stage that was not run says to zoom in (or to run it)
+    g.run()
+    done = build_timeline_state(project, entries=mine, cache=None)
+    assert all(isinstance(p[1], StagedSource) for p in done["vm"].sources["S6"].parts if p[1] is not None and p[0].id in ("E0", "E2"))  # a full run keeps every stage

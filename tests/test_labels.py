@@ -374,3 +374,53 @@ def test_cmt_comments_become_clinical_marks_in_record_time(tmp_path):
     s.operator = "t"
     assert {c.id for c in s.doctor_candidates()} == {m.id for m in markers_from_log(log_)}  # comments are never seizure-word candidates
     assert [c["count"] for c in s.categories() if c["id"] == "clinical"] == [2]
+
+
+def test_marks_page_columns_all_labels_table_and_the_colour_of_a_line(tmp_path):
+    """Doctor column (lines on the waveform), auto column (the model's labels on the waveform), the table of all labels, adding to a column, colour by category."""
+    from eegstudio.detectors.base import Detection
+    from eegstudio.labels.rules import Candidate
+    st = LabelStore(tmp_path / "labels", 600.0, LOG, grid=0.004)
+    cands = [Candidate(f"m{i}", "model", 50.0 + 40 * i, 60.0 + 40 * i, f"auto{i}", score=0.5 + 0.1 * i) for i in range(3)]
+    st.set_model_candidates(cands, {})
+    assert [i["id"] for i in st.auto_items()] == ["m0", "m1", "m2"]
+    cols = {c["id"]: c["color"] for c in st.categories()}
+    allrows = st.all_items()
+    assert [r["source"] for r in allrows].count("auto") == 3 and [r["source"] for r in allrows].count("doctor") == len(st.doctor_lines())
+    assert [r["start"] for r in allrows] == sorted(r["start"] for r in allrows)
+    # take one auto label out of its column: it leaves the right column and the waveform, stays in the table (not in the top), and stays in the judging queue
+    st.set_mark_view("m1", show=False)
+    assert [i["id"] for i in st.auto_items()] == ["m0", "m2"]
+    assert next(r for r in st.all_items() if r["id"] == "m1")["inTop"] is False and "m1" not in {i["id"] for i in st.track_items() if i["track"] == "model"}
+    assert "m1" in {i["id"] for i in st.queue(("model",))}
+    st.set_mark_view("m1", show=True)
+    assert [i["id"] for i in st.auto_items()] == ["m0", "m1", "m2"]
+    # a doctor line of a hidden category is added to the column; one of a shown category is taken out
+    hidden_line = next(d for d in st.doctor_lines() if d.category not in {c["id"] for c in st.categories() if c["shown"]}) if any(
+        d.category not in {c["id"] for c in st.categories() if c["shown"]} for d in st.doctor_lines()) else None
+    shown_line = next(d for d in st.doctor_lines() if d.id in {i["id"] for i in st.line_items()})
+    st.set_mark_view(shown_line.id, show=False)
+    assert shown_line.id not in {i["id"] for i in st.line_items()} and next(r for r in st.all_items() if r["id"] == shown_line.id)["inTop"] is False
+    st.set_mark_view(shown_line.id, show=True)
+    assert shown_line.id in {i["id"] for i in st.line_items()}
+    if hidden_line is not None:
+        st.set_mark_view(hidden_line.id, show=True)
+        assert hidden_line.id in {i["id"] for i in st.line_items()}
+    # the colour of a line follows the category the person chose; "" gives the original back
+    first = st.line_items()[0]
+    other = "end" if first["category"] != "end" else "onset"
+    st.set_mark_view(first["id"], category=other)
+    again = next(i for i in st.line_items() if i["id"] == first["id"])
+    assert again["category"] == other and again["color"] == cols[other]
+    assert next(r for r in st.all_items() if r["id"] == first["id"])["changed"] is True
+    st.set_mark_view("m0", category="onset")
+    m0 = next(i for i in st.track_items() if i["id"] == "m0")
+    assert m0["color"] == cols["onset"] and m0["category"] == "onset"
+    st.set_mark_view(first["id"], category="")
+    assert next(i for i in st.line_items() if i["id"] == first["id"])["color"] == cols[first["category"]]
+    with pytest.raises(LabelError):
+        st.set_mark_view("m0", category="no-such-category")
+    # it is kept with the labels
+    again = LabelStore(tmp_path / "labels", 600.0, LOG, grid=0.004)
+    again.set_model_candidates(cands, {})
+    assert next(i for i in again.track_items() if i["id"] == "m0")["category"] == "onset"

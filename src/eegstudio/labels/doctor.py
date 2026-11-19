@@ -19,10 +19,10 @@ def default_categories(rules: dict | None = None) -> list[dict]:
     r = rules or default_rules()
     return [
         dict(id="device", name="设备/系统", color="#9aa7b4", hidden=True, pattern=r"^(RESET (ON|OFF)|REC START|PAT |MARK (ON|OFF)|A1\+A2|IMP CHECK|掉线|下机)"),
-        dict(id="end", name="终点词", color="#a8481c", hidden=False, pattern=r.get("end_pattern", "epc|end") + r"|^-*(over|OFF)\b"),
+        dict(id="end", name="终点词", color="#1f6fe0", hidden=False, pattern=r.get("end_pattern", "epc|end") + r"|^-*(over|OFF)\b"),
         dict(id="onset", name="发作起点词", color="#d0364a", hidden=False, pattern=r["onset_pattern"]),
         dict(id="artifact", name="伪迹", color="#8a8a8a", hidden=False, pattern=r"arti?fact|atifact|伪迹|干扰"),
-        dict(id="stim", name="电刺激", color="#2f7fb0", hidden=True, pattern=r"^Stim (Start|Stop)"),
+        dict(id="stim", name="电刺激", color="#6a8caf", hidden=True, pattern=r"^Stim (Start|Stop)"),
         dict(id="start", name="通用起点", color="#e08a00", hidden=False, pattern=r"^-*start"),
         dict(id="iid", name="发作间期放电/HFO", color="#8b4fc4", hidden=False, pattern=r"\b(IID|IED)[as]?\b|^SW\b|HFO"),
         dict(id="fast", name="快活动 β", color="#1f8f8a", hidden=False, pattern=r"β"),

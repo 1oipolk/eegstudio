@@ -41,6 +41,18 @@ def _work_job(job: dict) -> dict:
         return dict(id=job["id"], error=f"{type(e).__name__}: {e}")
 
 
+def _step_job(job: dict) -> dict:
+    """One step run of one record (top level: a worker process). Never raises."""
+    from ..project import Project
+    t = time.time()
+    try:
+        proj = Project(job["records_dir"], job["work_root"], only=job.get("only"), fixed_work=job.get("fixed_work"))
+        info = proj.open_session(job["id"]).run_step(job["card"])
+        return dict(id=job["id"], seconds=round(time.time() - t, 1), masks=info.get("masks", 0))
+    except Exception as e:
+        return dict(id=job["id"], error=f"{type(e).__name__}: {e}")
+
+
 class GroupSession:
     def __init__(self, project, ids: list[str] | None = None, jobs: int | None = None):
         self.project = project
@@ -259,6 +271,74 @@ class GroupSession:
         if errors:
             raise ValueError("；".join(errors[:3]) + (f"（共 {len(errors)} 个记录出错）" if len(errors) > 3 else ""))
         return self.work_ready()
+
+    # ------------------------------------------------------------------ running one step for all records
+    def stage_state(self, card: str) -> str:
+        """ran (every record has this step's stage for the current parameters) | stale (some have one for other parameters, or only some ran) | none"""
+        states = [s.stage_state(card) for s in self.sessions]
+        return "ran" if all(x == "ran" for x in states) else "none" if all(x == "none" for x in states) else "stale"
+
+    def stage_counts(self, card: str) -> dict:
+        states = [s.stage_state(card) for s in self.sessions]
+        return dict(ran=states.count("ran"), total=len(states))
+
+    def run_step(self, card: str, progress=None, cancelled=None) -> dict:
+        """Run every record up to this step (worker processes) and keep the stages: the viewer then draws them over the whole timeline."""
+        problems = [i.text for i in self.issues() if i.level == "error"]
+        if problems:
+            raise ValueError("；".join(problems))
+        t = time.time()
+        if card == "qc_mask":
+            self.ensure_working(progress=progress, cancelled=cancelled)
+            for s in self.sessions:
+                s._mark_stage(card)
+            return dict(seconds=time.time() - t, records=len(self.sessions), failed=[])
+        if card == "residual":
+            info = self.run(progress=progress, cancelled=cancelled)
+            for s in self.sessions:
+                s._mark_stage(card)
+            return info
+        todo = [(e, s) for e, s in zip(self.entries, self.sessions) if s.stage_state(card) != "ran"]
+        if not todo:
+            return dict(seconds=0.0, records=0, failed=[])
+        base = dict(records_dir=str(self.project.records_dir), work_root=str(self.project.work_root), card=card, **self.project.job_location())
+        errors, done = [], 0
+
+        def finished(res):
+            nonlocal done
+            done += 1
+            if res.get("error"):
+                errors.append(f"{res['id']}: {res['error']}")
+            if progress:
+                progress(done / len(todo), f"运行到此步 {done}/{len(todo)}（{res['id']}）")
+
+        if self.jobs <= 1 or len(todo) == 1:
+            for e, s in todo:
+                if cancelled and cancelled():
+                    raise Cancelled()
+                try:
+                    s.run_step(card, cancelled=cancelled)
+                    finished(dict(id=e.id))
+                except Cancelled:
+                    raise
+                except Exception as ex:
+                    finished(dict(id=e.id, error=f"{type(ex).__name__}: {ex}"))
+        else:
+            from concurrent.futures import ProcessPoolExecutor, as_completed
+            ex = ProcessPoolExecutor(max_workers=min(self.jobs, len(todo)))
+            try:
+                futs = [ex.submit(_step_job, dict(base, id=e.id)) for e, _ in todo]
+                for f in as_completed(futs):
+                    finished(f.result())
+                    if cancelled and cancelled():
+                        for g in futs:
+                            g.cancel()
+                        raise Cancelled()
+            finally:
+                ex.shutdown(wait=True, cancel_futures=True)
+        if errors and len(errors) == len(todo):
+            raise ValueError("；".join(errors[:3]))
+        return dict(seconds=time.time() - t, records=len(todo) - len(errors), failed=errors)
 
     # ------------------------------------------------------------------ step confirmations (the group's)
     def _sig(self, card: str) -> str:

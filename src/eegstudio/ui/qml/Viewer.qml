@@ -104,9 +104,9 @@ Rectangle {
                     opacity: modelData.status === "rejected" || modelData.status === "covered" ? 0.3 : modelData.status === "pending" || modelData.status === "uncertain" ? 0.72 : 0.95
                     border.width: modelData.kind === "line" ? 0 : modelData.selected ? 2 : modelData.status === "uncertain" ? 1 : 0; border.color: modelData.selected ? "#101820" : "#ffd24d"
                     Text { visible: modelData.kind !== "line" && parent.width > 30; anchors.verticalCenter: parent.verticalCenter; x: 3; width: parent.width - 6
-                        elide: Text.ElideRight; font.pixelSize: 10; color: "white"; text: (modelData.badge === "model_auto" ? "⚙ " : "") + modelData.text }
+                        elide: Text.ElideRight; font.pixelSize: 10; color: "white"; text: (modelData.badge === "model_auto" ? "⚙ " : "") + (modelData.glyph ? modelData.glyph + " " : "") + modelData.text }
                     Text { visible: modelData.kind === "line" && modelData.room > 26; anchors.verticalCenter: parent.verticalCenter; x: 5; width: Math.min(modelData.room - 8, 170)
-                        elide: Text.ElideRight; font.pixelSize: 10; font.bold: modelData.selected; color: modelData.color; text: modelData.text }
+                        elide: Text.ElideRight; font.pixelSize: 10; font.bold: modelData.selected; color: modelData.color; text: (modelData.glyph ? modelData.glyph + " " : "") + modelData.text }
                     MouseArea { anchors.fill: parent; anchors.margins: -2; onClicked: backend.scope === "timeline" ? backend.pickMark(modelData.id) : labels.select(modelData.id) }
                 }
             }
@@ -142,9 +142,12 @@ Rectangle {
             Repeater { model: pane.info ? pane.info.labels : []
                 Item { visible: modelData.through !== false; x: modelData.x; width: Math.max(modelData.w, 1); height: plot.height
                     Rectangle { anchors.fill: parent; visible: !modelData.flag; color: modelData.color; opacity: modelData.selected ? 0.18 : modelData.status === "rejected" || modelData.status === "covered" ? 0.03 : 0.08 }
-                    Rectangle { x: modelData.kind === "line" && modelData.selected ? -1 : 0; width: modelData.kind === "line" && modelData.selected ? 3 : 1; height: parent.height; color: modelData.color
+                    // the two edges of a span the person marked: the start line red, the end line blue (as flags are)
+                    Rectangle { x: modelData.kind === "line" && modelData.selected ? -1 : 0; width: modelData.kind === "line" && modelData.selected ? 3 : modelData.track === "manual" && !modelData.flag ? 2 : 1; height: parent.height
+                        color: modelData.track === "manual" && modelData.kind === "span" ? "#d0364a" : modelData.color
                         opacity: modelData.kind === "line" ? (modelData.selected ? 0.95 : 0.6) : 0.7 }
-                    Rectangle { x: parent.width - 1; visible: !modelData.flag; width: 1; height: parent.height; color: modelData.color; opacity: 0.7 }
+                    Rectangle { x: parent.width - (modelData.track === "manual" ? 2 : 1); visible: !modelData.flag; width: modelData.track === "manual" ? 2 : 1; height: parent.height
+                        color: modelData.track === "manual" && modelData.kind === "span" ? "#1f6fe0" : modelData.color; opacity: 0.7 }
                 }
             }
             // edge handles of the selected editable block (manual draft / final event); the MouseArea below moves them (a press near an edge grabs it)
@@ -193,8 +196,8 @@ Rectangle {
                     }
                     return ""
                 }
-                onPressed: (m) => { lastX = m.x; pressX = m.x; moved = false; panning = backend.tool === "browse" || (m.modifiers & Qt.ShiftModifier) !== 0
-                    edge = (backend.tool === "browse" || backend.tool === "annotate") ? edgeAt(m.x) : ""; root.forceActiveFocus() }
+                onPressed: (m) => { lastX = m.x; pressX = m.x; moved = false; panning = backend.tool === "browse" || backend.tool === "lines" || (m.modifiers & Qt.ShiftModifier) !== 0
+                    edge = (backend.tool === "browse" || backend.tool === "annotate" || backend.tool === "lines") ? edgeAt(m.x) : ""; root.forceActiveFocus() }
                 onPositionChanged: (m) => {
                     if (pressed && edge !== "") { labels.dragBoundary(edge, m.x - lastX, plot.width, pane.index); lastX = m.x; moved = true; return }
                     if (!pressed) return
@@ -203,7 +206,7 @@ Rectangle {
                     else backend.setSelectionFraction(pane.index, Math.max(0, Math.min(pressX, m.x)) / plot.width, Math.min(plot.width, Math.max(pressX, m.x)) / plot.width)
                 }
                 onReleased: (m) => { if (edge !== "") { edge = ""; return }
-                    if (!moved) backend.setCursorFraction(pane.index, m.x / plot.width, 0)
+                    if (!moved) { backend.setCursorFraction(pane.index, m.x / plot.width, 0); if (backend.tool === "lines") labels.markLine() }
                     else if (panning) return
                     else if (backend.tool === "analysis") analysis.run()
                     else if (backend.tool === "annotate") labels.draftFromSelection() }
@@ -309,7 +312,7 @@ Rectangle {
                         TabButton { text: "通道"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 44 }
                         TabButton { text: "分析"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 44 }
                         TabButton { objectName: "judgeTab"; text: "判读"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 44 }
-                        TabButton { objectName: "doctorTab"; text: "医生"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 44 }
+                        TabButton { objectName: "doctorTab"; text: "标记"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 44 }
                         TabButton { objectName: "tuneTab"; text: "调参"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 44 }
                         TabButton { objectName: "timelineTab"; text: "时间线"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 56 }
                     }
@@ -329,8 +332,9 @@ Rectangle {
                             Rectangle { Layout.fillWidth: true; Layout.margins: 4; Layout.preferredHeight: manualCol.height + 10; color: "#eef3f7"; radius: 3
                                 Column { id: manualCol; x: 6; y: 5; width: parent.width - 12; spacing: 4
                                     Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#41546a"
-                                        text: backend.selection.length === 2 ? "选区 " + backend.selection[0].toFixed(1) + "–" + backend.selection[1].toFixed(1) + " s：" : "手动标坏：在波形上拖动框选一段时间，再选通道" }
+                                        text: backend.selection.length === 2 ? "选区 " + backend.selection[0].toFixed(1) + "–" + backend.selection[1].toFixed(1) + " s：" : "手动标坏：点“框选”，在波形上拖出一段时间，再选通道" }
                                     Row { spacing: 4
+                                        Chip { objectName: "boxArm"; text: "框选"; checked: backend.armed === "box"; onClicked: backend.setArmed("box") }
                                         CC { id: badCh; objectName: "badChannelBox"; implicitWidth: 100; model: ["所有通道"].concat(backend.channels.map(function (c) { return c.name })) }
                                         CB { objectName: "markBad"; text: "标为坏段"; enabled: backend.selection.length === 2
                                             onClicked: backend.addBadFromSelection(badCh.currentIndex === 0 ? "*" : badCh.currentText) } }
@@ -463,6 +467,22 @@ Rectangle {
                         Flickable { id: judgeFlick; objectName: "judgeFlick"; clip: true; contentWidth: width; contentHeight: judgeCol.height + 10
                             ScrollBar.vertical: ScrollBar { }
                             Column { id: judgeCol; x: 6; y: 4; width: judgeFlick.width - 16; spacing: 5
+                                // two different ways to mark on the waveform (both off until chosen: a drag then moves the time)
+                                Rectangle { width: parent.width; height: markCol.height + 10; color: "#eef3f7"; radius: 3
+                                    Column { id: markCol; x: 6; y: 5; width: parent.width - 12; spacing: 4
+                                        Row { spacing: 6
+                                            CL { text: "在波形上标注"; anchors.verticalCenter: parent.verticalCenter; font.bold: true; color: "#243746" }
+                                            Chip { objectName: "armBox"; text: "框选一段"; checked: backend.armed === "box"; onClicked: backend.setArmed("box") }
+                                            Chip { objectName: "armLines"; text: "标开始/结束线"; checked: backend.armed === "lines"; accent: "#d0364a"; onClicked: backend.setArmed("lines") } }
+                                        Row { spacing: 6; visible: backend.armed === "lines"
+                                            Rectangle { width: 10; height: 10; y: 4; color: "#d0364a" }
+                                            CL { text: "开始线 ▶"; font.pixelSize: 11 }
+                                            Rectangle { width: 10; height: 10; y: 4; color: "#1f6fe0" }
+                                            CL { text: "结束线 ◀"; font.pixelSize: 11 }
+                                            CB { objectName: "markStart"; text: "光标处标开始 (S)"; onClicked: labels.flagAtCursor("start") }
+                                            CB { objectName: "markEnd"; text: "标结束 (E)"; onClicked: labels.flagAtCursor("end") } }
+                                        Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"
+                                            text: backend.armed === "lines" ? "单击波形：先放开始线，再单击放结束线，两条线成一段草稿；之后可拖线的边缘调整。" : backend.armed === "box" ? "在波形上拖动框出一段，直接成为草稿。" : "两种标法：框选一段（拖动），或标开始线/结束线（单击）。选一种后才会改变拖动的含义。" } } }
                                 Flow { width: parent.width; spacing: 4
                                     CB { objectName: "undoButton"; text: "↶ 撤销"; enabled: labels.canUndo; onClicked: labels.undo() }
                                     CB { text: "↷ 重做"; enabled: labels.canRedo; onClicked: labels.redo() }
@@ -561,7 +581,7 @@ Rectangle {
                             }
                         }
 
-                        // the doctor's marks: a list that follows the waveform (and the other way round)
+                        // the marks: two columns (the doctor's, the automatic ones) of what is on the waveform, and the table of ALL labels to put more into them
                         ColumnLayout { objectName: "doctorTabContent"; spacing: 3
                             Flow { Layout.fillWidth: true; Layout.margins: 4; spacing: 4
                                 CB { objectName: "prevLine"; text: "◀ ,"; onClicked: labels.nextLine(-1) }
@@ -578,18 +598,61 @@ Rectangle {
                                             Text { font.pixelSize: 10; color: modelData.count > 0 ? "#243746" : "#9aa7b4"; text: modelData.name + " " + modelData.count; elide: Text.ElideRight } }
                                         onToggled: { labels.setCategoryShown(modelData.id, checked); checked = Qt.binding(function() { return modelData.shown }) } } }
                             }
-                            ListView { id: lineView; objectName: "lineView"; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; model: labels.doctorLines
-                                onCountChanged: if (labels.doctorLineIndex >= 0) positionViewAtIndex(labels.doctorLineIndex, ListView.Contain)
-                                Connections { target: labels; function onChanged() { if (labels.doctorLineIndex >= 0) lineView.positionViewAtIndex(labels.doctorLineIndex, ListView.Contain) } }
-                                delegate: Rectangle { objectName: "line_" + modelData.id; width: lineView.width; height: 34; color: modelData.selected ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "#eef2f5"
+                            // the two columns
+                            RowLayout { Layout.fillWidth: true; Layout.preferredHeight: 150; Layout.minimumHeight: 100; spacing: 4
+                                ColumnLayout { Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 1; spacing: 1
+                                    Text { Layout.leftMargin: 4; font.pixelSize: 11; font.bold: true; color: "#243746"; text: "医生标签（" + labels.doctorLines.length + "）" }
+                                    ListView { id: lineView; objectName: "lineView"; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; model: labels.doctorLines
+                                        onCountChanged: if (labels.doctorLineIndex >= 0) positionViewAtIndex(labels.doctorLineIndex, ListView.Contain)
+                                        Connections { target: labels; function onChanged() { if (labels.doctorLineIndex >= 0) lineView.positionViewAtIndex(labels.doctorLineIndex, ListView.Contain) } }
+                                        delegate: Rectangle { objectName: "line_" + modelData.id; width: lineView.width; height: 34; color: modelData.selected ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "#eef2f5"
+                                            Rectangle { width: 5; height: parent.height; color: modelData.color }
+                                            Text { x: 9; y: 2; font.pixelSize: 11; color: "#243746"; font.bold: modelData.selected; width: parent.width - 11; elide: Text.ElideRight
+                                                text: (modelData.category === "onset" ? "▶ " : modelData.category === "end" ? "◀ " : "") + modelData.timeText.substring(0, 8) + " " + modelData.text }
+                                            Text { x: 9; y: 18; font.pixelSize: 9; color: "#6b7a89"; width: parent.width - 11; elide: Text.ElideRight
+                                                text: modelData.categoryName + (modelData.candidate ? " · " + modelData.statusText : "") + (modelData.uncertain ? " · 疑似" : "") }
+                                            MouseArea { anchors.fill: parent; onClicked: labels.jumpToLine(modelData.id) } }
+                                        Text { visible: labels.doctorLines.length === 0; anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: "没有医生标记（或类别被隐藏）" } } }
+                                Rectangle { Layout.fillHeight: true; width: 1; color: "#c9d3db" }
+                                ColumnLayout { Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 1; spacing: 1
+                                    Text { Layout.leftMargin: 4; font.pixelSize: 11; font.bold: true; color: "#243746"; text: "自动判别（" + labels.autoLines.length + "）" }
+                                    ListView { id: autoView; objectName: "autoView"; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; model: labels.autoLines
+                                        delegate: Rectangle { objectName: "auto_" + modelData.id; width: autoView.width; height: 34; color: modelData.selected ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "#eef2f5"
+                                            Rectangle { width: 5; height: parent.height; color: modelData.color }
+                                            Text { x: 9; y: 2; font.pixelSize: 11; color: "#243746"; font.bold: modelData.selected; width: parent.width - 11; elide: Text.ElideRight
+                                                text: modelData.timeText.substring(0, 8) + (modelData.score >= 0 ? "  " + modelData.score.toFixed(2) : "") }
+                                            Text { x: 9; y: 18; font.pixelSize: 9; color: "#6b7a89"; width: parent.width - 11; elide: Text.ElideRight
+                                                text: modelData.statusText + (modelData.channels > 0 ? " · " + modelData.channels + " 通道" : "") + (modelData.categoryName ? " · " + modelData.categoryName : "") }
+                                            MouseArea { anchors.fill: parent; onClicked: labels.jumpToMark(modelData.id) } }
+                                        Text { visible: labels.autoLines.length === 0; anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: "还没有自动判别的标签（判读页签里“扫描”）" } } }
+                            }
+                            // all labels
+                            Rectangle { Layout.fillWidth: true; height: 1; color: "#c9d3db" }
+                            Flow { Layout.fillWidth: true; Layout.leftMargin: 4; Layout.rightMargin: 4; spacing: 4
+                                Text { font.pixelSize: 11; font.bold: true; color: "#243746"; text: "所有标签（" + labels.allLabels.length + "）"; anchors.verticalCenter: parent.verticalCenter }
+                                Repeater { model: labels.allFilterNames
+                                    Chip { objectName: "allFilter_" + modelData; text: modelData; checked: labels.allFilter === modelData; onClicked: labels.setAllFilter(modelData) } }
+                            }
+                            ListView { id: allView; objectName: "allView"; Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 150; clip: true; model: labels.allLabels
+                                ScrollBar.vertical: ScrollBar { }
+                                delegate: Rectangle { objectName: "all_" + modelData.id; width: allView.width; height: 44; color: modelData.selected ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "#eef2f5"
                                     Rectangle { width: 5; height: parent.height; color: modelData.color }
-                                    Text { x: 10; y: 3; font.pixelSize: 11; color: "#243746"; font.bold: modelData.selected; width: parent.width - 14; elide: Text.ElideRight; text: modelData.timeText + "  " + modelData.text }
-                                    Text { x: 10; y: 18; font.pixelSize: 10; color: "#6b7a89"; width: parent.width - 14; elide: Text.ElideRight
-                                        text: modelData.categoryName + (modelData.candidate ? " · 候选：" + modelData.statusText : "") + (modelData.uncertain ? " · 疑似" : "") }
-                                    MouseArea { anchors.fill: parent; onClicked: labels.jumpToLine(modelData.id) } }
-                                Text { visible: labels.doctorLines.length === 0; anchors.centerIn: parent; font.pixelSize: 11; color: "#6b7a89"; text: "没有医生标记（或类别被隐藏）" } }
+                                    Text { x: 9; y: 3; font.pixelSize: 11; color: "#243746"; font.bold: modelData.inTop; width: parent.width - 170; elide: Text.ElideRight
+                                        text: (modelData.category === "onset" ? "▶ " : modelData.category === "end" ? "◀ " : "") + modelData.timeText.substring(0, 8) + " " + modelData.text }
+                                    Text { x: 9; y: 20; font.pixelSize: 10; color: "#6b7a89"; width: parent.width - 170; elide: Text.ElideRight
+                                        text: modelData.sourceName + " · " + modelData.categoryName + (modelData.scoreText ? " · " + modelData.scoreText : "") + (modelData.inTop ? " · 在上栏" : "") }
+                                    MouseArea { anchors.fill: parent; anchors.rightMargin: 164; onClicked: labels.jumpToMark(modelData.id) }
+                                    Row { anchors.right: parent.right; anchors.rightMargin: 3; anchors.verticalCenter: parent.verticalCenter; spacing: 3
+                                        // the colour of the line: a category (start of a seizure red ▶, end blue ◀ ...)
+                                        CC { objectName: "color_" + modelData.id; width: 92; implicitHeight: 24; font.pixelSize: 10; model: labels.markCategories; textRole: "name"
+                                            displayText: modelData.categoryName
+                                            currentIndex: { for (var i = 0; i < labels.markCategories.length; i++) if (labels.markCategories[i].id === modelData.category) return i; return -1 }
+                                            onActivated: (i) => labels.setMarkCategory(modelData.id, labels.markCategories[i].id) }
+                                        CB { objectName: "toTop_" + modelData.id; text: modelData.inTop ? "移出" : "加入"; implicitWidth: 52; implicitHeight: 24; font.pixelSize: 11; leftPadding: 4; rightPadding: 4
+                                            onClicked: labels.setMarkShown(modelData.id, !modelData.inTop) } } }
+                                Text { visible: labels.allLabels.length === 0; anchors.centerIn: parent; font.pixelSize: 11; color: "#6b7a89"; text: "没有标签" } }
                             Text { Layout.fillWidth: true; Layout.margins: 4; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"
-                                text: "医生写的是标记点而不是起止段：波形上每个标记画成一条竖线，颜色是自动判断的类别。点列表跳转到波形，点波形上的标记在这里高亮；“发作起点词/终点词”同时是判读候选。" }
+                                text: "上两栏画在波形上（竖线颜色＝类别：发作开始红 ▶，发作结束蓝 ◀）。下面是所有标签：加入/移出＝画不画，下拉＝改竖线颜色（只影响显示）。" }
                         }
                         // step-by-step preprocessing next to the waveform: change a parameter, see the comparison update
                         Flickable { id: tuneFlick; objectName: "tunePage"; clip: true; contentWidth: width; contentHeight: tune.height + 20

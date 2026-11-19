@@ -247,3 +247,33 @@ def test_the_single_record_use_of_the_application_works_through_worker_processes
     assert not (tmp_path / "root" / "E0").exists()
     g.set_value("processing.highpass_hz", 1.0)
     assert g.ensure_working(progress=lambda f, label: None) and (fixed / "work" / "qc.json").exists()
+
+
+def test_a_step_is_run_for_all_records_in_workers_and_their_stages_are_kept(project):
+    g = GroupSession(project, jobs=2)
+    assert g.stage_state("hp_notch") == "none" and g.stage_counts("hp_notch") == dict(ran=0, total=3)
+    ticks = []
+    info = g.run_step("hp_notch", progress=lambda f, label: ticks.append(label))
+    assert info["records"] == 3 and info["failed"] == [] and "运行到此步 3/3" in ticks[-1]
+    assert g.stage_state("hp_notch") == "ran" and g.stage_state("repair") == "ran" and g.stage_state("lp_decimate") == "none"
+    assert all(set(s.stage_files()) == {"S2", "S3"} for s in g.sessions)
+    assert g.run_step("hp_notch")["records"] == 0  # nothing left to do
+    g.set_value("processing.highpass_hz", 1.0)
+    assert g.stage_state("hp_notch") == "stale"  # (kept for other parameters)
+    assert g.stage_state("repair") == "ran"  # an earlier step is untouched
+    g.sessions[0].run_step("hp_notch")  # one record on its own: now the group is "stale" (some ran), not "ran"
+    assert g.stage_state("hp_notch") == "stale" and g.stage_counts("hp_notch")["ran"] == 1
+    assert g.run_step("hp_notch")["records"] == 2  # only the records that need it
+    assert g.stage_state("hp_notch") == "ran"
+
+
+def test_the_first_and_last_step_of_the_group(project):
+    g = GroupSession(project, jobs=2)
+    g.run_step("qc_mask")
+    assert g.work_ready() and g.stage_state("qc_mask") == "ran"
+    g.run_step("residual")
+    assert g.state() == "fresh" and g.stage_state("residual") == "ran"
+    other = GroupSession(project, jobs=1)
+    with pytest.raises(Cancelled):
+        other.run_step("hp_notch", cancelled=lambda: True)
+    assert other.stage_state("hp_notch") == "none"

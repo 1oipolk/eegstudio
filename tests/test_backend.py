@@ -150,25 +150,54 @@ def test_few_labels_stay_qml_items_and_the_selected_ones_of_a_dense_view_do_too(
     assert [l["id"] for l in shown] == ["id3"]  # the selected one keeps its edge handles
 
 
-def test_what_a_drag_does_follows_the_open_drawer_page():
-    from eegstudio.ui.viewer_backend import TAB_TOOLS, TOOL_HINTS
+def test_what_a_drag_does_follows_the_open_drawer_page_and_boxing_is_a_switch_that_starts_off():
+    from eegstudio.ui.viewer_backend import TOOL_HINTS
     be = make([])
     assert be.tool == "browse"
-    be.setTabTool(0)
-    assert be.tool == "badbox" and "标坏段" in be.toolHint
-    be.setTabTool(2)
+    be.setTabTool(0)  # the bad-channel page: moving, until "框选" is turned on
+    assert be.tool == "browse" and be.armed == "" and "框选" in be.toolHint
+    be.setArmed("box")
+    assert be.tool == "badbox" and be.armed == "box" and "标坏段" in be.toolHint
+    be.setArmed("box")
+    assert be.tool == "browse" and be.armed == ""  # the same switch again turns it off
+    be.setArmed("lines")  # not a switch of this page
+    assert be.tool == "browse" and be.armed == ""
+    be.setTabTool(2)  # analysis: a drag is a span to analyse, at once
     assert be.tool == "analysis"
-    be.setTabTool(3)
+    be.setTabTool(3)  # judging: two ways to mark, both off at first
+    assert be.tool == "browse" and be.armed == ""
+    be.setArmed("box")
     assert be.tool == "annotate"
+    be.setArmed("lines")
+    assert be.tool == "lines" and "开始线" in be.toolHint and be.armed == "lines"
+    be.setTabTool(0)
+    assert be.armed == "" and be.tool == "browse"  # another page: the switch is off again
     for tab in (1, 4, 5, 6):
         be.setTabTool(tab)
         assert be.tool == "browse" and be.toolHint == TOOL_HINTS["browse"]
-    be.setTabTool(0)
+    be.setTabTool(3)
+    be.setArmed("lines")
     x = np.zeros((6, 250 * 120), np.float32)
     from eegstudio.viewer_core.source import ArraySource
     from eegstudio.viewer_core.viewmodel import ViewModel
     vm2 = ViewModel({"S0": ArraySource("S0", "原始", CH, 250.0, x)}, CH, 120.0)
     be.rebind(vm2, [("S0", "原始")])
-    assert be.tool == "badbox"  # a new state (a new run, another view) keeps the tool of the open page
+    assert be.tool == "lines"  # a new state (a new run, another view) keeps the tool of the open page
     be.setTool("nonsense")
-    assert be.tool == "badbox" and set(TAB_TOOLS.values()) <= set(TOOL_HINTS)
+    assert be.tool == "lines"
+
+
+def test_a_start_line_and_an_end_line_differ_in_colour_and_arrow():
+    from eegstudio.labels.doctor import default_categories
+    from eegstudio.viewer_core.viewmodel import END_COLOR, GLYPHS, START_COLOR, LabelItem
+    cats = {c["id"]: c["color"] for c in default_categories()}
+    assert cats["onset"] == START_COLOR and cats["end"] == END_COLOR and START_COLOR != END_COLOR
+    assert cats["end"] not in {c for k, c in cats.items() if k != "end"}  # the end colour is nobody else's
+    be = make([])
+    be.vm.labels = [LabelItem("doctor", 10.0, None, "Sezure--on", "info", "a", "line", color=START_COLOR, category="onset"),
+                    LabelItem("doctor", 20.0, None, "--End", "info", "b", "line", color=END_COLOR, category="end"),
+                    LabelItem("manual", 30.0, None, "S", "pending", "c", "start", color=START_COLOR),
+                    LabelItem("manual", 40.0, None, "E", "pending", "d", "end", color=END_COLOR)]
+    labs = be.vm.render(600, 380).panes[0].labels
+    assert [l["glyph"] for l in labs] == ["▶", "◀", "▶", "◀"] and GLYPHS["start"] == "▶"
+    assert [l["color"] for l in labs] == [START_COLOR, END_COLOR, START_COLOR, END_COLOR]

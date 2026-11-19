@@ -137,11 +137,14 @@ def main():
     be.vm.set_selection(None)
     be.refresh()
     pump(app, 1.0)
-    for idx, tool in ((0, "badbox"), (1, "browse"), (2, "analysis"), (3, "annotate"), (4, "browse"), (5, "browse"), (6, "browse")):
+    for idx, tool in ((0, "browse"), (1, "browse"), (2, "analysis"), (3, "browse"), (4, "browse"), (5, "browse"), (6, "browse")):  # (the switches of pages 0 and 3 start off)
         tabs.setProperty("currentIndex", idx)
         pump(app, 0.15)
         check(f"drawer page {idx} -> tool {tool}", be.tool == tool, be.toolHint)
     tabs.setProperty("currentIndex", 0)
+    pump(app, 0.3)
+    click_arm = find(root, "boxArm")
+    h.click(view, click_arm)  # the box is a switch on this page (off until turned on)
     pump(app, 0.3)
     t_before = be.vm.vp(0).t0
     drag(view, plot_point(root, 0.3), plot_point(root, 0.5))
@@ -152,6 +155,7 @@ def main():
     be.addBadFromSelection("F3")
     check("and the box is what 'mark bad' uses", len(be.overrides) == n0 + 1)
     be.undoOverride(len(be.overrides) - 1)
+    t_before = be.vm.vp(0).t0
     drag(view, plot_point(root, 0.7), plot_point(root, 0.5), mod=Qt.KeyboardModifier.ShiftModifier)
     pump(app, 0.5)
     check("Shift+drag moves the time on any page", abs(be.vm.vp(0).t0 - t_before) > 1.0, f"t0 {t_before:.1f} -> {be.vm.vp(0).t0:.1f}")
@@ -185,6 +189,8 @@ def main():
     be.vm.set_selection(None)
     be.refresh()
     tabs.setProperty("currentIndex", 3)
+    pump(app, 0.3)
+    h.click(view, find(root, "armBox"))  # judging: boxing is a switch too
     pump(app, 0.3)
     drag(view, plot_point(root, 0.3), plot_point(root, 0.5))
     pump(app, 2.0)

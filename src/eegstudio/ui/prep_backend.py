@@ -20,13 +20,16 @@ class _Signals(QObject):
 
 
 class _Run(QRunnable):
-    def __init__(self, session: PrepSession, signals: _Signals, flag):
+    """The whole run, or (``card``) the run up to one step."""
+
+    def __init__(self, session: PrepSession, signals: _Signals, flag, card: str = ""):
         super().__init__()
-        self.session, self.signals, self.flag = session, signals, flag
+        self.session, self.signals, self.flag, self.card = session, signals, flag, card
 
     def run(self):
         try:
-            info = self.session.run(progress=lambda f, label: self.signals.progress.emit(float(f), label), cancelled=lambda: self.flag["cancel"])
+            progress, cancelled = (lambda f, label: self.signals.progress.emit(float(f), label)), (lambda: self.flag["cancel"])
+            info = self.session.run_step(self.card, progress=progress, cancelled=cancelled) if self.card else self.session.run(progress=progress, cancelled=cancelled)
             self.signals.done.emit(info)
         except Cancelled:
             self.signals.cancelled.emit()
@@ -66,6 +69,7 @@ class PrepBackend(QObject):
         self.session = session
         self._operator = operator
         self._running = False
+        self._run_card = ""  # the step a running "run up to this step" is for ("" = the whole run)
         self._progress, self._label = 0.0, ""
         self._message = ""
         self._pool = QThreadPool(self)
@@ -139,7 +143,11 @@ class PrepBackend(QObject):
         pending = sum(1 for i in its if i["needs"])
         level = "error" if any(i.level == "error" for i in mine) else "pending" if pending else "ok" if its else "none"
         conf = self.session.step_confirmation(card.name)
-        return dict(name=card.name, title=card.title, short=card.title.split(" ", 1)[-1], confirmed=conf is not None, confirmedBy="" if conf is None else conf["by"],
+        ran = self.session.stage_state(card.name)
+        counts = self.session.stage_counts(card.name)
+        ran_text = {"ran": f"已运行（{counts['ran']}/{counts['total']} 个记录）", "stale": f"参数或数据变了，需要重新运行（{counts['ran']}/{counts['total']} 个记录是新的）",
+                    "none": "未运行"}[ran]
+        return dict(name=card.name, title=card.title, short=card.title.split(" ", 1)[-1], ranState=ran, ranText=ran_text, confirmed=conf is not None, confirmedBy="" if conf is None else conf["by"],
                     confirmedAt="" if conf is None else conf["at"][:16].replace("T", " "), summary=card.summary, snapshot=card.snapshot, hasSwitch=bool(card.parts) or card.name == "reref", parts=cd.part_values(cfg, card.name), enabled=cd.is_enabled(cfg, card.name),
                     key=[p for p in params if not p["advanced"]], advanced=[p for p in params if p["advanced"]],
                     issues=[dict(level=i.level, text=i.text) for i in mine], items=its, pending=pending, level=level)
@@ -435,6 +443,31 @@ class PrepBackend(QObject):
         self.compareRequested.emit(cd.CARD_BY_NAME[card].snapshot)
 
     # ------------------------------------------------------------------ run
+    @pyqtSlot(str)
+    def runStep(self, name):
+        """Run all records up to this step and keep its stage (the viewer then draws it over the whole timeline, at any zoom). The first step is the quality
+        check, the last the whole run."""
+        if name not in cd.CARD_BY_NAME:
+            return
+        if self._running or self._working:
+            self._message = "正在处理，请稍等或先取消"
+            self.changed.emit()
+            return
+        self._selected = name
+        if name == "residual":
+            self.run()
+            return
+        errors = [i.text for i in self.session.issues() if i.level == "error"]
+        if errors:
+            self._message = "参数有错误：" + "；".join(errors)
+            self.changed.emit()
+            return
+        self._running, self._run_card = True, name
+        self._progress, self._label, self._message = 0.0, "开始", ""
+        self._flag["cancel"] = False
+        self.changed.emit()
+        self._pool.start(_Run(self.session, self._sig, self._flag, name))
+
     @pyqtSlot()
     def run(self):
         if self._running:
@@ -444,7 +477,7 @@ class PrepBackend(QObject):
             self._message = "参数有错误：" + "；".join(errors)
             self.changed.emit()
             return
-        self._running, self._progress, self._label, self._message = True, 0.0, "开始", ""
+        self._running, self._run_card, self._progress, self._label, self._message = True, "", 0.0, "开始", ""
         self._flag["cancel"] = False
         self.changed.emit()
         self._pool.start(_Run(self.session, self._sig, self._flag))
@@ -460,6 +493,16 @@ class PrepBackend(QObject):
         self.progressChanged.emit()
 
     def _on_done(self, info):
+        card, self._run_card = self._run_card, ""
+        if card:  # a step was run: the viewer shows the steps (this one over the whole timeline), the result is still the old one
+            self._running = False
+            self._work_active = True
+            self._refresh()
+            bad = f"；{len(info['failed'])} 个记录失败：{'；'.join(info['failed'][:2])}" if info.get("failed") else ""
+            self._message = f"已运行到「{cd.CARD_BY_NAME[card].title}」，用时 {info['seconds']:.0f} s：整条时间线上都能看这一步{bad}"
+            self.changed.emit()
+            self.workingReady.emit(cd.CARD_BY_NAME[card].snapshot, True)
+            return
         self._running = False
         self._work_active = False  # the viewer now shows the stored result
         self._refresh()
@@ -469,12 +512,12 @@ class PrepBackend(QObject):
         self.resultReady.emit()
 
     def _on_failed(self, msg):
-        self._running = False
+        self._running, self._run_card = False, ""
         self._message = msg
         self._changed()
 
     def _on_cancelled(self):
-        self._running = False
+        self._running, self._run_card = False, ""
         self._message = "已取消（没有改动已有结果）"
         self._changed()
 

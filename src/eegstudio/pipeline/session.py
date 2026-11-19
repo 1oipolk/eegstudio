@@ -25,8 +25,11 @@ import numpy as np
 from . import cards, checks, params
 from .config import complete, make_config
 from ..viewer_core import quality_view as qv
-from .runner import Fitted, QcFit, adc_limits, fit_asr, fit_qc, run_record, save_result
+from ..viewer_core.envelope import StreamingEnvelope
+from ..viewer_core.source import save_stage
+from .runner import DEFAULT_ORDER, TAP_KEYS, Fitted, QcFit, adc_limits, fit_asr, fit_qc, run_record, run_to_step, save_result
 
+STAGE_BLOCK_IN, STAGE_BLOCK_OUT = 128, 64  # samples per block of the first level of a stored stage (input rate / output rate)
 PREVIEW_AFTER_FLAG_S = 60.0  # a doctor onset flag is used as the start of a 60 s retention window (no end is known)
 
 
@@ -193,6 +196,9 @@ class PrepSession:
         r = self.record
         return f"{len(self.names)} 通道 · {r.fs:g} Hz · {r.samples / r.fs / 3600:.2f} h"
 
+    def stage_counts(self, card: str) -> dict:
+        return dict(ran=int(self.stage_state(card) == "ran"), total=1)
+
     def counts(self) -> dict:
         st = self.state()
         return dict(total=1, fresh=int(st == "fresh"), none=int(st == "none"), stale=int(st == "stale"))
@@ -217,7 +223,8 @@ class PrepSession:
         if raw_qc is None:
             raw_qc = fit_qc(read, rec.samples, int(rec.fs), names, self.cfg, limits, progress=lambda f: tick(0.4 * f))
             self._store_qc(raw_qc)
-        res = run_record(read, rec.samples, int(rec.fs), names, self.cfg, limits=limits, qc=self.effective_qc(raw_qc), progress=tick)
+        envs = self._stage_sinks(None)
+        res = run_record(read, rec.samples, int(rec.fs), names, self.cfg, limits=limits, qc=self.effective_qc(raw_qc), sinks={k: e.feed for k, e in envs.items()}, progress=tick)
         if cancelled and cancelled():
             raise Cancelled()
         run_id = time.strftime("%Y%m%d_%H%M%S")
@@ -227,6 +234,9 @@ class PrepSession:
             n += 1
             target = self.dir / "results" / f"{run_id}_{n}"
         save_result(res, target)
+        (target / "stages").mkdir(exist_ok=True)
+        for key, env in envs.items():  # the whole-record view of every stage comes with the result
+            save_stage(target / "stages" / f"{key}.npz", env, env.samples)
         (target / "overrides_sig.txt").write_text(self.overrides_sig(), encoding="utf-8")
         if progress:
             progress(0.93, "计算检查项")
@@ -236,9 +246,100 @@ class PrepSession:
         tmp.write_text(json.dumps({"result": target.name}), encoding="utf-8")
         os.replace(tmp, self.dir / "current.json")  # the new result becomes current only when everything is on disk
         self._prune(keep=target.name)
+        self._mark_stage("residual")  # the last step has run
         if progress:
             progress(1.0, "完成")
         return dict(seconds=time.time() - t, causal=res.report["causal"], masks=len(res.fitted.masks))
+
+    # ------------------------------------------------------------------ running one step (all of the record, up to that step) and keeping its stage
+    def exec_cards(self) -> list[str]:
+        """The steps that run, in the order they run (the ones left out are not in it)."""
+        order = list(self.cfg["processing"].get("order", DEFAULT_ORDER))
+        out = [c for c in order if cards.is_enabled(self.cfg, c)]
+        return out + (["lp_decimate"] if cards.is_enabled(self.cfg, "lp_decimate") else [])
+
+    @staticmethod
+    def stage_key(card: str) -> str:
+        return TAP_KEYS.get(card, "S6")
+
+    def _stage_sinks(self, upto_card: str | None) -> dict:
+        """One streaming envelope per stage that runs (up to ``upto_card``; None: all of them)."""
+        out = {}
+        for c in self.exec_cards():
+            k = self.stage_key(c)
+            out[k] = StreamingEnvelope(len(self.names), STAGE_BLOCK_OUT if k == "S6" else STAGE_BLOCK_IN)
+            if c == upto_card:
+                break
+        return out
+
+    def stage_sig(self, card: str) -> str:
+        """What a step's stored stage depends on: the parameters of the step and of everything run before it, the quality masks, the person's decisions."""
+        order = list(self.cfg["processing"].get("order", DEFAULT_ORDER))
+        idx = list(cards.CARD_BY_NAME).index
+        farthest = card if card not in order else max(order[:order.index(card) + 1], key=idx)  # (the low-pass step follows all the others: its own parameters cover them)
+        return hashlib.sha1((cards.signature(self.cfg, farthest) + self.qc_key() + self.overrides_sig()).encode()).hexdigest()[:16]
+
+    def stage_state(self, card: str) -> str:
+        """ran (a stored stage for exactly these parameters) | stale (there is one, for other parameters) | none"""
+        e = (self._read_json("stages.json") or {}).get(card)
+        if not e:
+            return "none"
+        ok = e.get("sig") == self.stage_sig(card) and (not e.get("file") or (self.work_dir / e["file"]).exists())
+        return "ran" if ok else "stale"
+
+    def stage_files(self) -> dict[str, Path]:
+        """{snapshot key: file} of the stages that are stored and current (what the viewer draws whole)."""
+        out = {}
+        for c, e in (self._read_json("stages.json") or {}).items():
+            if e.get("file") and self.stage_state(c) == "ran":
+                out[self.stage_key(c)] = self.work_dir / e["file"]
+        return out
+
+    def _mark_stage(self, card: str, file: str = "") -> None:
+        data = dict(self._read_json("stages.json") or {})
+        data[card] = dict(sig=self.stage_sig(card), file=file)
+        self._write_json("stages.json", data)
+
+    def run_step(self, card: str, progress=None, cancelled=None) -> dict:
+        """Run the whole record up to this step and keep the envelope of every stage on the way (the viewer then draws these stages over the whole record, at any
+        zoom). The first step is the quality check; the last one is the whole run."""
+        problems = [i.text for i in self.issues() if i.level == "error"]
+        if problems:
+            raise ValueError("；".join(problems))
+        if card not in cards.CARD_BY_NAME:
+            raise KeyError(card)
+        t = time.time()
+        tick = lambda f, label: progress(f, label) if progress else None  # noqa: E731
+        if card == "residual":
+            info = self.run(progress=progress, cancelled=cancelled)
+            self._mark_stage(card)
+            return dict(info, seconds=time.time() - t)
+        if card == "qc_mask":
+            self.ensure_working(progress=progress, cancelled=cancelled)
+            self._mark_stage(card)
+            return dict(seconds=time.time() - t)
+        if not cards.is_enabled(self.cfg, card):  # left out: there is nothing to run
+            self._mark_stage(card)
+            return dict(seconds=0.0, skipped=True)
+        self.ensure_working(progress=(lambda f, label: tick(0.3 * f, label)) if progress else None, cancelled=cancelled)
+        qc = self.effective_qc()
+        read = self._reader()
+        envs = self._stage_sinks(card)
+        (self.work_dir / "stages").mkdir(parents=True, exist_ok=True)
+        try:
+            run_to_step(read, self.record.samples, self.fs, self.names, copy.deepcopy(self.cfg), qc, self.stage_key(card), {k: e.feed for k, e in envs.items()},
+                        progress=lambda f: tick(0.3 + 0.7 * f, "处理中"), cancelled=cancelled)
+        except InterruptedError:
+            raise Cancelled()
+        for c in self.exec_cards():
+            k = self.stage_key(c)
+            if k in envs:
+                save_stage(self.work_dir / "stages" / f"{k}.npz", envs[k], envs[k].samples)
+                self._mark_stage(c, f"stages/{k}.npz")
+            if c == card:
+                break
+        tick(1.0, "完成")
+        return dict(seconds=time.time() - t)
 
     # ------------------------------------------------------------------ workbench: step by step with a visible comparison
     @property

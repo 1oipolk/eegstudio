@@ -243,3 +243,68 @@ def test_a_plain_mark_is_not_judgeable(tmp_path):
     assert lb.selected["judgeable"] is False and lb.selected["categoryName"] == "发作间期放电/HFO" and lb.pending == 0
     lb.accept("", "", "")
     assert lb.store.finals() == []  # a mark that is not an onset/end candidate cannot be accepted
+
+
+def test_clicks_in_the_lines_mode_put_a_start_line_then_the_end_line_coloured_apart(tmp_path):
+    from eegstudio.viewer_core.viewmodel import END_COLOR, START_COLOR
+    lb, viewer = make(tmp_path)
+    lb.markLine()  # no cursor yet: nothing happens
+    assert lb.store.draft_candidates() == []
+    viewer.vm.cursor = 50.0
+    lb.markLine()
+    d = lb.store.draft_candidates()
+    assert len(d) == 1 and d[0].start == 50.0 and d[0].end is None
+    mine = [l for l in viewer.vm.labels if l.track == "manual"]
+    assert len(mine) == 1 and mine[0].color == START_COLOR and mine[0].kind == "start"
+    viewer.vm.cursor = 70.0
+    lb.markLine()  # the next click closes the open start line
+    d = lb.store.draft_candidates()
+    assert len(d) == 1 and (d[0].start, d[0].end) == (50.0, 70.0)
+    viewer.vm.cursor = 20.0
+    lb.markLine()  # before the start: a new start line, not an end
+    assert len(lb.store.draft_candidates()) == 2
+    viewer.vm.cursor = 25.0
+    lb.markLine()
+    assert sorted((c.start, c.end) for c in lb.store.draft_candidates()) == [(20.0, 25.0), (50.0, 70.0)]
+    lone = lb.store.create_draft(None, 300.0, "E")
+    lb._changed()
+    ends = [l for l in viewer.vm.labels if l.id == lone]
+    assert ends and ends[0].color == END_COLOR and ends[0].kind == "end"
+
+
+def test_marks_page_two_columns_the_table_of_all_labels_and_colours(tmp_path):
+    from eegstudio.labels.rules import Candidate
+    lb, viewer = make(tmp_path)
+    lb.store.set_model_candidates([Candidate(f"m{i}", "model", 120.0 + 100 * i, 130.0 + 100 * i, f"auto{i}", score=0.6 + 0.1 * i) for i in range(3)], {})
+    lb._changed()
+    assert [r["id"] for r in lb.autoLines] == ["m0", "m1", "m2"] and len(lb.doctorLines) == 5
+    table = lb.allLabels
+    assert [r["sourceName"] for r in table].count("自动") == 3 and [r["sourceName"] for r in table].count("医生") == 5 and table[0]["timeText"] != ""
+    assert [r["time"] for r in table] == sorted(r["time"] for r in table)
+    lb.setAllFilter("自动")
+    assert {r["source"] for r in lb.allLabels} == {"auto"} and lb.allFilter == "自动"
+    lb.setAllFilter("医生")
+    assert {r["source"] for r in lb.allLabels} == {"doctor"}
+    lb.setAllFilter("全部")
+    # clicking an automatic label: cursor and view go there, it is selected
+    lb.jumpToMark("m1")
+    assert viewer.vm.cursor == 220.0 and lb.selected["id"] == "m1"
+    # taking it out of its column removes it from the column and from the waveform, the table keeps it (not in the top)
+    lb.setMarkShown("m1", False)
+    assert [r["id"] for r in lb.autoLines] == ["m0", "m2"] and next(r for r in lb.allLabels if r["id"] == "m1")["inTop"] is False
+    assert "m1" not in {l.id for l in viewer.vm.labels}
+    lb.setMarkShown("m1", True)
+    assert "m1" in {l.id for l in viewer.vm.labels}
+    # a colour for a line: the category's
+    cats = {c["id"]: c for c in lb.markCategories}
+    line = lb.doctorLines[0]["id"]
+    new = "end" if lb.doctorLines[0]["category"] != "end" else "onset"
+    lb.setMarkCategory(line, new)
+    shown = next(l for l in viewer.vm.labels if l.id == line)
+    assert shown.color == cats[new]["color"] and shown.category == new
+    lb.setMarkCategory(line, "")
+    assert next(l for l in viewer.vm.labels if l.id == line).color != cats[new]["color"]
+    lb.setMarkCategory(line, "nonsense")
+    assert "没有这个类别" in lb.message
+    lb.setDoctorSearch("auto1")
+    assert [r["id"] for r in lb.autoLines] == ["m1"] and all("auto1" in r["text"] or "auto1" in r["categoryName"].lower() for r in lb.allLabels)

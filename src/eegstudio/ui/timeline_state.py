@@ -116,7 +116,7 @@ def build_timeline_state(project, rid: str | None = None, progress=None, cancell
             cdir = work / "viewer_cache"
             session = project.open_session(e.id, rec)
             if fitted is not None:
-                vm_r, _, cache.raw[e.id] = build_working_state(rec, fitted[e.id], cdir, labels=[], raw=cache.raw.get(e.id))
+                vm_r, _, cache.raw[e.id] = build_working_state(rec, fitted[e.id], cdir, labels=[], raw=cache.raw.get(e.id), stages=session.stage_files())
             else:
                 if session.has_result():
                     vm_r, _ = build_state(rec, session.result_dir, cdir, labels=[], raw=cache.raw.get(e.id))

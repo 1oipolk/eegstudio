@@ -156,3 +156,27 @@ def test_confirming_does_not_start_a_refresh_and_a_preview_asked_during_one_is_n
     be.preview("repair")  # asked while it runs: it waits for it
     assert be._queued == "repair" and be.selected == "repair"
     assert wait(lambda: ("S2", True) in be.shown, 20) and be._queued == ""
+
+
+def test_a_step_can_be_run_on_its_own_and_its_state_is_shown(be):
+    assert [c["ranState"] for c in be.cards] == ["none"] * 7 and card(be, "hp_notch")["ranText"] == "未运行"
+    be.runStep("hp_notch")
+    assert be.running and be.selected == "hp_notch"
+    be.runStep("repair")  # busy: refused politely
+    assert "正在处理" in be.message and be.running
+    assert wait(lambda: not be.running, 60)
+    assert be.shown[-1] == ("S3", True) and be.workActive and "已运行到" in be.message
+    assert card(be, "repair")["ranState"] == "ran" and card(be, "hp_notch")["ranState"] == "ran" and card(be, "lp_decimate")["ranState"] == "none"
+    assert "已运行" in card(be, "hp_notch")["ranText"] and be.state == "none"  # a step run is not a result: the final run is still to come
+    be.setParam("processing.highpass_hz", 1.0)
+    assert card(be, "hp_notch")["ranState"] == "stale" and "重新运行" in card(be, "hp_notch")["ranText"] and card(be, "repair")["ranState"] == "ran"
+    be.runStep("qc_mask")
+    assert wait(lambda: not be.running, 60) and card(be, "qc_mask")["ranState"] == "ran"
+    done = []
+    be.resultReady.connect(lambda: done.append(1))
+    be.runStep("residual")  # the last step is the whole run
+    assert wait(lambda: done, 120) and be.state == "fresh" and card(be, "residual")["ranState"] == "ran"
+    be.setSwitch("asr", True)
+    be.runStep("asr")
+    assert wait(lambda: not be.running, 60)
+    assert card(be, "asr")["ranState"] == "ran" and be.shown[-1][0] == "S4"

@@ -143,3 +143,50 @@ def strip_vertices(lo: np.ndarray, hi: np.ndarray, width_px: float, centre_px: n
     out[:, 0] = out[:, 1]
     out[:, -1] = out[:, -2]
     return out
+
+
+class StreamingEnvelope:
+    """The min/max pyramid of a signal that is produced chunk by chunk (a processing step run over a whole record): the chunks are never kept, only the
+    min/max of every ``block`` samples. ``levels()`` gives what ``MinMaxPyramid(..., levels=...)`` takes."""
+
+    def __init__(self, channels: int, block: int = 128):
+        self.channels, self.block = channels, block
+        self.lo: list[np.ndarray] = []
+        self.hi: list[np.ndarray] = []
+        self.rest = np.empty((channels, 0), np.float32)
+        self.samples = 0
+
+    def feed(self, x: np.ndarray) -> None:
+        if x.shape[1] == 0:
+            return
+        self.samples += x.shape[1]
+        x = np.concatenate([self.rest, np.asarray(x, np.float32)], axis=1) if self.rest.shape[1] else np.asarray(x, np.float32)
+        m = x.shape[1] // self.block
+        if m:
+            r = x[:, :m * self.block].reshape(self.channels, m, self.block)
+            self.lo.append(r.min(axis=2))
+            self.hi.append(r.max(axis=2))
+        self.rest = x[:, m * self.block:].copy()
+
+    def finish(self) -> None:
+        if self.rest.shape[1]:
+            self.lo.append(self.rest.min(axis=1, keepdims=True))
+            self.hi.append(self.rest.max(axis=1, keepdims=True))
+            self.rest = np.empty((self.channels, 0), np.float32)
+
+    def levels(self, factor: int = 4, min_len: int = 2048) -> list[tuple[int, np.ndarray, np.ndarray]]:
+        self.finish()
+        if not self.lo:
+            return []
+        lo, hi = np.concatenate(self.lo, axis=1), np.concatenate(self.hi, axis=1)
+        block, out = self.block, [(self.block, lo, hi)]
+        while lo.shape[1] > min_len:
+            pad = (-lo.shape[1]) % factor
+            if pad:
+                lo = np.pad(lo, ((0, 0), (0, pad)), mode="edge")
+                hi = np.pad(hi, ((0, 0), (0, pad)), mode="edge")
+            lo = lo.reshape(lo.shape[0], -1, factor).min(axis=2)
+            hi = hi.reshape(hi.shape[0], -1, factor).max(axis=2)
+            block *= factor
+            out.append((block, lo, hi))
+        return out

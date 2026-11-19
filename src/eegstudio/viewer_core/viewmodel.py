@@ -23,6 +23,7 @@ from .timeline import Timeline
 
 MAX_SAMPLE_SPAN_S = 300.0
 LANES = ["doctor", "model", "manual", "final"]
+START_COLOR, END_COLOR = "#d0364a", "#1f6fe0"  # the start of a seizure (red, ▶) and its end (blue, ◀) must not be mistaken for each other
 TRACK_COLORS = {"doctor": "#d0364a", "model": "#8b4fc4", "manual": "#2e9e5b", "final": "#1b4f9c"}
 TRACK_NAMES = {"doctor": "医生", "model": "模型", "manual": "人工", "final": "最终"}
 LAYER_COLORS = ["#286579", "#d9822b"]
@@ -32,6 +33,7 @@ ICA_KINDS = ("ica", "ica_clean")
 MIN_ROW_PX = 18.0  # rows never get thinner than this: with more channels than fit, the rows scroll (plain wheel / scroll bar / PageUp-PageDown)
 MAX_THROUGH_MARKS = 60
 IMPORTANT_MARKS = ("onset", "end", "start")
+GLYPHS = {"start": "▶", "onset": "▶", "end": "◀"}  # an arrow tells a start from an end even in black and white
 
 
 @dataclass
@@ -403,7 +405,7 @@ class ViewModel:
             x0, x1 = (a - vp.t0) / vp.span * width, (b - vp.t0) / vp.span * width
             out.append(dict(id=lab.id, track=lab.track, lane=LANES.index(lab.track) if lab.track in LANES else 0, x=x0, w=max(x1 - x0, 0.0), flag=lab.end is None,
                             color=lab.color or TRACK_COLORS.get(lab.track, "#667789"), text=lab.text, status=lab.status, trackName=TRACK_NAMES.get(lab.track, lab.track),
-                            kind=lab.kind or ("span" if lab.end is not None else "start"), selected=lab.selected, badge=lab.badge, editable=lab.editable, start=lab.start,
+                            kind=lab.kind or ("span" if lab.end is not None else "start"), glyph=GLYPHS.get(lab.kind or ("" if lab.end is not None else "start"), "") or GLYPHS.get(lab.category, ""), selected=lab.selected, badge=lab.badge, editable=lab.editable, start=lab.start,
                             end=lab.end if lab.end is not None else lab.start, category=lab.category, room=width))
         # doctor marks are thin lines: their text may only use the room up to the next mark of that lane
         marks = sorted((o for o in out if o["track"] == "doctor"), key=lambda o: o["x"])
@@ -431,7 +433,7 @@ class ViewModel:
     def _decide_path(self, srcs: list[SignalSource], diff: bool, t0: float, t1: float) -> tuple[bool, str]:
         """(use real samples?, notice). Step snapshots and differences need samples; filters and montages need them too but can fall
         back to the plain envelope with a notice when the span is too long."""
-        must = diff or any(not s.uses_pyramid for s in srcs)
+        must = diff or any(not s.pyramid_for(t0, t1) for s in srcs)
         want = must or self._needs_samples()
         if not want:
             return False, ""
@@ -461,7 +463,7 @@ class ViewModel:
             srcs = [self.sources[self.pane_keys[0]], self.sources[self.pane_keys[1]]] if diff else [self.sources[k] for k in keys]
             use_samples, notice = self._decide_path(srcs, diff, t0, t1)
             layers, rect_masks = [], []
-            if not (notice and (diff or any(not s.uses_pyramid for s in srcs))):
+            if not (notice and (diff or any(not s.pyramid_for(t0, t1) for s in srcs))):
                 key0 = srcs[0].key
                 masks = self._mask_source(key0) if self.show_masks else []
                 rect_masks = self._mask_table(masks).rects([names[i] for i in vis], t0, t1, width) if masks else []

@@ -103,7 +103,7 @@ class Pipeline:
     """Steps S1-S6 for one record. ``process`` takes consecutive chunks of any size and returns the decimated signal."""
 
     def __init__(self, fs: float, names: list[str], config: dict, masks: list[dict], calibration: list[dict], asr_state: dict | None = None,
-                 taps: tuple[str, ...] = ()):
+                 taps: tuple[str, ...] = (), sinks: dict | None = None):
         self.fs, self.names, self.cfg = fs, list(names), config
         p = config["processing"]
         pre, post, factor, settling = split_design(fs, p)
@@ -131,6 +131,7 @@ class Pipeline:
         by_name = {"repair": self.repair, "hp_notch": self.hp, "asr": self.asr, "reref": self.reref}
         self.steps: list[Step] = [self.tracker] + [by_name[n] for n in self.order if by_name[n] is not None] + [self.lp]
         self.taps = {t: [] for t in taps}
+        self.sinks = dict(sinks or {})  # key -> callable(chunk): a snapshot consumed as it is produced (nothing is kept)
 
     @property
     def causal(self) -> bool:
@@ -142,8 +143,11 @@ class Pipeline:
     def _tap(self, key: str, x: np.ndarray) -> None:
         if key in self.taps:
             self.taps[key].append(x.copy())
+        if key in self.sinks:
+            self.sinks[key](x)
 
-    def process(self, x: np.ndarray) -> np.ndarray:
+    def process(self, x: np.ndarray, stop_after: str | None = None) -> np.ndarray:
+        """``stop_after``: a snapshot key (S2 ... S5): the steps after it are not run (the output is empty); the quality and ASR bookkeeping goes on."""
         if x.ndim != 2 or len(x) != len(self.names):
             raise ValueError("channel geometry mismatch")
         if not np.isfinite(x).all():
@@ -159,14 +163,19 @@ class Pipeline:
                 from .engine.repair import add_interval
                 add_interval(self.filter_resets, b.start / self.fs, (b.start + self.settling_samples) / self.fs, "filter_recovery", affected)
             self._tap("S1", b.x)
+            stopped = False
             for name in self.order:  # the snapshot keys belong to the steps, not to the positions
                 step = {"repair": self.repair, "hp_notch": self.hp, "asr": self.asr, "reref": self.reref}[name]
                 if step is not None:
                     b = step.process(b)
                 self._tap(TAP_KEYS[name], b.x)
-            y = self.lp.process(b)
-            self._tap("S6", y)
-            out.append(y)
+                if stop_after == TAP_KEYS[name]:
+                    stopped = True
+                    break
+            if not stopped:
+                y = self.lp.process(b)
+                self._tap("S6", y)
+                out.append(y)
             if self.asr:
                 self.asr.observe(b, self.tracker)
         return np.concatenate(out, axis=1) if out else np.empty((len(self.names), 0))
@@ -240,8 +249,23 @@ class RunResult:
     residual_rows: list[dict] = field(default_factory=list)
 
 
+def run_to_step(read, samples: int, fs: float, names: list[str], config: dict, qc: QcFit, upto: str, sinks: dict, *, chunk_seconds: float | None = None, progress=None,
+                cancelled=None) -> None:
+    """Stream a whole record through the steps up to the snapshot ``upto`` (S2 ... S6), handing every snapshot of ``sinks`` its chunks as they are produced.
+    The ASR calibrates on the way, as in the final run (so what is seen here is what the final run will make)."""
+    chunk = max(1, round(fs * (chunk_seconds or config["processing"]["chunk_seconds"])))
+    pipe = Pipeline(fs, names, config, qc.masks, qc.calibration, None, sinks=sinks)
+    stop = None if upto == "S6" else upto
+    for a in range(0, samples, chunk):
+        if cancelled and cancelled():
+            raise InterruptedError("cancelled")
+        pipe.process(read(a, min(samples, a + chunk)), stop_after=stop)
+        if progress:
+            progress(min(1.0, (a + chunk) / samples))
+
+
 def run_record(read, samples: int, fs: float, names: list[str], config: dict, *, limits=None, qc: QcFit | None = None, chunk_seconds: float | None = None,
-               protect_residual: bool = True, taps: tuple[str, ...] = (), progress=None, out=None) -> RunResult:
+               protect_residual: bool = True, taps: tuple[str, ...] = (), sinks: dict | None = None, progress=None, out=None) -> RunResult:
     """Fit the first quality round (unless ``qc`` is given), stream the record through S1-S6 and the residual stage.
 
     ``out``: optional preallocated (channels, n_out) float32 array (e.g. a memmap) that receives the final signal.
@@ -250,7 +274,7 @@ def run_record(read, samples: int, fs: float, names: list[str], config: dict, *,
     chunk = max(1, round(fs * (chunk_seconds or p["chunk_seconds"])))
     if qc is None:
         qc = fit_qc(read, samples, fs, names, config, limits, progress=(lambda f: progress(0.4 * f)) if progress else None)
-    pipe = Pipeline(fs, names, config, qc.masks, qc.calibration, taps=taps)
+    pipe = Pipeline(fs, names, config, qc.masks, qc.calibration, taps=taps, sinks=sinks)
     settling = pipe.settling_seconds
     protected = []
     if protect_residual:

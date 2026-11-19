@@ -33,6 +33,10 @@ Column {
                     onClicked: prep.setSwitch(chip.c.name, !chip.c.enabled) } }
             Text { anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 12; font.strikeout: !chip.c.enabled; color: chip.c.enabled ? "#243746" : "#9aa7b4"; text: chip.c.title }
             Text { visible: chip.c.confirmed; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 12; font.bold: true; color: "#2e9b5b"; text: "✓" }
+            Rectangle { visible: chip.c.enabled && chip.c.ranState !== "none"; anchors.verticalCenter: parent.verticalCenter; width: 8; height: 8; radius: 4
+                color: chip.c.ranState === "ran" ? "#286579" : "#e0a020"
+                ToolTip.visible: ranHover.hovered; ToolTip.text: chip.c.ranText
+                HoverHandler { id: ranHover } }
         }
     }
 
@@ -57,13 +61,17 @@ Column {
 
     Flow { width: parent.width; spacing: 6
         CB { objectName: "previewButton"; text: prep.previewing ? "准备预览…" : "预览：与上一步对比 ▸"; enabled: !prep.previewing && !prep.running && wb.card !== null; onClicked: prep.preview(wb.card.name) }
+        CB { objectName: "runStepButton"; enabled: wb.card !== null && !prep.previewing && !prep.running
+            text: wb.card && wb.card.name === "qc_mask" ? "运行质量检测" : wb.card && wb.card.name === "residual" ? "运行到最后（全部）" : "运行到此步"
+            ToolTip.visible: hovered; ToolTip.delay: 500; ToolTip.text: "对所有记录整段运行到这一步，存下这一步的结果：整条时间线上任意缩放都能看（预览只算当前窗口）"
+            onClicked: prep.runStep(wb.card.name) }
         CB { objectName: "confirmStepButton"; enabled: wb.card !== null && !prep.previewing
             text: wb.card && wb.card.confirmed ? "再次确认此步" : wb.idx + 1 < prep.stepCount ? "确认此步，下一步 ▸" : "确认此步"
             onClicked: { var was = wb.idx; if (prep.confirmStep(wb.card.name) && was + 1 < prep.stepCount) prep.select(prep.cards[was + 1].name) } }
-        CB { objectName: "stopPreview"; text: "取消"; visible: prep.previewing; onClicked: prep.cancel() }
+        CB { objectName: "stopPreview"; text: "取消"; visible: prep.previewing || prep.running; onClicked: prep.cancel() }
     }
     Text { objectName: "stepConfirmText"; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: wb.card && wb.card.confirmed ? "#2e9b5b" : "#a06a00"
-        text: wb.card && wb.card.confirmed ? "✓ " + wb.card.confirmedBy + " 已确认（" + wb.card.confirmedAt + "）" : "未确认" }
+        text: (wb.card && wb.card.confirmed ? "✓ " + wb.card.confirmedBy + " 已确认（" + wb.card.confirmedAt + "）" : "未确认") + (wb.card && wb.card.enabled ? " · " + wb.card.ranText : "") }
 
     Text { visible: wb.showChecks && wb.card !== null && wb.card.pending > 0; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#a06a00"
         text: wb.card ? wb.card.pending + " 项人工检查等你确认（见页面最下方的“人工检查项”）" : "" }

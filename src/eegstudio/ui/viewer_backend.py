@@ -37,11 +37,15 @@ def record_only(what: str, span_ok: bool = False, then: str = ""):
 
 
 MASK_STATUSES = ("invalid", "unknown", "suspect", "reconstructed")
-# What a drag on the waveform does belongs to the drawer page that is open (the scene): bad stretches -> box a time span, analysis -> box and analyse,
-# judging -> box and draft a label, everything else -> move. Panning is always possible on the time axis, with Shift+drag, Shift+wheel and the arrow keys.
+# What a drag on the waveform does belongs to the drawer page that is open (the scene). Every page starts with "move"; the pages of bad stretches and of judging
+# have a switch the person turns on: "box" (drag a time span: for marking bad / drafting a label) and, when judging, "lines" (a click puts the start line, the next
+# click the end line). The analysis page boxes at once (a drag there only makes sense as a span to analyse). Panning is always possible on the time axis, with
+# Shift+drag, Shift+wheel and the arrow keys.
 TOOL_HINTS = {"browse": "拖动：平移", "badbox": "拖动：框选时间段（标坏段）· Shift+拖动平移", "analysis": "拖动：框选并分析 · Shift+拖动平移",
-              "annotate": "拖动：框选并起草标签 · Shift+拖动平移"}
-TAB_TOOLS = {0: "badbox", 1: "browse", 2: "analysis", 3: "annotate", 4: "browse", 5: "browse", 6: "browse"}
+              "annotate": "拖动：框选并起草标签 · Shift+拖动平移", "lines": "单击：标开始线（红 ▶），再单击：标结束线（蓝 ◀）· 拖动平移"}
+TAB_SCENES = {0: "bad", 1: "move", 2: "analysis", 3: "judge", 4: "move", 5: "move", 6: "move"}
+TAB_TOOLS = {0: "badbox", 1: "browse", 2: "analysis", 3: "annotate", 4: "browse", 5: "browse", 6: "browse"}  # the tool when the page's switch is on (or the page has none)
+ARMABLE = {"bad": ("box",), "judge": ("box", "lines")}
 LANE_H = 14  # px of one label lane (the same number as in Viewer.qml)
 DENSE_LABELS = 40  # more labels than this in view: drawn as rectangles in scene-graph items instead of one QML item each (and picked by position)
 
@@ -109,6 +113,7 @@ class ViewerBackend(QObject):
         self._scroll = dict(visible=False, pos=0.0, size=1.0)
         self._vertical = False
         self._tab = None  # the open drawer page (None: not told yet)
+        self._armed = ""
         self._locked: list[str] = []  # stages that do not exist yet (step-by-step preprocessing): shown, but not selectable
         self._scope = "record"  # "timeline": all records of the patient in one view (look and navigate only; deciding and analysing are done inside one record)
 
@@ -117,7 +122,7 @@ class ViewerBackend(QObject):
         masks already contain them; they are kept apart so a decision can be taken back)."""
         self.vm, self._steps = vm, steps
         if self._tab is not None:
-            vm.tool = TAB_TOOLS.get(self._tab, "browse")  # (a new state keeps the tool of the open page)
+            self._apply_tool()  # (a new state keeps the tool of the open page)
         self._locked = []
         self.original_masks = qv.apply_overrides(list(vm.masks_raw if base_masks is None else base_masks), [])
         vm.masks_raw = list(self.original_masks)
@@ -251,7 +256,12 @@ class ViewerBackend(QObject):
 
     def request_record_action(self, action: str) -> None:
         if self._scope == "timeline":
-            if self.span_record() is None:
+            if action == "line":  # a click: the record that holds the cursor
+                if self.vm.cursor is None or self.vm.timeline.locate(self.vm.cursor)[0] is None:
+                    self._status = "这一点落在记录之间的间隔里：请点在某个记录的信号上"
+                    self.statusChanged.emit()
+                    return
+            elif self.span_record() is None:
                 self.timeline_blocked("起草标签", span_ok=True)
                 return
             self.recordActionRequested.emit(action)
@@ -313,13 +323,34 @@ class ViewerBackend(QObject):
 
     @pyqtSlot(int)
     def setTabTool(self, tab):
-        """The drawer page that is open decides what a drag on the waveform does."""
+        """The drawer page that is open decides what a drag on the waveform does (and a page's own switch starts off)."""
         self._tab = tab
-        self.setTool(TAB_TOOLS.get(tab, "browse"))
+        self._armed = ""
+        self._apply_tool()
+
+    def _apply_tool(self) -> None:
+        scene = TAB_SCENES.get(self._tab, "move")
+        if scene == "analysis":
+            tool = "analysis"
+        elif scene == "bad":
+            tool = "badbox" if self._armed == "box" else "browse"
+        elif scene == "judge":
+            tool = {"box": "annotate", "lines": "lines"}.get(self._armed, "browse")
+        else:
+            tool = "browse"
+        self.vm.tool = tool
+        self.stateChanged.emit()
+
+    @pyqtSlot(str)
+    def setArmed(self, mode):
+        """Turn on / off a page's switch ("box", "lines"); the same one again turns it off."""
+        if mode in ARMABLE.get(TAB_SCENES.get(self._tab, "move"), ()):
+            self._armed = "" if self._armed == mode else mode
+            self._apply_tool()
 
     @pyqtProperty(str, notify=stateChanged)
-    def tool(self):
-        return self.vm.tool
+    def armed(self):
+        return self._armed
 
     @pyqtProperty("QVariantMap", notify=stateChanged)
     def links(self):
@@ -603,6 +634,9 @@ class ViewerBackend(QObject):
 
     @pyqtProperty(str, notify=stateChanged)
     def toolHint(self):
+        scene = TAB_SCENES.get(self._tab, "move")
+        if self.vm.tool == "browse" and scene in ARMABLE:
+            return "拖动：平移 · " + ("点“框选”后拖动选时间段" if scene == "bad" else "点“框选”拖选时间段，或“标线”单击标开始/结束线")
         return TOOL_HINTS.get(self.vm.tool, "")
 
     @pyqtSlot(str, bool)

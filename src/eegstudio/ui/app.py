@@ -16,7 +16,7 @@ from ..labels.rules import markers_from_log
 from ..pipeline.engine.signal import output_rate
 from ..pipeline.runner import DEFAULT_ORDER, SNAPSHOTS, TAP_KEYS, Fitted
 from ..viewer_core.quality_view import load_overrides, load_quality
-from ..viewer_core.source import ArraySource, ReaderSource, StepSource
+from ..viewer_core.source import ArraySource, ReaderSource, StagedSource, StepSource
 from ..viewer_core.timeline import Timeline
 from ..viewer_core.viewmodel import LabelItem, ViewModel
 
@@ -34,9 +34,10 @@ def record_timeline(record) -> Timeline:
     return Timeline.single(getattr(record, "meta", {}).get("id", ""), start, record.samples / record.fs)
 
 
-def _step_sources(record: ScalpRecord, fitted: Fitted, cache_dir: Path, raw: dict | None = None) -> dict:
+def _step_sources(record: ScalpRecord, fitted: Fitted, cache_dir: Path, raw: dict | None = None, stages: dict | None = None) -> dict:
     """The raw signal and every step that is switched on in ``fitted.config`` (steps left out have no picture of their own), in the order they run.
-    ``raw``: the raw sources of an earlier call (building them again costs a pyramid load)."""
+    ``raw``: the raw sources of an earlier call (building them again costs a pyramid load). ``stages``: {snapshot key: file} of the steps that were run over the whole
+    record: those are drawn from their stored envelope at any zoom (the others are computed on demand, a short span only)."""
     from ..pipeline import cards as cd
     names = list(fitted.names)
     cfg = fitted.config
@@ -58,7 +59,9 @@ def _step_sources(record: ScalpRecord, fitted: Fitted, cache_dir: Path, raw: dic
             # steps before the high-pass still carry each channel's DC offset: show them around the raw record's baseline
             name = {v: k_ for k_, v in TAP_KEYS.items()}.get(k)
             before_hp = name is not None and order.index(name) < order.index("hp_notch") and name != "hp_notch"
-            sources[k] = StepSource(k, read, record.samples, fitted, baseline=raw_base if before_hp else None)
+            base = raw_base if before_hp else None
+            f = (stages or {}).get(k)
+            sources[k] = StagedSource(k, read, record.samples, fitted, f, baseline=base) if f is not None and Path(f).exists() else StepSource(k, read, record.samples, fitted, baseline=base)
     return sources
 
 
@@ -68,7 +71,8 @@ def build_state(record: ScalpRecord, processed: str | Path, cache_dir: str | Pat
     fitted = Fitted.from_json(json.loads((processed / "fitted.json").read_text(encoding="utf-8")))
     quality = load_quality(processed)
     names = list(fitted.names)
-    sources = _step_sources(record, fitted, cache_dir, raw if raw and "S1" in raw else None)
+    kept = processed / "stages"  # a run keeps the envelope of every stage with its result
+    sources = _step_sources(record, fitted, cache_dir, raw if raw and "S1" in raw else None, {p.stem: p for p in kept.glob("*.npz")} if kept.exists() else None)
     out_fs = output_rate(fitted.config["processing"], fitted.fs)
     sources["S7"] = ArraySource("S7", SNAPSHOTS["S7"], names, out_fs, np.load(processed / "processed.npy", mmap_mode="r"), first_block=16, cache=processed / "pyramid.npz")
     if labels is None:
@@ -79,11 +83,11 @@ def build_state(record: ScalpRecord, processed: str | Path, cache_dir: str | Pat
     return vm, steps
 
 
-def build_working_state(record: ScalpRecord, fitted: Fitted, cache_dir: str | Path, *, labels: list[LabelItem] | None = None, raw: dict | None = None):
+def build_working_state(record: ScalpRecord, fitted: Fitted, cache_dir: str | Path, *, labels: list[LabelItem] | None = None, raw: dict | None = None, stages: dict | None = None):
     """The state for step-by-step work: the raw signal and every step computed on demand from the working parameters; no final result exists
     (the masks shown are the first-round quality masks). Returns (ViewModel, steps, raw sources to reuse next time)."""
     cache_dir = Path(cache_dir)
-    sources = _step_sources(record, fitted, cache_dir, raw)
+    sources = _step_sources(record, fitted, cache_dir, raw, stages)
     if labels is None:
         labels = doctor_flags(record.doctor_events["log"]) if hasattr(record, "doctor_events") else []
     keys = list(sources)
@@ -286,6 +290,7 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
             timeline.clear()
         wpv["raw"] = None
         vm2, steps2, ov2, saver2, base2 = state()
+        vm2.inherit_view(backend.vm)  # the person's display choices (layout, stages, gain, rows ...) stay: opening a record is not a reason to change them
         backend.rebind(vm2, steps2, ov2, saver2, base2)
         analysis.cache_dir = cur["cache"]
         analysis.rebind()
@@ -404,6 +409,16 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
 
     def record_action(action: str) -> None:
         """A box drawn on the timeline for something that belongs to one record (a label): open that record with the box in it, then do it."""
+        if action == "line":  # a click for a start / end line on the timeline: that record, at the click
+            cursor = backend.vm.cursor
+            seg = None if cursor is None else backend.vm.timeline.locate(cursor)[0]
+            if seg is not None:
+                rt = cursor - seg.offset
+                leave_timeline(seg.id, rt, "")
+                backend.vm.cursor = rt
+                labels.markLine()
+                backend.refresh()
+            return
         seg = backend.span_record()
         sel = backend.vm.selection
         if seg is None or sel is None:
@@ -459,7 +474,7 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
                 timeline.refresh()
                 return
             fit = fitted[cur["id"]] if isinstance(fitted, dict) else fitted
-            vm2, steps2, wpv["raw"] = build_working_state(cur["record"], fit, cur["cache"], raw=wpv["raw"])
+            vm2, steps2, wpv["raw"] = build_working_state(cur["record"], fit, cur["cache"], raw=wpv["raw"], stages=cur["session"].stage_files())
             vm2.inherit_view(backend.vm)
             plain = cur["session"].stored_qc()
             backend.rebind(vm2, steps2, cur["session"].overrides(), cur["session"].save_overrides, None if plain is None else plain.masks)

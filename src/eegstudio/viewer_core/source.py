@@ -28,8 +28,8 @@ def load_levels(path):
     if path is None or not Path(path).exists():
         return None
     try:
-        z = np.load(path)
-        return [(int(b), z[f"lo{i}"], z[f"hi{i}"]) for i, b in enumerate(z["blocks"])]
+        with np.load(path) as z:
+            return [(int(b), z[f"lo{i}"], z[f"hi{i}"]) for i, b in enumerate(z["blocks"])]
     except (OSError, ValueError, KeyError):
         return None
 
@@ -62,6 +62,10 @@ class SignalSource:
 
     def prepare(self, t0: float, t1: float) -> None:
         return None
+
+    def pyramid_for(self, t0: float, t1: float) -> bool:
+        """Can [t0, t1) be drawn from an envelope (at once, any length)? Otherwise it needs real samples (computed on demand, a short span only)."""
+        return self.uses_pyramid
 
     def robust_amplitude(self) -> np.ndarray:
         """Per-channel reference amplitude in uV (for auto gain): 2.5 x the median excursion from the baseline over the whole record,
@@ -253,3 +257,48 @@ class StepSource(SignalSource):
     def envelope(self, t0, t1, px):
         w = self.window(t0, t1)
         return MinMaxPyramid(w, self.fs).window(0.0, w.shape[1] / self.fs, px)
+
+
+STAGE_SHORT_SPAN = 200.0  # seconds: below it a staged source shows real samples, above it the stored envelope
+
+
+class StagedSource(StepSource):
+    """A pipeline step that has been run over the whole record: the min/max pyramid of its output is stored, so any span is drawn at once (no five-minute limit,
+    nothing to wait for). A short span still comes from the on-demand computation: real samples, and the same values the stored run made."""
+
+    def __init__(self, key: str, read, samples: int, fitted: Fitted, stage_file: str | Path, baseline=None, **kw):
+        super().__init__(key, read, samples, fitted, baseline=baseline, **kw)
+        with np.load(stage_file) as z:  # (read, then closed: Windows cannot replace a file that is open when the stage is made again)
+            levels = [(int(b), z[f"lo{i}"], z[f"hi{i}"]) for i, b in enumerate(z["blocks"])]
+            n = int(z["samples"])
+        # level 0 would be the raw samples, which are not kept: the first stored level stands in for it (a column is never finer than one block)
+        self.pyr = MinMaxPyramid(np.broadcast_to(np.zeros(1, np.float32), (len(self.names), n)), self.fs, first_block=int(levels[0][0]), levels=levels)
+        self.pyr.levels[0] = self.pyr.levels[1]
+
+    def pyramid_for(self, t0, t1):
+        return (t1 - t0) > STAGE_SHORT_SPAN
+
+    def envelope(self, t0, t1, px):
+        if self.pyramid_for(t0, t1):
+            return self.pyr.window(t0, t1, px)
+        return super().envelope(t0, t1, px)
+
+    def ready(self, t0, t1, need_samples=False):
+        return True if self.pyramid_for(t0, t1) and not need_samples else super().ready(t0, t1, need_samples)
+
+    def prepare(self, t0, t1):
+        if not self.pyramid_for(t0, t1):
+            super().prepare(t0, t1)
+
+    def _check(self, t0, t1):
+        if not self.pyramid_for(t0, t1):
+            super()._check(t0, t1)
+
+
+def save_stage(path: str | Path, env, samples_in_stage: int) -> None:
+    """Write the pyramid of a streamed stage (``StreamingEnvelope``) next to the others; atomic."""
+    levels = env.levels()
+    tmp = Path(str(path) + ".tmp.npz")
+    np.savez(tmp, blocks=np.array([b for b, _, _ in levels]), samples=np.int64(samples_in_stage), **{f"lo{i}": lo for i, (_, lo, _) in enumerate(levels)},
+             **{f"hi{i}": hi for i, (_, _, hi) in enumerate(levels)})
+    tmp.replace(path)

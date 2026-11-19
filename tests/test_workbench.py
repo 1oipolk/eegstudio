@@ -120,3 +120,45 @@ def test_a_stretch_marked_bad_by_hand_changes_what_the_pipeline_does(s):
     assert s.state() == "stale"
     s.run()
     assert s.state() == "fresh"
+
+
+def test_a_step_can_be_run_over_the_whole_record_and_its_stage_is_kept_while_it_is_current(s):
+    import numpy as np
+    assert [s.stage_state(c) for c in ("repair", "hp_notch", "lp_decimate")] == ["none"] * 3
+    info = s.run_step("hp_notch")
+    assert info["seconds"] >= 0 and s.stage_state("repair") == "ran" and s.stage_state("hp_notch") == "ran"  # the steps on the way are kept too
+    assert s.stage_state("lp_decimate") == "none" and set(s.stage_files()) == {"S2", "S3"}
+    with np.load(s.stage_files()["S3"]) as z:
+        assert int(z["samples"]) == s.record.samples and z["lo0"].shape[0] == len(s.names)
+    # a parameter of a LATER step does not touch what was kept; one of the step itself (or an earlier one) does
+    s.set_value("processing.lowpass_pass_hz", 30.0)
+    assert s.stage_state("hp_notch") == "ran"
+    s.set_value("processing.highpass_hz", 1.0)
+    assert s.stage_state("hp_notch") == "stale" and s.stage_state("repair") == "ran" and set(s.stage_files()) == {"S2"}
+    s.set_value("processing.highpass_hz", 0.5)
+    assert s.stage_state("hp_notch") == "ran"  # back to the values it was run with
+    # the quality masks and the person's decisions are part of what a stage depends on
+    from eegstudio.viewer_core.quality_view import QcOverride
+    s.save_overrides([QcOverride("add", "F3", 20.0, 30.0, by="tester")])
+    assert s.stage_state("hp_notch") == "stale" and s.stage_state("repair") == "stale"
+    s.run_step("lp_decimate")
+    assert s.stage_state("lp_decimate") == "ran" and set(s.stage_files()) == {"S2", "S3", "S6"}
+    with np.load(s.stage_files()["S6"]) as z:
+        assert int(z["samples"]) == (s.record.samples + 1) // 2
+
+
+def test_first_and_last_steps_and_a_step_that_is_left_out(s):
+    s.set_switch("repair", False)
+    assert s.run_step("repair").get("skipped") is True and s.stage_state("repair") == "ran" and s.stage_files() == {}
+    s.set_switch("repair", True)
+    assert s.stage_state("repair") == "stale"  # it was "run" while it was off: with it on that no longer holds
+    assert s.run_step("qc_mask")["seconds"] >= 0 and s.work_ready() and s.stage_state("qc_mask") == "ran"
+    s.run_step("residual")  # the last step is the whole run
+    assert s.state() == "fresh" and s.stage_state("residual") == "ran"
+    assert {"S2", "S3", "S6"} <= {p.stem for p in (s.result_dir / "stages").iterdir()}  # and the run keeps every stage with its result
+
+
+def test_cancelling_a_step_run_keeps_nothing(s):
+    with pytest.raises(Cancelled):
+        s.run_step("hp_notch", cancelled=lambda: True)
+    assert s.stage_state("hp_notch") == "none" and s.stage_files() == {}

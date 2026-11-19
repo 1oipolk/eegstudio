@@ -34,6 +34,9 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+TRACK_COLORS_AUTO = "#8b4fc4"  # the model's labels, until the person gives one another colour
+
+
 class LabelStore:
     def __init__(self, folder: str | Path, duration: float, doctor_log: list[dict] | None = None, coverage=None, rules: dict | None = None, grid: float = 0.0,
                  doctor_comments: list[dict] | None = None):
@@ -172,9 +175,72 @@ class LabelStore:
         self.state["view"]["hidden_categories"] = sorted(hidden)
         self._save()
 
+    # ------------------------------------------------------------------ which labels are on the waveform (the two columns of the marks page) and in what colour
+    def _marks(self) -> dict:
+        return self.state["view"].setdefault("marks", {})
+
+    def mark_view(self, mid: str) -> dict:
+        """The person's display choice for one label: ``show`` (True: put it in its column even if its category is hidden / it is below the threshold; False: take
+        it out; absent: the default) and ``category`` (the category whose colour its line takes). Display only: not a decision, not audited."""
+        return dict(self._marks().get(mid, {}))
+
+    def set_mark_view(self, mid: str, show: bool | None = None, category: str | None = None) -> None:
+        if category is not None and category != "" and category not in {c["id"] for c in categories_of(self.rules)}:
+            raise LabelError("没有这个类别")
+        row = self._marks().setdefault(mid, {})
+        if show is not None:
+            row["show"] = bool(show)
+        if category is not None:
+            if category == "":
+                row.pop("category", None)
+            else:
+                row["category"] = category
+        if not row:
+            self._marks().pop(mid, None)
+        self._save()
+
+    def _line_shown(self, d: DoctorLine, shown_cats: set) -> bool:
+        v = self._marks().get(d.id, {}).get("show")
+        return (d.category in shown_cats) if v is None else bool(v)
+
     def visible_lines(self) -> list[DoctorLine]:
         shown = {c["id"] for c in self.categories() if c["shown"]}
-        return [d for d in self.doctor_lines() if d.category in shown]
+        return [d for d in self.doctor_lines() if self._line_shown(d, shown)]
+
+    def _model_shown(self, cid: str) -> bool:
+        return self._marks().get(cid, {}).get("show", True) is not False
+
+    def auto_items(self) -> list[dict]:
+        """The right column of the marks page: the model's labels that are on the waveform (all of them unless the person took one out), time order."""
+        cols = {c["id"]: c for c in self.categories()}
+        out = []
+        for c in self.model_candidates:
+            if self.blind or not self._model_shown(c.id):
+                continue
+            it = self._item(c, None)
+            cat = self._marks().get(c.id, {}).get("category")
+            if cat in cols:
+                it.update(category=cat, color=cols[cat]["color"], categoryName=cols[cat]["name"])
+            out.append(it)
+        return sorted(out, key=lambda d: d["start"] if d["start"] is not None else d["end"])
+
+    def all_items(self) -> list[dict]:
+        """The table of ALL labels (the doctor's lines of every category, and every label the model proposed), time order, with ``inTop``: is it in its column."""
+        cols = {c["id"]: c for c in self.categories()}
+        shown = {cid for cid, c in cols.items() if c["shown"]}
+        out = []
+        for d in self.doctor_lines():
+            m = self._marks().get(d.id, {})
+            cat = m.get("category") if m.get("category") in cols else d.category
+            out.append(dict(id=d.id, source="doctor", start=d.time, end=None, text=d.text, category=cat, categoryName=cols[cat]["name"], color=cols[cat]["color"], score=None,
+                            uncertain=d.uncertain, inTop=self._line_shown(d, shown), changed=cat != d.category))
+        if not self.blind:
+            for c in self.model_candidates:
+                m = self._marks().get(c.id, {})
+                cat = m.get("category") if m.get("category") in cols else ""
+                out.append(dict(id=c.id, source="auto", start=c.start, end=c.end, text=c.text, category=cat, categoryName=cols[cat]["name"] if cat else "自动判别",
+                                color=cols[cat]["color"] if cat else TRACK_COLORS_AUTO, score=c.score, uncertain=c.uncertain, inTop=self._model_shown(c.id), changed=bool(cat)))
+        return sorted(out, key=lambda d: (d["start"] if d["start"] is not None else d["end"]))
 
     def candidate_for_line(self, line_id: str) -> str | None:
         """The doctor candidate a mark belongs to (the onset line is the candidate; the paired end line belongs to it), else None."""
@@ -194,8 +260,10 @@ class LabelStore:
                 cand_status[c.meta["end_marker"]] = st
         out = []
         for d in self.visible_lines():
+            cat = self._marks().get(d.id, {}).get("category")  # the colour the person chose for this line (a category of the list)
+            cat = cat if cat in cols else d.category
             out.append(dict(id=d.id, track="doctor", kind="line", start=d.time, end=None, text=d.text, status=cand_status.get(d.id, "info"), score=None, uncertain=d.uncertain, badge="",
-                            editable=False, category=d.category, color=cols[d.category]["color"], categoryName=cols[d.category]["name"], candidate=d.id in cand_status))
+                            editable=False, category=cat, color=cols[cat]["color"], categoryName=cols[cat]["name"], candidate=d.id in cand_status))
         return out
 
     def set_rules(self, rules: dict) -> None:
@@ -581,7 +649,10 @@ class LabelStore:
     def track_items(self, tracks=TRACKS) -> list[dict]:
         """Everything to draw, per track. The doctor track is the marks (vertical lines); hidden: the model track in blind mode."""
         out = list(self.line_items()) if "doctor" in tracks else []
-        out += self.candidate_items(tuple(t for t in tracks if t != "doctor"))
+        rest = self.candidate_items(tuple(t for t in tracks if t not in ("doctor", "model")))
+        out += rest
+        if "model" in tracks:
+            out += self.auto_items()
         if "final" in tracks:
             out += self.final_items()
         return sorted(out, key=lambda d: (d["start"] if d["start"] is not None else d["end"]))

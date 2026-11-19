@@ -15,10 +15,11 @@ from .viewer_backend import record_only
 from ..detectors import registry
 from ..detectors.scan import load_cached
 from ..labels.store import LabelError, LabelStore
-from ..viewer_core.viewmodel import LANES, TRACK_COLORS, TRACK_NAMES, LabelItem
+from ..viewer_core.viewmodel import END_COLOR, LANES, START_COLOR, TRACK_COLORS, TRACK_NAMES, LabelItem
 
 STATUS_TEXT = dict(pending="待判读", accepted="已接受", rejected="已拒绝", uncertain="不确定", covered="内部标签（无效）")
 SEIZURE_TEXT = dict(seizure="有发作（已有最终事件）", none="无发作（已审阅完成）", unknown="未知（尚未审阅完成）")
+ALL_FILTERS = {"全部": None, "医生": "doctor", "自动": "auto"}
 TRACK_FILTERS = {"全部": ("doctor", "model", "manual"), "医生": ("doctor",), "模型": ("model",), "人工": ("manual",)}
 
 
@@ -95,6 +96,7 @@ class LabelBackend(QObject):
         self._sig.cancelled.connect(self._on_scan_cancelled)
         self._flag = {"cancel": False}
         self._scanning, self._progress, self._scan_label = False, 0.0, ""
+        self._all_filter = "全部"
         self._detector, self._threshold, self._min_channels = "EventNet", 0.44, 0
         self._scan = None  # (detector name, ScanResult)
         self._restore_scan()
@@ -124,7 +126,7 @@ class LabelBackend(QObject):
                 finals=[self._row(i) for i in items if i["track"] == "final"], audit=[dict(at=e["at"][11:19], who=e["operator"], text=e["summary"] or e["action"], blind=not e["model_visible"])
                                                                                       for e in reversed(st.audit()[-40:])],
                 review=st.review_complete, blind=st.blind, auto=dict(st.model_auto), can_undo=st.can_undo, can_redo=st.can_redo,
-                categories=st.categories(), lines_all=st.line_items())
+                categories=st.categories(), lines_all=st.line_items(), auto_all=st.auto_items(), table_all=st.all_items())
             self._sync_viewer(items)
             self._lines()
         except Exception as e:  # pragma: no cover - defensive: never raise from a getter's data path
@@ -143,6 +145,30 @@ class LabelBackend(QObject):
             rows.append(dict(self._row(i), selected=i["id"] == self._line))
         self._snap["lines"] = rows
         self._snap["line_index"] = next((k for k, r in enumerate(rows) if r["selected"]), -1)
+        # the right column: the model's labels that are on the waveform (same filters)
+        auto = []
+        for i in self._snap.get("auto_all", []):
+            t = i["start"] if i["start"] is not None else i["end"]
+            if self._only_view and not (vp.t0 <= t <= vp.t1):
+                continue
+            if needle and needle not in i["text"].lower() and needle not in str(i.get("categoryName", "")).lower():
+                continue
+            auto.append(dict(self._row(i), selected=i["id"] in (self._line, self._selected)))
+        self._snap["auto_col"] = auto
+        # the table of all labels (doctor and automatic), filtered by source, text and the view
+        table = []
+        want = ALL_FILTERS[self._all_filter]
+        for r in self._snap.get("table_all", []):
+            if want and r["source"] != want:
+                continue
+            t = r["start"] if r["start"] is not None else r["end"]
+            if self._only_view and not (vp.t0 <= t <= vp.t1):
+                continue
+            if needle and needle not in r["text"].lower() and needle not in r["categoryName"].lower():
+                continue
+            table.append(dict(r, time=t, timeText=fmt_time(t), sourceName="医生" if r["source"] == "doctor" else "自动", selected=r["id"] in (self._line, self._selected),
+                              scoreText="" if r["score"] is None else f"{r['score']:.2f}"))
+        self._snap["table"] = table
 
     def _view_moved(self) -> None:
         if self._only_view:
@@ -170,6 +196,8 @@ class LabelBackend(QObject):
             s, e = i["start"], i["end"]
             sel = i["id"] == self._selected or i["id"] == self._line
             common = dict(id=i["id"], selected=sel, badge=i.get("badge", ""), editable=bool(i.get("editable")), color=i.get("color", ""), category=i.get("category", ""))
+            if i["track"] in ("manual", "final") and not common["color"]:  # a start line and an end line are told apart by colour (and by the arrow)
+                common["color"] = START_COLOR if i["kind"] == "start" else END_COLOR if (i["kind"] == "end" or s is None) else ""
             if s is None:  # end-only flag at the end time
                 labs.append(LabelItem(i["track"], e, None, i["text"], i["status"], kind="end", **common))
             else:
@@ -207,6 +235,27 @@ class LabelBackend(QObject):
     @pyqtProperty("QVariantList", notify=changed)
     def doctorCategories(self):
         return self._g("categories", [])
+
+    @pyqtProperty("QVariantList", notify=changed)
+    def autoLines(self):
+        return self._g("auto_col", [])
+
+    @pyqtProperty("QVariantList", notify=changed)
+    def allLabels(self):
+        return self._g("table", [])
+
+    @pyqtProperty("QStringList", constant=True)
+    def allFilterNames(self):
+        return list(ALL_FILTERS)
+
+    @pyqtProperty(str, notify=changed)
+    def allFilter(self):
+        return self._all_filter
+
+    @pyqtProperty("QVariantList", notify=changed)
+    def markCategories(self):
+        """The colours a line can take: the categories of the list (start of a seizure red, end of a seizure blue ...)."""
+        return [dict(id=c["id"], name=c["name"], color=c["color"]) for c in self._g("categories", [])]
 
     @pyqtProperty(int, notify=changed)
     def doctorLineIndex(self):
@@ -341,6 +390,45 @@ class LabelBackend(QObject):
         except LabelError as e:
             self._message = str(e)
         self._changed()
+
+    @pyqtSlot(str)
+    def setAllFilter(self, name):
+        if name in ALL_FILTERS:
+            self._all_filter = name
+            self._lines()
+            self.changed.emit()
+
+    @pyqtSlot(str, bool)
+    @record_only("放进/移出标签栏")
+    def setMarkShown(self, mid, shown):
+        """Put a label of the table into its column (it is drawn on the waveform) or take it out. Display only."""
+        try:
+            self.store.set_mark_view(mid, show=shown)
+        except LabelError as e:
+            self._message = str(e)
+        self._changed()
+
+    @pyqtSlot(str, str)
+    @record_only("改标签颜色")
+    def setMarkCategory(self, mid, category):
+        """Give a label's line the colour of a category ("" = its own again). Display only."""
+        try:
+            self.store.set_mark_view(mid, category=category)
+        except LabelError as e:
+            self._message = str(e)
+        self._changed()
+
+    @pyqtSlot(str)
+    @record_only("跳到标签")
+    def jumpToMark(self, mid):
+        """A click on a row of the table or of the automatic column: cursor on it, brought to the middle of the view, selected."""
+        row = next((r for r in self._g("table", []) + self._g("auto_col", []) if r["id"] == mid), None)
+        if row is None:
+            return
+        t = row.get("time", row["start"] if row.get("start") is not None else row.get("end"))
+        self.viewer.vm.set_cursor(t)
+        self._focus(t)
+        self.select(mid)
 
     @pyqtSlot(bool)
     def setDoctorOnlyView(self, on):
@@ -528,6 +616,16 @@ class LabelBackend(QObject):
                     self._selected = self.store.create_draft(None, vm.cursor, "E")
 
         self._guard(go, "已放置标记")
+
+    @pyqtSlot()
+    @record_only("标开始/结束线", then="line")
+    def markLine(self):
+        """A click in the lines mode: the first puts the start line, the next (after it) the end line; an open start line before the cursor takes the click as its end."""
+        vm = self.viewer.vm
+        if vm.cursor is None:
+            return
+        open_ = [c for c in self.store.draft_candidates() if c.end is None and c.start is not None and c.start < vm.cursor and self.store.status_of(c.id) == "pending"]
+        self.flagAtCursor("end" if open_ else "start")
 
     @pyqtSlot()
     @record_only("删草稿")
