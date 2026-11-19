@@ -20,6 +20,9 @@ Rectangle {
         else if (e.key === Qt.Key_Plus || e.key === Qt.Key_Equal) backend.zoomCentre(0, 1.25)
         else if (e.key === Qt.Key_Minus) backend.zoomCentre(0, 0.8)
         else if (e.key === Qt.Key_Home) backend.fitAll()
+        else if (e.key === Qt.Key_Up && (e.modifiers & Qt.ControlModifier)) backend.resizeRows(1.2)
+        else if (e.key === Qt.Key_Down && (e.modifiers & Qt.ControlModifier)) backend.resizeRows(1 / 1.2)
+        else if (e.key === Qt.Key_0 && (e.modifiers & Qt.ControlModifier)) backend.fitRows()
         else if (e.key === Qt.Key_PageUp) backend.scrollPage(-1)
         else if (e.key === Qt.Key_PageDown) backend.scrollPage(1)
         else if (e.key === Qt.Key_BraceLeft) backend.nextBad(-1)
@@ -84,10 +87,16 @@ Rectangle {
         }
 
         // channel names, aligned with the rows of the plot
-        Item { id: names; x: 0; y: root.titleH + root.lanesH; width: 54; height: parent.height - y; clip: true
+        Item { id: names; objectName: "namesColumn"; x: 0; y: root.titleH + root.lanesH; width: 54; height: parent.height - y; clip: true
             Repeater { model: pane.info ? pane.info.rows : []
                 Text { y: modelData.y - height / 2; x: 2; width: 50; elide: Text.ElideRight; font.pixelSize: 10; color: "#41546a"; text: modelData.name }
             }
+            // quick row height: drag up/down on the channel names (down = taller), double click = fit all rows
+            MouseArea { id: namesDrag; anchors.fill: parent; anchors.rightMargin: 6; property real lastY: 0; cursorShape: Qt.SizeVerCursor
+                ToolTip.visible: containsMouse && !pressed; ToolTip.delay: 600; ToolTip.text: "上下拖动：调行高；双击：自适应（Ctrl+↑/↓、Ctrl+Shift+滚轮同样）"; hoverEnabled: true
+                onPressed: (m) => { lastY = m.y }
+                onPositionChanged: (m) => { if (!pressed) return; backend.resizeRows(Math.exp((m.y - lastY) * 0.01)); lastY = m.y }
+                onDoubleClicked: backend.fitRows() }
         }
 
         // scroll bar of the rows (only when there are more rows than fit)
@@ -223,7 +232,9 @@ Rectangle {
             CK { text: "显示掩码"; checked: true; onToggled: backend.setShowMasks(checked) }
             CB { text: "自动增益"; checkable: true; checked: true; onClicked: backend.setGainMode(checked ? "auto" : "fixed") }
             CL { text: "行高" }
-            CC { objectName: "rowHeightBox"; implicitWidth: 86; model: backend.rowHeightChoices; currentIndex: Math.max(0, backend.rowHeightChoices.indexOf(backend.rowHeightLabel)); onActivated: backend.setRowHeight(currentText) }
+            CB { objectName: "rowsThinner"; text: "−"; implicitWidth: 26; leftPadding: 2; rightPadding: 2; onClicked: backend.resizeRows(1 / 1.2) }
+            CC { objectName: "rowHeightBox"; implicitWidth: 86; model: backend.rowHeightChoices; currentIndex: Math.max(0, backend.rowHeightChoices.indexOf(backend.rowHeightLabel)); displayText: backend.rowHeightLabel; onActivated: backend.setRowHeight(currentText) }
+            CB { objectName: "rowsTaller"; text: "＋"; implicitWidth: 26; leftPadding: 2; rightPadding: 2; onClicked: backend.resizeRows(1.2) }
             Repeater { model: [["browse", "浏览"], ["annotate", "标注"], ["analysis", "分析/框选"]]
                 CB { text: modelData[1]; checkable: true; checked: backend.tool === modelData[0]; onClicked: backend.setTool(modelData[0]) } }
             CB { text: "全程"; onClicked: backend.fitAll() }

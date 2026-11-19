@@ -71,7 +71,7 @@ class Viewport:
 
 @dataclass
 class WheelAction:
-    kind: str  # zoom_time | pan_time | scroll_vertical | gain
+    kind: str  # zoom_time | pan_time | scroll_vertical | gain | row_height
     amount: float  # zoom: factor (>1 = zoom in); pan: fraction of the span; scroll: pixels; gain: factor (>1 = larger)
 
 
@@ -84,6 +84,9 @@ def classify_wheel(angle_dy: float, angle_dx: float = 0.0, pixel_dy: float = 0.0
     """
     dy = pixel_dy if pixel_dy else angle_dy * (15.0 / 120.0)  # notches -> comparable pixel scale
     dx = pixel_dx if pixel_dx else angle_dx * (15.0 / 120.0)
+    if ctrl and shift:  # Ctrl+Shift+wheel: the height of the channel rows
+        d = dy or dx
+        return WheelAction("row_height", math.exp(d * 0.01)) if d else None
     if ctrl:  # pinch on a precision touchpad arrives as Ctrl + wheel
         return WheelAction("zoom_time", math.exp(dy * 0.01)) if dy else None
     if alt:  # measured on Windows: with Alt held Qt delivers the wheel as horizontal (angleDelta.y = 0, angleDelta.x = +-120)

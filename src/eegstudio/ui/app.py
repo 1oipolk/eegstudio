@@ -209,7 +209,14 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
         prep.rebind(cur["session"])
         labels.rebind(make_store(cur["record"], cur["work"] / "labels"), cur["path"], masks_path(), cur["work"] / "detections")
 
-    projects = ProjectBackend(project, open_record, "" if rid0 == PLACEHOLDER else rid0, start_page=1 if single else 0)
+    def switch_workspace(folder: str):
+        nonlocal project
+        project = Project.for_workspace(folder)
+        importer.rebind(project)
+        open_record(PLACEHOLDER)  # nothing is open in a freshly opened workspace
+        return project
+
+    projects = ProjectBackend(project, open_record, "" if rid0 == PLACEHOLDER else rid0, start_page=1 if single else 0, switch_workspace=switch_workspace)
     importer = ImportBackend(project, operator)
     if import_folder:
         importer.setFolder(import_folder)

@@ -107,7 +107,8 @@ def main():
     pages = find(root, "pages")
 
     # A. an empty workspace: the other pages say so, the import tab is where to start
-    check("an empty workspace starts on the records page with the import tab selected", pages.property("currentIndex") == 0 and find(root, "recordsTabs").property("currentIndex") == 1 and not projects.hasRecord)
+    check("an empty workspace starts on the records page (folders at the top, no records yet)", pages.property("currentIndex") == 0 and not projects.hasRecord and not projects.rows
+          and find(root, "workField") is not None and find(root, "folderField") is not None and find(root, "recordTable") is not None and not find(root, "importPanel").isVisible())
     pages.setProperty("currentIndex", 2)
     pump(app, 0.5)
     arr, img = grab(view)
@@ -122,7 +123,8 @@ def main():
     importer.setFolder(str(SAMPLE))
     key(view, Qt.Key.Key_Return)
     ok = pump_until(app, lambda: importer.plan is not None and importer.busy == "", 120)
-    check("scanning the NKT folder lists its files and layouts", ok and len(importer.plan.records) == 6 and len(importer.layouts) >= 3, importer.summary)
+    check("scanning the NKT folder lists its files and layouts, the import settings open above the record table", ok and len(importer.plan.records) == 6 and len(importer.layouts) >= 3 and importer.panelOpen
+          and find(root, "importPanel").isVisible() and find(root, "recordTable").isVisible(), importer.summary)
     types = {l["type"] for l in importer.layouts}
     check("EEG, sEEG-with-scalp and sEEG-only files are told apart", types == {"eeg_only", "seeg_with_scalp", "seeg_only"}, f"{[(l['short'], l['typeName'], l['files'], l['counts']) for l in importer.layouts]}")
     arr, img = grab(view)
@@ -173,8 +175,8 @@ def main():
     check("the extracted records appear in the record table (the sEEG-only file does not)", ids == {"DR0462MD", "DC0382IZ", "DP0345GP", "DT0306BX", "DP0345HU"}, f"{sorted(ids)}")
     meta = (WORK / "records" / "DC0382IZ" / "meta.json").read_text(encoding="utf-8")
     check("the records keep no folder path of the source (only the file name)", str(SAMPLE) not in meta and "nkt_sample" not in meta and '"name": "DC0382IZ.EEG"' in meta)
-    find(root, "recordsTabs").setProperty("currentIndex", 0)
     pump(app, 0.6)
+    check("after a successful extraction the import settings fold away and the records are below the folders", not importer.panelOpen and not find(root, "importPanel").isVisible() and len(projects.rows) == 5)
     arr, img = grab(view)
     img.save(str(OUT / "e2e11_3_records.png"))
 
@@ -290,6 +292,25 @@ def main():
 
     # K. the doctor's marks of the real record (LOG lines and the CMT comments)
     check("this real record's doctor marks include CMT comments as clinical marks when it has any", labels.doctorCategories is not None)
+    # L. another work folder from the work-folder field (typed path + Enter), and back
+    pages.setProperty("currentIndex", 0)
+    pump(app, 0.5)
+    other = WORK.parent / "e2e_work2"
+    if other.exists():
+        shutil.rmtree(other)
+    wf = find(root, "workField")
+    wf.forceActiveFocus()
+    projects.setWorkspaceText(str(other))
+    key(view, Qt.Key.Key_Return)
+    pump(app, 1.0)
+    check("opening another (new) work folder shows an empty record list and no open record", projects.workspace == str(other) and not projects.rows and not projects.hasRecord and other.exists(), projects.message)
+    projects.setWorkspaceText(str(WORK))
+    key(view, Qt.Key.Key_Return)
+    pump(app, 1.0)
+    check("and the first one again, with its five records", len(projects.rows) == 5 and not projects.hasRecord, projects.message)
+    click(view, find(root, "open_DR0462MD"))
+    pump(app, 2.0)
+    check("a record of the reopened work folder can be opened", projects.current == "DR0462MD" and projects.hasRecord and labels.store.dir.parent.name == "DR0462MD")
     print("   doctor categories:", {c["id"]: c["count"] for c in labels.doctorCategories if c["count"]})
     print(f"\n{sum(r[1] for r in results)}/{len(results)} checks passed")
     view.close()

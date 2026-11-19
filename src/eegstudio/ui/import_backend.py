@@ -50,17 +50,9 @@ class ImportBackend(QObject):
 
     def __init__(self, project: Project, operator: str = ""):
         super().__init__()
-        self.project = project
         self.operator = operator
-        self.dir = project.work_root / "import"
-        self.dir.mkdir(parents=True, exist_ok=True)
-        self.plan_path = self.dir / "plan.json"
-        self.plan: IngestPlan | None = IngestPlan.load(self.plan_path) if self.plan_path.exists() else None
-        self._folder = self.plan.root if self.plan else ""
-        self._no21e: set[str] = missing_21e(self.plan) if self.plan else set()
-        self._edits: dict[str, dict] = {}  # layout -> {"overrides": {str(index): {"kind", "name"}}, "aux": [names]} edited but not yet confirmed
-        self._selected = ""
         self._busy, self._progress, self._label, self._message = "", 0.0, "", ""
+        self._load(project)
         self._verify = True
         self._chan_filter = "头皮+辅助+未识别"
         self._flag = {"cancel": False}
@@ -73,6 +65,35 @@ class ImportBackend(QObject):
         self._sig.failed.connect(self._on_failed)
         self._snap: dict = {}
         self._refresh()
+        self._panel_open = bool(self.plan) and (self._snap.get("todo", 0) > 0 or any(not l["confirmed"] for l in self._snap.get("layouts", [])))
+
+    def _load(self, project: Project) -> None:
+        """Bind to a workspace: its records folder and the plan of the last scan (kept in the work folder)."""
+        self.project = project
+        self.dir = project.work_root / "import"
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.plan_path = self.dir / "plan.json"
+        self.plan = IngestPlan.load(self.plan_path) if self.plan_path.exists() else None
+        self._folder = self.plan.root if self.plan else ""
+        self._no21e = missing_21e(self.plan) if self.plan else set()
+        self._edits = {}  # layout -> {"overrides": {str(index): {"kind", "name"}}, "aux": [names]} edited but not yet confirmed
+        self._selected = ""
+
+    def rebind(self, project: Project) -> None:
+        self._load(project)
+        self._message = ""
+        self._refresh()
+        self._panel_open = bool(self.plan) and (self._snap.get("todo", 0) > 0 or any(not l["confirmed"] for l in self._snap.get("layouts", [])))
+        self.changed.emit()
+
+    @pyqtProperty(bool, notify=changed)
+    def panelOpen(self):
+        return self._panel_open
+
+    @pyqtSlot(bool)
+    def setPanelOpen(self, on):
+        self._panel_open = bool(on)
+        self.changed.emit()
 
     # ------------------------------------------------------------------ the displayed picture (rebuilt after every change; getters only read it)
     def _decision(self, fp: str) -> LayoutDecision:
@@ -279,6 +300,7 @@ class ImportBackend(QObject):
         self._no21e = set(getattr(plan, "missing_21e", set()))
         self._selected = next((fp for fp, recs in plan.layouts().items() if recs[0].record_type != "seeg_only"), next(iter(plan.layouts()), ""))
         self._save()
+        self._panel_open = True
         n = len(plan.records)
         warn = f"；注意：{len(self._no21e)} 个文件旁边没有 .21E 电极名文件，通道名按 NK 默认表推断，请仔细核对分类" if self._no21e else ""
         self._changed(f"扫描完成：{n} 个文件" + (f"；{carried} 种布局沿用了以前的确认" if carried else "") + "。请检查每种布局的通道分类并确认。" + warn if n else "这个文件夹里没有 .EEG 文件")
@@ -397,6 +419,7 @@ class ImportBackend(QObject):
         failed = {k: v for k, v in res.items() if v.startswith("failed")}
         cancelled = any(v == "cancelled" for v in res.values())
         self.project.entries(refresh=True)
+        self._panel_open = bool(failed) or cancelled  # everything went well: fold the import settings away, the records are below
         msg = f"提取完成：{done} 个成功" + (f"，{len(failed)} 个失败（{next(iter(failed.values()))[:80]}）" if failed else "") + ("；已取消" if cancelled else "") + "。到“记录列表”里处理和打开。"
         self._changed(msg)
         self.imported.emit()

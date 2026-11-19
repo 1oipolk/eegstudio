@@ -111,7 +111,7 @@ class ViewerBackend(QObject):
 
     @pyqtProperty(str, notify=stateChanged)
     def rowHeightLabel(self):
-        return "自适应" if self.vm.row_px is None else f"{self.vm.row_px:g}"
+        return "自适应" if self.vm.row_px is None else f"{self.vm.row_px:.0f}"
 
     @pyqtProperty("QStringList", constant=True)
     def rowHeightChoices(self):
@@ -353,6 +353,19 @@ class ViewerBackend(QObject):
         except ValueError as e:
             self._status = str(e)
             self.statusChanged.emit()
+        self.stateChanged.emit()
+        self.refresh()
+
+    @pyqtSlot(float)
+    def resizeRows(self, factor):
+        """Quick row height: the names column (drag), Ctrl+Up/Down, the +/- buttons."""
+        self.vm.resize_rows(max(0.2, min(float(factor), 5.0)))
+        self.stateChanged.emit()
+        self.refresh()
+
+    @pyqtSlot()
+    def fitRows(self):
+        self.vm.set_row_height(None)
         self.stateChanged.emit()
         self.refresh()
 

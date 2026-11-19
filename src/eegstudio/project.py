@@ -69,6 +69,20 @@ class Project:
             self.save()
         self._entries: list[Entry] | None = None
 
+    @classmethod
+    def for_workspace(cls, work: str | Path) -> "Project":
+        """The project of a work folder (created when missing): records come from the folder named in its project.json, else from <work>/records."""
+        work = Path(work)
+        work.mkdir(parents=True, exist_ok=True)
+        cfg = work / "project.json"
+        records = None
+        if cfg.exists():
+            try:
+                records = json.loads(cfg.read_text(encoding="utf-8")).get("records")
+            except ValueError:
+                records = None
+        return cls(records or work / "records", work)
+
     def save(self) -> None:
         (self.work_root / "project.json").write_text(json.dumps(dict(records=str(self.records_dir), profiles=self.profiles), ensure_ascii=False, indent=1), encoding="utf-8")
 

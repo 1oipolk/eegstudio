@@ -1,36 +1,17 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Dialogs
 import QtQuick.Layouts
 
-// import an NKT folder: scan -> look at / edit the channel classification of every layout -> confirm by name -> extract the scalp channels
+// the import settings (shown inside the records page after a scan): channel layouts -> channel table (editable) -> confirm by name -> extract
 Rectangle {
     id: panel
-    color: "#f4f7f9"
+    color: "#eef2f5"
     property var kindNames: ["头皮", "sEEG 触点", "辅助（EKG 等）", "未识别"]
     component CB: Button { font.pixelSize: 12; implicitHeight: 26; implicitWidth: Math.max(implicitContentWidth + leftPadding + rightPadding, 28); topPadding: 2; bottomPadding: 2; leftPadding: 10; rightPadding: 10 }
 
-    FolderDialog { id: dialog; title: "选择 NKT 文件夹"; onAccepted: importer.setFolderUrl(selectedFolder.toString()) }
-
-    ColumnLayout { anchors.fill: parent; anchors.margins: 8; spacing: 6
-        // 1. folder + scan
-        RowLayout { Layout.fillWidth: true; spacing: 6
-            Text { text: "NKT 文件夹"; font.pixelSize: 12; color: "#243746" }
-            TextField { id: folderField; objectName: "folderField"; Layout.fillWidth: true; implicitHeight: 28; font.pixelSize: 12; selectByMouse: true; text: importer.folder
-                placeholderText: "含 .EEG / .PNT / .LOG 的文件夹（可以是包含子文件夹的上级目录）"; onTextEdited: importer.setFolder(text); onAccepted: importer.scan() }
-            CB { objectName: "browseButton"; text: "浏览…"; enabled: importer.busy === ""; onClicked: dialog.open() }
-            CB { objectName: "scanButton"; text: importer.busy === "scan" ? "扫描中…" : "扫描"; enabled: importer.busy === ""; onClicked: importer.scan() }
-        }
-        Text { Layout.fillWidth: true; font.pixelSize: 11; color: "#6b7a89"; wrapMode: Text.WordWrap
-            text: "只读取这个文件夹（不会修改）；提取出的头皮记录写到 " + importer.recordsFolder + "。扫描只读文件头和 LOG/PNT 侧车文件，几百个文件通常不到一分钟。" }
-        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: importer.busy !== "" || importer.message !== "" ? 24 : 0; visible: Layout.preferredHeight > 0; color: "#fff7e0"
-            Rectangle { visible: importer.busy !== ""; width: parent.width * importer.progress; height: parent.height; color: "#cfe8d8" }
-            Text { objectName: "importMessage"; x: 8; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 12; color: "#243746"; width: parent.width - 16; elide: Text.ElideRight
-                text: importer.busy !== "" ? Math.round(importer.progress * 100) + " %  " + importer.progressLabel : importer.message } }
+    ColumnLayout { anchors.fill: parent; anchors.margins: 8; spacing: 5
         Text { objectName: "importSummary"; font.pixelSize: 12; font.bold: true; color: "#243746"; text: importer.summary }
-
-        // 2. layouts
-        Text { font.pixelSize: 12; color: "#41546a"; text: "通道布局（同一种布局的文件共用一次确认；点一行查看和修改它的通道分类）"; visible: importer.layouts.length > 0 }
+        Text { font.pixelSize: 11; color: "#41546a"; text: "通道布局（同一种布局的文件共用一次确认；点一行查看和修改它的通道分类）"; visible: importer.layouts.length > 0 }
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: Math.min(importer.layouts.length, 4) * 34 + 2; visible: importer.layouts.length > 0; color: "white"; border.color: "#c9d3db"
             ListView { id: layoutView; objectName: "layoutView"; anchors.fill: parent; clip: true; model: importer.layouts
                 delegate: Rectangle { objectName: "layout_" + modelData.short; width: layoutView.width; height: 34; color: modelData.selected ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "white"
@@ -47,9 +28,8 @@ Rectangle {
                     }
                     MouseArea { anchors.fill: parent; onClicked: importer.selectLayout(modelData.fp) } } } }
 
-        // 3. channels of the selected layout
-        RowLayout { Layout.fillWidth: true; visible: importer.channels.length > 0
-            Text { font.pixelSize: 12; color: "#41546a"; text: "布局 " + importer.selectedLayout.substring(0, 8) + " 的通道（类别和规范名可以改；辅助通道可勾选一并提取，如 EKG）" }
+        RowLayout { Layout.fillWidth: true; visible: importer.channels.length > 0 || importer.layouts.length > 0
+            Text { font.pixelSize: 11; color: "#41546a"; text: importer.selectedLayout !== "" ? "布局 " + importer.selectedLayout.substring(0, 8) + " 的通道（类别和规范名可以改；辅助通道可勾选一并提取，如 EKG）" : "" }
             Item { Layout.fillWidth: true }
             Text { text: "显示"; font.pixelSize: 12; color: "#41546a" }
             ComboBox { objectName: "channelFilter"; implicitWidth: 150; implicitHeight: 26; font.pixelSize: 11; model: importer.channelFilters; currentIndex: Math.max(0, importer.channelFilters.indexOf(importer.channelFilter)); onActivated: importer.setChannelFilter(currentText) }
@@ -78,7 +58,6 @@ Rectangle {
                             Text { width: 400; font.pixelSize: 10; color: "#6b7a89"; elide: Text.ElideRight; text: modelData.evidence }
                         } } } } }
 
-        // 4. extraction
         RowLayout { Layout.fillWidth: true; spacing: 8; visible: importer.layouts.length > 0
             Text { objectName: "extractInfo"; font.pixelSize: 12; color: "#243746"; text: importer.extractInfo }
             Item { Layout.fillWidth: true }

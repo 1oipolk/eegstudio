@@ -214,7 +214,14 @@ class ViewModel:
             self.split.scale_gain("left" if pane == 0 else "right", act.amount)
         elif act.kind == "scroll_vertical":
             self.scroll_rows(act.amount * 3.0)
+        elif act.kind == "row_height":
+            self.resize_rows(act.amount)
         return act.kind
+
+    def resize_rows(self, factor: float) -> None:
+        """Make the rows taller (>1) or thinner (<1), starting from the height they have now (fit mode becomes a fixed height)."""
+        base = self.row_px or getattr(self, "_row_h", 30.0)
+        self.row_px = min(max(base * float(factor), MIN_ROW_PX), 400.0)
 
     def set_row_height(self, px: float | None) -> None:
         if px is not None and not (MIN_ROW_PX <= px <= 400):

@@ -34,9 +34,10 @@ class ProjectBackend(QObject):
     changed = pyqtSignal()
     opened = pyqtSignal(str)  # a record was opened: the window moves to the preprocessing page
 
-    def __init__(self, project: Project, open_record, current: str = "", jobs: int = 2, start_page: int = 0):
+    def __init__(self, project: Project, open_record, current: str = "", jobs: int = 2, start_page: int = 0, switch_workspace=None):
         super().__init__()
         self.project, self._open_record, self._current = project, open_record, current
+        self._switch, self._ws_text = switch_workspace, str(project.work_root)
         self._filter = "全部"
         self._busy, self._progress, self._label, self._message = False, 0.0, "", ""
         self._jobs = jobs
@@ -80,6 +81,42 @@ class ProjectBackend(QObject):
     @pyqtProperty(str, notify=changed)
     def current(self):
         return self._current
+
+    @pyqtProperty(str, notify=changed)
+    def workspace(self):
+        return self._ws_text
+
+    @pyqtSlot(str)
+    def setWorkspaceText(self, text):
+        self._ws_text = text.strip().strip('"')
+        self.changed.emit()
+
+    @pyqtSlot(str)
+    def setWorkspaceUrl(self, url):
+        from PyQt6.QtCore import QUrl
+        self._ws_text = QUrl(url).toLocalFile() or url
+        self.changed.emit()
+        self.switchWorkspace()
+
+    @pyqtSlot()
+    def switchWorkspace(self):
+        """Open (or create) the work folder in the text field: its records, results and labels replace the current ones."""
+        if self._busy:
+            self._message = "批量处理还在进行，先等它结束或取消"
+            self.changed.emit()
+            return
+        if not self._ws_text or self._switch is None:
+            return
+        try:
+            self.project = self._switch(self._ws_text)
+        except Exception as e:
+            self._message = f"打开工作文件夹失败：{type(e).__name__}: {e}"
+            self.changed.emit()
+            return
+        self._current = ""
+        self._ws_text = str(self.project.work_root)
+        self._message = f"已打开工作文件夹，{len(self.project.entries(refresh=True))} 条记录"
+        self.refresh()
 
     @pyqtProperty(bool, notify=changed)
     def hasRecord(self):

@@ -333,3 +333,19 @@ def test_fixed_row_height(vm):
     vm.set_row_height(60.0)
     pk = vm.render(400, 570)
     assert len(pk.panes[0].masks) >= 0 and all(m["row"] < 19 for m in pk.panes[0].masks)  # masks keep their row index; the backend places them with the scroll offset
+
+
+def test_quick_row_height_interactions(vm):
+    from eegstudio.viewer_core.viewport import classify_wheel
+    a = classify_wheel(120, ctrl=True, shift=True)
+    assert a.kind == "row_height" and a.amount > 1 and classify_wheel(-120, ctrl=True, shift=True).amount < 1
+    vm.render(400, 570)  # fit: 30 px rows
+    assert vm.row_px is None
+    vm.wheel(0, angle_dy=120, ctrl=True, shift=True)  # Ctrl+Shift+wheel: taller, starting from the height the rows have now
+    assert vm.row_px == pytest.approx(30 * np.exp(15 * 0.01), rel=1e-6)
+    vm.resize_rows(1000)
+    assert vm.row_px == 400.0
+    vm.resize_rows(1e-6)
+    assert vm.row_px == 18.0  # never thinner than MIN_ROW_PX
+    vm.set_row_height(None)
+    assert vm.render(400, 570).panes[0].row_h == 30.0
