@@ -99,6 +99,10 @@ class MinMaxPyramid:
         cols = np.flatnonzero((edges[1:] > 0) & (edges[:-1] < self.samples))  # columns that touch the recording
         if len(cols) == 0:
             return out_lo, out_hi
+        if block == 1 and per_px < SPARSE_SAMPLES_PER_PX:
+            lo_cols, hi_cols = self._sparse(lo_all, edges, cols)
+            out_lo[:, cols], out_hi[:, cols] = lo_cols, hi_cols
+            return out_lo, out_hi
         m = lo_all.shape[1]
         a = np.clip(np.floor(edges[cols] / block).astype(np.int64), 0, m - 1)  # first block of each column
         b = np.clip(np.ceil(edges[cols + 1] / block).astype(np.int64), 1, m)  # one past the last block
@@ -115,6 +119,44 @@ class MinMaxPyramid:
             lo_cols, hi_cols = lo_cols * self.scale, hi_cols * self.scale
         out_lo[:, cols], out_hi[:, cols] = lo_cols, hi_cols
         return out_lo, out_hi
+
+    def _sparse(self, data, edges: np.ndarray, cols: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Columns when there are only a few samples per column (zoomed in to the samples): the signal between two samples is the straight line joining them, and
+        a column spans the line from its left edge to its right edge (plus the samples inside). Neighbouring columns share their edge value, so the trace is
+        continuous and every channel turns at the same place. (Min/max of the samples alone gave flat pieces of zero thickness, which are not drawn, and one
+        sliver per change whose side depended on the direction of the change.)"""
+        last = self.samples - 1
+        e_l = np.clip(edges[cols], 0.0, last)
+        e_r = np.clip(edges[cols + 1], 0.0, last)
+        k0, k1 = int(np.floor(e_l[0])), min(last, int(np.ceil(e_r[-1])) + 1)
+        x = np.asarray(data[:, k0:k1 + 1], np.float32)
+        if self.scale is not None:
+            x = x * self.scale
+        n = x.shape[1] - 1
+
+        def at(e):
+            i = np.clip(np.floor(e).astype(np.int64) - k0, 0, n)
+            j = np.minimum(i + 1, n)
+            f = (e - k0 - i).astype(np.float32)
+            return x[:, i] + f * (x[:, j] - x[:, i])
+
+        a, b = at(e_l), at(e_r)
+        lo, hi = np.minimum(a, b), np.maximum(a, b)
+        first = np.ceil(e_l).astype(np.int64)
+        stop = np.floor(e_r).astype(np.int64)
+        for j in range(int(np.ceil(SPARSE_SAMPLES_PER_PX)) + 1):
+            k = first + j
+            inside = k <= stop
+            if not inside.any():
+                break
+            v = x[:, np.clip(k - k0, 0, n)]
+            lo = np.where(inside, np.minimum(lo, v), lo)
+            hi = np.where(inside, np.maximum(hi, v), hi)
+        return lo.astype(np.float32), hi.astype(np.float32)
+
+
+SPARSE_SAMPLES_PER_PX = 4.0  # below this many samples per pixel column the raw samples are joined by lines (see ``_sparse``)
+MIN_LINE_PX = 1.0  # a trace is never thinner than this (a flat stretch, or the line between two samples, would otherwise not be drawn at all)
 
 
 def strip_vertices(lo: np.ndarray, hi: np.ndarray, width_px: float, centre_px: np.ndarray, px_per_unit: float | np.ndarray) -> np.ndarray:
@@ -136,8 +178,14 @@ def strip_vertices(lo: np.ndarray, hi: np.ndarray, width_px: float, centre_px: n
     out = np.empty((ch, n, 2), np.float32)
     out[:, 1:-1:2, 0] = xs
     out[:, 2:-1:2, 0] = xs
-    y_hi = np.where(np.isfinite(hi), centre - hi * scale, centre)
-    y_lo = np.where(np.isfinite(lo), centre - lo * scale, centre)
+    ok = np.isfinite(hi) & np.isfinite(lo)
+    y_hi = np.where(ok, centre - hi * scale, centre)
+    y_lo = np.where(ok, centre - lo * scale, centre)
+    thin = ok & ((y_lo - y_hi) < MIN_LINE_PX)
+    if thin.any():  # (columns without data stay collapsed: nothing is drawn there)
+        mid = (y_lo + y_hi) / 2
+        y_hi = np.where(thin, mid - MIN_LINE_PX / 2, y_hi)
+        y_lo = np.where(thin, mid + MIN_LINE_PX / 2, y_lo)
     out[:, 1:-1:2, 1] = y_hi
     out[:, 2:-1:2, 1] = y_lo
     out[:, 0] = out[:, 1]

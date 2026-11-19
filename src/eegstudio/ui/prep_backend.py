@@ -2,6 +2,9 @@
 and runs the pipeline on a worker thread with progress and cancel."""
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, QTimer, pyqtProperty, pyqtSignal, pyqtSlot
 
 from ..pipeline import cards as cd
@@ -63,6 +66,37 @@ class PrepBackend(QObject):
     compareRequested = pyqtSignal(str)
     progressChanged = pyqtSignal()  # separate from ``changed``: a progress tick must not rebuild every step chip and parameter row
     workingReady = pyqtSignal(str, bool)  # (snapshot key of the step, enter): the working preview can be shown / refreshed
+    scanRequested = pyqtSignal()  # "scan every record now" (the detector runs in the labelling page's worker; its progress is shown here too)
+
+    # ------------------------------------------------------------------ the automatic detection after a run (a setting of the work folder)
+    def _detect_path(self):
+        d = getattr(self.session, "dir", None) or getattr(self.session, "work_dir", None)
+        return None if d is None else Path(d) / "detect.json"
+
+    @pyqtProperty(bool, notify=changed)
+    def autoDetect(self):
+        """Scan every record with the detector when a run has finished (off unless the person turned it on)."""
+        p = self._detect_path()
+        try:
+            return bool(p is not None and p.exists() and json.loads(p.read_text(encoding="utf-8")).get("auto"))
+        except (OSError, ValueError):
+            return False
+
+    @pyqtSlot(bool)
+    def setAutoDetect(self, on):
+        p = self._detect_path()
+        if p is None:
+            return
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(dict(auto=bool(on))), encoding="utf-8")
+        except OSError as e:
+            self._message = f"保存失败：{e}"
+        self.changed.emit()
+
+    @pyqtSlot()
+    def scanNow(self):
+        self.scanRequested.emit()
 
     def __init__(self, session: PrepSession, operator: str = ""):
         super().__init__()

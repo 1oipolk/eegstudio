@@ -152,10 +152,12 @@ def main():
     pump(app, 0.3)
     drag(view, plot_point(root, 0.3), plot_point(root, 0.45))
     pump(app, 2.0)
-    check("a box on the timeline opens that record and drafts the label there", be.scope == "record" and len(labels.store.state["drafts"]) == 1, f"{be.scope} {projects.current}")
+    mine = lambda: [c for c in labels.store.draft_candidates() if c.meta.get("by") == "tester"]  # noqa: E731
+    check("a box on the timeline drafts the label right there (in the record it falls in)", be.scope == "timeline" and len(mine()) == 1 and labels.store.record_of(mine()[0].id) == seg.id,
+          f"{be.scope} {[c.id for c in mine()]}")
     check("the display options stay as they were (layout, stages)", be.vm.mode == mode_before and list(be.vm.pane_keys) == panes_before, f"{be.vm.mode} {list(be.vm.pane_keys)} (before {mode_before} {panes_before})")
-    for cid in list(labels.store.state["drafts"]):
-        labels._selected = cid
+    for c in mine():
+        labels._selected = c.id
         labels.deleteDraft()
     # lines: two clicks, the start red and the end blue, apart from the box
     click(view, find(root, "armLines"))
@@ -166,7 +168,7 @@ def main():
         mouse(view, QEvent.Type.MouseButtonPress, p, True)
         mouse(view, QEvent.Type.MouseButtonRelease, p, False)
         pump(app, 0.6)
-    drafts = labels.store.draft_candidates()
+    drafts = mine()
     check("two clicks make one draft: a start line, then its end line", len(drafts) == 1 and drafts[0].start is not None and drafts[0].end is not None and drafts[0].end > drafts[0].start, f"{[(d.start, d.end) for d in drafts]}")
     be.vm.set_selection(None)
     flags = [l for l in be.vm.labels if l.track == "manual"]
@@ -180,24 +182,26 @@ def main():
     pump(app, 0.6)
     from eegstudio.labels.rules import Candidate
     rec_dur = be.vm.duration
-    labels.store.set_model_candidates([Candidate(f"m{i}", "model", 100.0 + 200 * i, 130.0 + 200 * i, f"auto{i}", score=0.55 + 0.1 * i, channels=("F3", "C3", "P3")) for i in range(4)], {})
+    labels.store.set_model_candidates(seg.id, [Candidate(f"m{i}", "model", 100.0 + 200 * i, 130.0 + 200 * i, f"auto{i}", score=0.55 + 0.1 * i, channels=("F3", "C3", "P3")) for i in range(4)], {})
     labels._changed()
+    m = lambda i: f"{seg.id}|m{i}"  # noqa: E731  (ids of the labels of a record on the timeline)
     pump(app, 0.5)
     check("the marks page has two columns and the table of all labels", all(find(root, n) is not None and find(root, n).isVisible() for n in ("lineView", "autoView", "allView")))
     check("left: the doctor's labels, right: the automatic ones", len(labels.doctorLines) >= 1 and len(labels.autoLines) == 4, f"{len(labels.doctorLines)} / {len(labels.autoLines)}")
     check("the table holds both, in time order", [r["sourceName"] for r in labels.allLabels].count("自动") == 4 and [r["time"] for r in labels.allLabels] == sorted(r["time"] for r in labels.allLabels))
     labels.setAllFilter("自动")  # (the table of the automatic labels only: its rows are in view)
     pump(app, 0.5)
-    row = find(root, "auto_m1")
+    row = find(root, "auto_" + m(1))
     click(view, row)
     pump(app, 0.6)
-    check("a click on an automatic label jumps there and selects it", labels.selected.get("id") == "m1" and abs((be.vm.vp(0).t0 + be.vm.vp(0).t1) / 2 - 300.0) < 5.0, f"{labels.selected.get('id')}")
-    click(view, find(root, "toTop_m1"))
+    check("a click on an automatic label jumps there and selects it", labels.selected.get("id") == m(1) and abs((be.vm.vp(0).t0 + be.vm.vp(0).t1) / 2 - (seg.offset + 300.0)) < 5.0, f"{labels.selected.get('id')}")
+    click(view, find(root, "toTop_" + m(1)))
     pump(app, 0.5)
-    check("'移出' takes it out of the column and off the waveform; the table keeps it with '加入'", [r["id"] for r in labels.autoLines] == ["m0", "m2", "m3"] and next(r for r in labels.allLabels if r["id"] == "m1")["inTop"] is False)
-    click(view, find(root, "toTop_m1"))
+    check("'移出' takes it off the waveform; the column and the table keep it (with '加入')", len(labels.autoLines) == 4 and not next(r for r in labels.autoLines if r["id"] == m(1))["onWave"]
+          and next(r for r in labels.allLabels if r["id"] == m(1))["inTop"] is False and m(1) not in {l.id for l in be.vm.labels})
+    click(view, find(root, "toTop_" + m(1)))
     pump(app, 0.5)
-    check("and '加入' puts it back", len(labels.autoLines) == 4)
+    check("and '加入' puts it back", m(1) in {l.id for l in be.vm.labels})
     first = labels.doctorLines[0]
     other = next(c for c in labels.markCategories if c["id"] == ("end" if first["category"] != "end" else "onset"))
     labels.setMarkCategory(first["id"], other["id"])
@@ -207,6 +211,7 @@ def main():
     check("start (red ▶) and end (blue ◀) are different colours", cats["onset"] != cats["end"] and cats["onset"] == "#d0364a" and cats["end"] == "#1f6fe0")
     shot(view, "e2e18_4_marks.png")
     labels.setMarkCategory(first["id"], "")
+    labels.store.set_model_candidates(seg.id, [], {})
     print(f"\n{sum(r[1] for r in results)}/{len(results)} checks passed   ({time.time() - t0:.0f} s)")
     view.close()
     return 0 if all(r[1] for r in results) else 1

@@ -20,8 +20,7 @@ sys.path.insert(0, str(ROOT / "spikes"))
 from eegstudio.ui import wave_item  # noqa: E402,F401
 from eegstudio.ui.app import open_app  # noqa: E402
 import e2e12_check as h  # noqa: E402
-from e2e13_check import drag, wheel  # noqa: E402
-from e2e14_check import reset, shot  # noqa: E402
+from e2e14_check import drag, reset, shot, wheel  # noqa: E402
 
 W1 = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(r"D:/Projects/Motion/Epilepsy/d-example/eegstudio/w1")
 check, pump, pump_until, find, click = h.check, h.pump, h.pump_until, h.find, h.click

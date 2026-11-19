@@ -35,6 +35,7 @@ def _now() -> str:
 
 
 TRACK_COLORS_AUTO = "#8b4fc4"  # the model's labels, until the person gives one another colour
+WAVE_CATEGORIES = ("onset", "end")  # the doctor marks drawn on the waveform by default: seizure starts and ends (the rest are in the list)
 
 
 class LabelStore:
@@ -199,25 +200,39 @@ class LabelStore:
             self._marks().pop(mid, None)
         self._save()
 
-    def _line_shown(self, d: DoctorLine, shown_cats: set) -> bool:
+    def _category_of(self, d: DoctorLine, cols: dict) -> str:
+        """The category of a doctor line: the person's choice (the colour of its line) if any, else the one the rules gave it."""
+        cat = self._marks().get(d.id, {}).get("category")
+        return cat if cat in cols else d.category
+
+    def _on_wave(self, d: DoctorLine, cols: dict) -> bool:
+        """Is this doctor line drawn on the waveform? Only seizure starts and ends are (by the rules or because the person made it one), unless the person put a
+        line there or took one away. Every line is in the list either way."""
         v = self._marks().get(d.id, {}).get("show")
-        return (d.category in shown_cats) if v is None else bool(v)
+        return self._category_of(d, cols) in WAVE_CATEGORIES if v is None else bool(v)
 
     def visible_lines(self) -> list[DoctorLine]:
-        shown = {c["id"] for c in self.categories() if c["shown"]}
-        return [d for d in self.doctor_lines() if self._line_shown(d, shown)]
+        """The lines of the list: those whose category is ticked (a filter of the list only; the waveform follows ``_on_wave``)."""
+        cols = {c["id"]: c for c in self.categories()}
+        shown = {cid for cid, c in cols.items() if c["shown"]}
+        return [d for d in self.doctor_lines() if self._category_of(d, cols) in shown]
+
+    def wave_lines(self) -> list[DoctorLine]:
+        cols = {c["id"]: c for c in self.categories()}
+        return [d for d in self.doctor_lines() if self._on_wave(d, cols)]
 
     def _model_shown(self, cid: str) -> bool:
         return self._marks().get(cid, {}).get("show", True) is not False
 
     def auto_items(self) -> list[dict]:
-        """The right column of the marks page: the model's labels that are on the waveform (all of them unless the person took one out), time order."""
+        """The right column of the marks page: every label the model proposed (``onWave``: drawn on the waveform, unless the person took it away), time order."""
         cols = {c["id"]: c for c in self.categories()}
         out = []
         for c in self.model_candidates:
-            if self.blind or not self._model_shown(c.id):
+            if self.blind:
                 continue
             it = self._item(c, None)
+            it["onWave"] = self._model_shown(c.id)
             cat = self._marks().get(c.id, {}).get("category")
             if cat in cols:
                 it.update(category=cat, color=cols[cat]["color"], categoryName=cols[cat]["name"])
@@ -225,15 +240,13 @@ class LabelStore:
         return sorted(out, key=lambda d: d["start"] if d["start"] is not None else d["end"])
 
     def all_items(self) -> list[dict]:
-        """The table of ALL labels (the doctor's lines of every category, and every label the model proposed), time order, with ``inTop``: is it in its column."""
+        """The table of ALL labels (the doctor's lines of every category, and every label the model proposed), time order, with ``inTop``: is it drawn on the waveform."""
         cols = {c["id"]: c for c in self.categories()}
-        shown = {cid for cid, c in cols.items() if c["shown"]}
         out = []
         for d in self.doctor_lines():
-            m = self._marks().get(d.id, {})
-            cat = m.get("category") if m.get("category") in cols else d.category
+            cat = self._category_of(d, cols)
             out.append(dict(id=d.id, source="doctor", start=d.time, end=None, text=d.text, category=cat, categoryName=cols[cat]["name"], color=cols[cat]["color"], score=None,
-                            uncertain=d.uncertain, inTop=self._line_shown(d, shown), changed=cat != d.category))
+                            uncertain=d.uncertain, inTop=self._on_wave(d, cols), changed=cat != d.category))
         if not self.blind:
             for c in self.model_candidates:
                 m = self._marks().get(c.id, {})
@@ -249,8 +262,9 @@ class LabelStore:
                 return c.id
         return None
 
-    def line_items(self) -> list[dict]:
-        """The visible marks as drawable items. An onset / end line that belongs to a candidate carries that candidate's decision status."""
+    def line_items(self, where: str = "list") -> list[dict]:
+        """The doctor's marks as items: ``where`` = "list" (the categories ticked for the list) or "wave" (what is drawn on the waveform: seizure starts and ends,
+        and whatever the person added). An onset / end line that belongs to a candidate carries that candidate's decision status."""
         cols = {c["id"]: c for c in self.categories()}
         cand_status = {}
         for c in self.doctor_candidates():
@@ -259,11 +273,10 @@ class LabelStore:
             if c.meta.get("end_marker"):
                 cand_status[c.meta["end_marker"]] = st
         out = []
-        for d in self.visible_lines():
-            cat = self._marks().get(d.id, {}).get("category")  # the colour the person chose for this line (a category of the list)
-            cat = cat if cat in cols else d.category
+        for d in (self.wave_lines() if where == "wave" else self.visible_lines()):
+            cat = self._category_of(d, cols)  # (the colour the person chose for this line: a category of the list)
             out.append(dict(id=d.id, track="doctor", kind="line", start=d.time, end=None, text=d.text, status=cand_status.get(d.id, "info"), score=None, uncertain=d.uncertain, badge="",
-                            editable=False, category=cat, color=cols[cat]["color"], categoryName=cols[cat]["name"], candidate=d.id in cand_status))
+                            editable=False, category=cat, color=cols[cat]["color"], categoryName=cols[cat]["name"], candidate=d.id in cand_status, onWave=self._on_wave(d, cols)))
         return out
 
     def set_rules(self, rules: dict) -> None:
@@ -647,12 +660,13 @@ class LabelStore:
         return f"{int(h):02d}:{int(m):02d}:{s:04.1f}"
 
     def track_items(self, tracks=TRACKS) -> list[dict]:
-        """Everything to draw, per track. The doctor track is the marks (vertical lines); hidden: the model track in blind mode."""
-        out = list(self.line_items()) if "doctor" in tracks else []
+        """Everything to draw on the waveform, per track. The doctor track is the marks that are drawn (vertical lines: seizure starts and ends unless the person
+        chose otherwise); hidden: the model track in blind mode, and model labels the person took away."""
+        out = list(self.line_items("wave")) if "doctor" in tracks else []
         rest = self.candidate_items(tuple(t for t in tracks if t not in ("doctor", "model")))
         out += rest
         if "model" in tracks:
-            out += self.auto_items()
+            out += [i for i in self.auto_items() if i["onWave"]]
         if "final" in tracks:
             out += self.final_items()
         return sorted(out, key=lambda d: (d["start"] if d["start"] is not None else d["end"]))

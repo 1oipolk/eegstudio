@@ -145,7 +145,9 @@ def main():
     pump(app, 0.8)  # the page must be laid out before anything on it can be clicked
     click(view, find(root, "judgeTab"))
     pump(app, 0.6)
-    store = labels.store
+    store = labels.store  # (the labels of the timeline: one record here; ids carry the record, times are shown as the record's clock times)
+    rid = labels.records[0]["id"]
+    clk = lambda t: labels._clock(t, True)  # noqa: E731  (the text a time is shown with)
     be.vm.jump_to(300.0, span=600.0)
     be.refresh()
     pump(app, 0.4)
@@ -164,7 +166,7 @@ def main():
     img.save(str(OUT / "labels6_1_candidates.png"))
 
     # B. judging needs the operator
-    first = next(r for r in q if r["startText"].startswith("00:01:40"))
+    first = next(r for r in q if r["startText"] == clk(100.0))
     click(view, find(root, "q_" + first["id"]))
     pump(app, 0.4)
     check("clicking a queue row selects it and opens the inspector", labels.selected.get("id") == first["id"] and find(root, "acceptButton") is not None)
@@ -182,7 +184,7 @@ def main():
     img.save(str(OUT / "labels6_2_final.png"))
 
     # C. reject / uncertain / undo / redo (keyboard)
-    second = next(r for r in labels.queue if r["startText"].startswith("00:05:00"))
+    second = next(r for r in labels.queue if r["startText"] == clk(300.0))
     click(view, find(root, "q_" + second["id"]))
     pump(app, 0.3)
     click_in_drawer(view, root, "rejectButton")
@@ -200,7 +202,7 @@ def main():
     check("the undo button works too", store.status_of(second["id"]) == "pending")
 
     # D. manual pairing of the start at 480 s with the end at 500 s
-    s480 = next(r for r in labels.queue if r["startText"].startswith("00:08:00") and r["kind"] == "start")
+    s480 = next(r for r in labels.queue if r["startText"] == clk(480.0) and r["kind"] == "start")
     click(view, find(root, "q_" + s480["id"]))
     pump(app, 0.3)
     click_in_drawer(view, root, "pairButton")
@@ -236,7 +238,7 @@ def main():
     start_field = find(root, "startField")
     end_field = find(root, "endField")
     check("the inspector shows the boundaries as h:mm:ss.s", ":" in start_field.property("text"), f"{start_field.property('text')} - {end_field.property('text')}")
-    end_field.setProperty("text", "00:09:00.0")
+    end_field.setProperty("text", clk(540.0))
     click_in_drawer(view, root, "saveBounds")
     pump(app, 0.4)
     check("typing a time and saving moves the boundary to the sample grid", abs(store.draft_candidates()[0].end - 540.0) < 0.003, f"{store.draft_candidates()[0].end}")
@@ -259,7 +261,7 @@ def main():
     check("S then E at the cursor makes one start-end draft", len(d) == n0 + 1 and any(abs(x.start - 250.0) < 0.01 and abs(x.end - 262.0) < 0.01 for x in d))
 
     # G. blind mode, model candidates, automatic decisions
-    store.set_model_candidates([Candidate("mdl-demo1", "model", 200.0, 230.0, "EventNet 0.97", False, 0.97, ("a", "b", "c", "d"), dict(detector="EventNet", version="x")),
+    store.set_model_candidates(rid, [Candidate("mdl-demo1", "model", 200.0, 230.0, "EventNet 0.97", False, 0.97, ("a", "b", "c", "d"), dict(detector="EventNet", version="x")),
                                 Candidate("mdl-demo2", "model", 400.0, 420.0, "EventNet 0.50", False, 0.50, ("a",), dict(detector="EventNet", version="x"))])
     labels._changed()
     pump(app, 0.4)
@@ -285,8 +287,8 @@ def main():
     click_in_drawer(view, root, "reviewBox")
     pump(app, 0.3)
     check("'review complete' is refused while candidates are pending", not labels.reviewComplete and "待判读" in labels.message, labels.message)
-    for c in list(store.doctor_candidates()) + list(store.draft_candidates()):
-        if store.status_of(c.id) == "pending" and store.covered_by(c) is None:
+    for c in store.pending():  # (what is still to judge, on the whole timeline: doctor, model and manual)
+        if c.track in ("doctor", "manual"):
             store.reject(c.id)
     labels._changed()
     click_in_drawer(view, root, "reviewBox")

@@ -49,17 +49,21 @@ def test_state_strings_the_stages_together_in_time_order(project):
     assert np.isnan(raw.window(e2.end + 5.0, e2.end + 10.0)).all()  # and the gap is empty
 
 
-def test_marks_are_in_timeline_time_with_the_record_in_the_id(project):
+def test_the_labels_of_every_record_are_one_store_in_timeline_time(project):
+    """The timeline state carries no labels of its own: the labelling page puts the stores of all its records together (``GroupLabels``)."""
+    from eegstudio.ingest.scalp_record import ScalpRecord
+    from eegstudio.labels.group import GroupLabels
+    from eegstudio.ui.app import make_store
     got = build_timeline_state(project, "E0")
     tl = got["timeline"]
-    ids = {m["id"] for m in got["marks"]}
-    assert all("|" in i for i in ids) and {m["record"] for m in got["marks"]} == {"E0", "E2", "S1"}
-    onset = [m for m in got["marks"] if m["record"] == "E2" and m["category"] == "onset"][0]
-    assert onset["time"] == pytest.approx(tl.segment("E2").offset + 20.0) and onset["local"] == 20.0 and onset["text"] == "Sezure--on"
-    assert [m["time"] for m in got["marks"]] == sorted(m["time"] for m in got["marks"])
-    labs = {l.id: l for l in got["vm"].labels}
-    assert labs[onset["id"]].start == pytest.approx(onset["time"]) and labs[onset["id"]].track == "doctor" and labs[onset["id"]].kind == "line"
-    assert len(got["vm"].labels) == len(got["marks"])
+    assert got["vm"].labels == []
+    g = GroupLabels([(seg, make_store(ScalpRecord(project.entry(seg.id).path), project.work_dir(seg.id) / "labels")) for seg in tl.segments])
+    lines = g.line_items()
+    assert all("|" in m["id"] for m in lines) and {m["record"] for m in lines} == {"E0", "E2", "S1"}
+    onset = [m for m in lines if m["record"] == "E2" and m["category"] == "onset"][0]
+    assert onset["start"] == pytest.approx(tl.segment("E2").offset + 20.0) and onset["text"] == "Sezure--on"
+    assert [m["start"] for m in lines] == sorted(m["start"] for m in lines)
+    assert onset["id"] in {i["id"] for i in g.track_items(("doctor",))}  # a seizure start is drawn on the waveform
 
 
 def test_masks_are_moved_to_the_time_of_their_record(project):
@@ -127,7 +131,7 @@ def test_working_preview_of_all_records_uses_the_groups_fitted_state(project):
     got = build_timeline_state(project, entries=mine, fitted=g.working_fitted())
     vm = got["vm"]
     assert list(vm.sources) == ["S0", "S1", "S2", "S3", "S6"] and "S7" not in vm.sources  # the working preview has no final stage
-    assert got["records"] == ["E0", "E2", "S1"] and all(m["id"].count("|") == 1 for m in got["marks"])
+    assert got["records"] == ["E0", "E2", "S1"]
     s3 = vm.sources["S3"]
     s3.prepare(5.0, 15.0)  # a step is computed on demand, per record, from the group's fitted state
     assert np.isfinite(s3.window(5.0, 15.0)).all()

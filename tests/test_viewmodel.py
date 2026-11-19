@@ -186,7 +186,7 @@ def test_traces_are_clipped_inside_their_own_row():
     pk = m.render(400, 190)
     y = pk.panes[0].layers[0]["vertices"][2][:, 1]
     row_h = 18.0  # MIN_ROW_PX: 19 rows do not fit 190 px, so the rows are 18 px and scroll
-    assert np.all(np.abs(y - pk.panes[0].centres[2]) <= 0.45 * row_h + 1e-3)
+    assert np.all(np.abs(y - pk.panes[0].centres[2]) <= 0.45 * row_h + 0.5 + 1e-3)  # (+ half of the least line width: a clipped flat top is still drawn 1 px thick)
 
 
 def test_filter_and_montage_fall_back_to_the_envelope_for_long_spans():
@@ -284,7 +284,7 @@ def test_jump_next_bad_cursor_selection_labels_and_overview(vm):
     assert vm.cursor == 60.0  # clamped to the record
     vm.set_cursor(None)
     assert vm.render(400, 380).panes[0].cursor_x is None
-    assert "split" in pk.status and "时间:链接" in pk.status
+    assert "分屏" in pk.status and "两窗联动" in pk.status
 
 
 def test_dense_doctor_marks_cross_the_waveform_only_when_important(vm):

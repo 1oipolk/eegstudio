@@ -175,10 +175,15 @@ def make_placeholder(work_root: Path) -> Path:
     return d
 
 
+
+
 def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", import_folder: str = ""):  # pragma: no cover - needs a display
-    """The window: ① records (a folder of extracted records, EEG and sEEG-file scalp records together, batch processing), ② preprocessing, ③ the viewer with analysis, labelling
-    and the doctor's marks. ``path`` is either one record folder (single-record use; ``work_dir`` is that record's work folder) or a folder of records
-    (``work_dir`` is the project's work root with one sub-folder per record)."""
+    """The window: ① records (a folder of extracted records, EEG and sEEG-file scalp records together), ② preprocessing (all records together), ③ the viewer with
+    analysis, labelling and the doctor's marks. ``path`` is either one record folder (single-record use; ``work_dir`` is that record's work folder) or a folder
+    of records (``work_dir`` is the project's work root with one sub-folder per record).
+
+    The viewer has ONE scope: every record of the patient on one timeline (one record is a timeline of one). Judging, drafting, marking bad stretches, analysing
+    and the detector scans are done on it directly; each action goes to the record it falls in (see ``labels.group``)."""
     os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
     import sys
 
@@ -186,6 +191,7 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
     from PyQt6.QtGui import QGuiApplication
     from PyQt6.QtQuick import QQuickView
 
+    from ..labels.group import GroupLabels
     from ..pipeline.group import PROCESSABLE, GroupSession
     from ..project import Project
     from . import wave_item  # noqa: F401  (registers the QML type)
@@ -209,16 +215,17 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
         first = next((e for e in project.entries() if e.record_type in ("eeg_only", "seeg_with_scalp")), None)
         rid0 = first.id if first is not None else PLACEHOLDER  # an empty project starts with the placeholder and the import page
     cur: dict = {}
-    wpv: dict = {"raw": None}  # the raw sources of the single-record working preview (kept: building them again costs a pyramid load)
     grp: dict = {"g": None, "fitted": None}  # the group (all records of the work folder preprocessed as one); fitted: the working preview of the timeline (None: stored results)
     tl_cache = StateCache()
-    after: dict = {}  # what to do once the timeline has been rebuilt (e.g. show a step against the previous one)
+    after: dict = {}  # what to do once the timeline has been rebuilt (show a step against the previous one, go to a record, scan)
+    bound: dict = {"records": None}  # the records whose label stores the labelling page holds
 
     def make_group():
         g = GroupSession(project) if any(e.record_type in PROCESSABLE for e in project.entries()) else None
         grp["g"] = g if g is not None and len(g) else None
         grp["fitted"] = None
         tl_cache.clear()
+        bound["records"] = None
         return grp["g"]
 
     def prep_session():
@@ -233,8 +240,8 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
         mine = next((e.patient_key for e in g.entries if e.id == cur.get("id")), None)
         return [e for e in g.entries if mine is None or e.patient_key == mine]
 
-    def multi() -> bool:
-        return len(timeline_entries()) >= 2
+    def has_timeline() -> bool:
+        return len(timeline_entries()) >= 1
 
     def load(rid: str) -> None:
         if rid == PLACEHOLDER:
@@ -251,7 +258,7 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
         cur.update(id=rid, record=rec, session=session, work=work, cache=work / "viewer_cache", path=str(e.path))
 
     def state():
-        """The viewer's state for the open record alone: (ViewModel, steps, the person's decisions on bad stretches, their saver, the masks without them)."""
+        """The viewer's state for the open record alone (only until the timeline is built, or for the placeholder)."""
         record, session, cache = cur["record"], cur["session"], cur["cache"]
         plain = session.stored_qc()
         base = None if plain is None else plain.masks
@@ -263,6 +270,9 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
 
     def masks_path():
         return str(cur["session"].result_dir / "fitted.json") if cur["session"].has_result() else None
+
+    def group_cache() -> Path:
+        return project.work_root / "group" / "viewer_cache" if grp["g"] is not None and not single else cur["cache"]
 
     load(rid0)
     make_group()
@@ -280,22 +290,60 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
 
     prep.changed.connect(apply_locks)
 
+    def bind_labels(tl) -> None:
+        """The label stores of every record on the timeline, as one (rebuilt only when the records changed; the detector inputs follow new results)."""
+        recs, parts = [], []
+        for seg in tl.segments:
+            e = project.entry(seg.id)
+            rec = tl_cache.records.get(seg.id) or ScalpRecord(e.path)
+            work = project.work_dir(seg.id)
+            session = project.open_session(seg.id, rec)
+            recs.append(dict(id=seg.id, path=str(e.path), kind="scalp", masks=str(session.result_dir / "fitted.json") if session.has_result() else None, cache=str(work / "detections")))
+            parts.append((seg, rec, work))
+        key = tuple((s.id, s.offset, s.duration) for s, _, _ in parts)
+        if bound["records"] != key:
+            bound["records"] = key
+            labels.rebind(GroupLabels([(seg, make_store(rec, work / "labels")) for seg, rec, work in parts]), records=recs)
+        else:
+            labels.set_masks({r["id"]: r["masks"] for r in recs})
+            labels._changed()  # (the new view state has no labels of its own: draw them again)
+
+    def jump_to_record(rid: str) -> None:
+        seg = backend.vm.timeline.segment(rid)
+        if seg is not None:
+            span = min(max(backend.vm.vp(0).span, 30.0), 600.0, seg.duration)
+            backend.vm.jump_to(seg.offset + span / 2, span=span)
+            backend.vm.cursor = None
+            backend.stateChanged.emit()
+            backend.refresh()
+
     def open_record(rid: str, force: bool = False) -> None:
-        """Hand another record to the single-record tools (labels, analysis, the record view). The preprocessing page works on the whole group and is not touched."""
-        if rid == cur["id"] and rid != PLACEHOLDER and not force:
+        """A record is chosen (the records page, a new workspace). With a timeline the viewer goes to that record on it; the placeholder (nothing to show yet) is the only
+        state shown on its own."""
+        if rid == cur.get("id") and rid != PLACEHOLDER and not force:
+            if backend.scope == "timeline":
+                jump_to_record(rid)
+            return
+        patient = next((e.patient_key for e in project.entries() if e.id == cur.get("id")), None)
+        load(rid)
+        if rid != PLACEHOLDER and has_timeline():
+            mine = next((e.patient_key for e in project.entries() if e.id == rid), None)
+            if backend.scope == "timeline" and mine == patient and backend.vm.timeline.segment(rid) is not None:
+                jump_to_record(rid)
+            else:
+                after["jump"] = rid
+                bound["records"] = None
+                timeline.refresh()
             return
         timeline.invalidate()
-        if rid != cur["id"] or rid == PLACEHOLDER:
-            load(rid)
-            timeline.clear()
-        wpv["raw"] = None
+        timeline.clear()
         vm2, steps2, ov2, saver2, base2 = state()
-        vm2.inherit_view(backend.vm)  # the person's display choices (layout, stages, gain, rows ...) stay: opening a record is not a reason to change them
+        vm2.inherit_view(backend.vm)
         backend.rebind(vm2, steps2, ov2, saver2, base2)
         analysis.cache_dir = cur["cache"]
         analysis.rebind()
-        if rid == PLACEHOLDER:
-            prep.rebind(prep_session())
+        prep.rebind(prep_session())
+        bound["records"] = None
         labels.rebind(make_store(cur["record"], cur["work"] / "labels"), cur["path"], masks_path(), cur["work"] / "detections")
 
     def refresh_workspace(open_first: bool = True) -> None:
@@ -304,14 +352,14 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
         make_group()
         first = next((e.id for e in project.entries() if e.record_type in PROCESSABLE), None)
         if open_first and first is not None and (cur["id"] == PLACEHOLDER or cur["id"] not in {e.id for e in project.entries()}):
-            open_record(first)
+            load(first)
             projects.set_current(first)
         elif first is None and cur["id"] != PLACEHOLDER:
             open_record(PLACEHOLDER)
             projects.set_current("")
         prep.rebind(prep_session())
         projects.refresh()
-        if multi():
+        if has_timeline():
             timeline.refresh()
 
     def switch_workspace(folder: str):
@@ -334,15 +382,17 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
         old = backend.vm
         vm2 = res["vm"]
         vm2.inherit_view(old)
-        if len(old.timeline.segments) < 2:  # coming from one record: the same moment of that record
+        if backend.scope != "timeline":  # coming from the state of one record (the start, or the placeholder): the same moment of that record
             seg = res["timeline"].segment(cur["id"])
             vp = old.vp(0)
-            if seg is not None:
+            if seg is not None and abs(old.duration - seg.duration) < 1e-6:
                 vm2.jump_to(seg.offset + (vp.t0 + vp.t1) / 2, span=min(vp.span, 600.0, seg.duration))
                 vm2.cursor = None if old.cursor is None else seg.offset + old.cursor
         backend.rebind(vm2, res["steps"], res["overrides"], res["save_overrides"], res["base_masks"])
         backend.set_scope("timeline")
+        analysis.cache_dir = group_cache()
         analysis.rebind()
+        bind_labels(res["timeline"])
         key = after.pop("compare", None)
         if key is not None:
             backend.compareWithPrevious(key)
@@ -355,85 +405,16 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
         rid = after.pop("jump", None)
         if rid is not None:
             jump_to_record(rid)
-
-    def jump_to_record(rid: str) -> None:
-        seg = backend.vm.timeline.segment(rid)
-        if seg is not None:
-            span = min(max(backend.vm.vp(0).span, 30.0), 600.0, seg.duration)
-            backend.vm.jump_to(seg.offset + span / 2, span=span)
-            backend.vm.cursor = None
-            backend.stateChanged.emit()
-            backend.refresh()
+        if after.pop("scan", False):
+            labels.startScan("all")
 
     def view_record(rid: str) -> None:
-        """A row of the record table was clicked: that record on the timeline (or, with one record only, the record itself)."""
-        mine = next((e for e in project.entries() if e.id == rid), None)
-        here = next((e for e in project.entries() if e.id == cur.get("id")), None)
-        if mine is not None and (here is None or here.patient_key != mine.patient_key):  # another patient: the timeline is that patient's
-            open_record(rid, force=True)
-            projects.set_current(rid)
-            if multi():
-                after["jump"] = rid
-                timeline.refresh()
-            return
-        if multi():
-            if backend.scope == "timeline":
-                jump_to_record(rid)
-            else:
-                after["jump"] = rid
-                timeline.enter()
-        else:
-            open_record(rid)
-            projects.set_current(rid)
-
-    def leave_timeline(rid, record_t, mark) -> None:
-        """Back to one record (``rid`` None: the one under the middle of the window), at ``record_t`` seconds into it; ``mark``: select that mark of the record."""
-        vm_t = backend.vm
-        vp = vm_t.vp(0)
-        centre = (vp.t0 + vp.t1) / 2
-        if rid is None:
-            seg = vm_t.timeline.nearest(centre)
-            rid = seg.id
-            record_t = min(max(centre - seg.offset, 0.0), seg.duration)
-        else:
-            seg = vm_t.timeline.segment(rid)
-        span = min(vp.span, 600.0, seg.duration) if seg is not None else None
-        open_record(rid, force=True)
+        """A row of the record table was clicked: that record on the timeline."""
         projects.set_current(rid)
-        backend.vm.jump_to(record_t, span=span)
-        backend.vm.cursor = record_t if mark else None
-        if mark:
-            labels.jumpToLine(mark) if cur["record"] is not None and mark in {i["id"] for i in labels._snap.get("lines_all", [])} else labels.select(mark)
-        backend.stateChanged.emit()
-        backend.refresh()
+        open_record(rid)
 
-    def record_action(action: str) -> None:
-        """A box drawn on the timeline for something that belongs to one record (a label): open that record with the box in it, then do it."""
-        if action == "line":  # a click for a start / end line on the timeline: that record, at the click
-            cursor = backend.vm.cursor
-            seg = None if cursor is None else backend.vm.timeline.locate(cursor)[0]
-            if seg is not None:
-                rt = cursor - seg.offset
-                leave_timeline(seg.id, rt, "")
-                backend.vm.cursor = rt
-                labels.markLine()
-                backend.refresh()
-            return
-        seg = backend.span_record()
-        sel = backend.vm.selection
-        if seg is None or sel is None:
-            return
-        a, b = sel[0] - seg.offset, sel[1] - seg.offset
-        leave_timeline(seg.id, (a + b) / 2, "")
-        backend.vm.set_selection(a, b)
-        backend.selectionChanged.emit()
-        if action == "draft":
-            labels.draftFromSelection()
-        backend.refresh()
-
-    timeline = TimelineBackend(backend, build_timeline, apply_timeline, leave_timeline, lambda: cur["id"])
-    backend.recordActionRequested.connect(record_action)
-    backend.openRecordAt.connect(lambda rid, t, mark: leave_timeline(rid, t, mark))
+    timeline = TimelineBackend(backend, build_timeline, apply_timeline, lambda: cur["id"])
+    backend.recordRequested.connect(lambda rid: open_record(rid))
 
     projects = ProjectBackend(project, open_record, "" if rid0 == PLACEHOLDER else rid0, start_page=1 if single else 0, switch_workspace=switch_workspace)
     projects.viewRequested.connect(view_record)
@@ -444,17 +425,21 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
     prep.operatorChanged.connect(lambda: setattr(importer, "operatorName", prep.operatorName))
 
     def reload():
-        """A run finished: the viewer shows the stored results again."""
+        """A run finished: the viewer shows the stored results again (and, when asked for on the preprocessing page, the detector scans every record)."""
         try:  # an exception inside a Qt slot would terminate the process: report it on the page instead
             grp["fitted"] = None
             projects.refresh()
-            if multi():
+            if prep.autoDetect:
+                after["scan"] = True
+            if has_timeline():
                 timeline.refresh()
             else:
                 vm2, steps2, ov2, saver2, base2 = state()
                 backend.rebind(vm2, steps2, ov2, saver2, base2)
                 analysis.rebind()
-                labels.masks_path = masks_path()
+                labels.set_masks({labels.records[0]["id"]: masks_path()} if labels.records else {})
+                if after.pop("scan", False):
+                    labels.startScan("all")
         except Exception as e:
             import traceback
             traceback.print_exc()
@@ -467,24 +452,19 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
             fitted = g.working_fitted() if g is not None else cur["session"].working_fitted()
             if fitted is None:
                 return
-            if multi():
+            if has_timeline():
                 grp["fitted"] = fitted
                 if enter:
                     after["compare"] = key
                 timeline.refresh()
                 return
             fit = fitted[cur["id"]] if isinstance(fitted, dict) else fitted
-            vm2, steps2, wpv["raw"] = build_working_state(cur["record"], fit, cur["cache"], raw=wpv["raw"], stages=cur["session"].stage_files())
+            vm2, steps2, _ = build_working_state(cur["record"], fit, cur["cache"], stages=cur["session"].stage_files())
             vm2.inherit_view(backend.vm)
             plain = cur["session"].stored_qc()
             backend.rebind(vm2, steps2, cur["session"].overrides(), cur["session"].save_overrides, None if plain is None else plain.masks)
             if enter:  # (here and not in the page: the order in which the window and this handler hear the signal is not something to depend on)
                 backend.compareWithPrevious(key)
-                vp = backend.vm.vp(0)
-                if vp.span > 120.0:
-                    backend.vm.jump_to(backend.vm.cursor if backend.vm.cursor is not None else (vp.t0 + vp.t1) / 2, span=30.0)
-                    backend.stateChanged.emit()
-                    backend.refresh()
             analysis.rebind()
             apply_locks()
         except Exception as e:
@@ -492,8 +472,13 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
             traceback.print_exc()
             prep.report_error(f"预览载入失败：{type(e).__name__}: {e}")
 
+    def scan_now() -> None:
+        """The preprocessing page's "scan every record now"."""
+        labels.startScan("all")
+
     prep.workingReady.connect(show_working)
     prep.resultReady.connect(reload)
+    prep.scanRequested.connect(scan_now)
     prep.operatorChanged.connect(lambda: setattr(backend, "operatorName", prep.operatorName))
     prep.operatorChanged.connect(lambda: setattr(labels, "operatorName", prep.operatorName))
     view = QQuickView()
@@ -513,6 +498,6 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
     backend.set_mask_items([root.findChild(wave_item.MaskItem, f"masks_{p}") for p in (0, 1)],
                            [(root.findChild(wave_item.MaskItem, f"laneRects_{p}"), root.findChild(wave_item.MaskItem, f"lineRects_{p}")) for p in (0, 1)],
                            root.findChild(wave_item.MaskItem, "overviewRects"))
-    if multi():  # the records of the work folder are one timeline: that is what the viewer shows
-        QTimer.singleShot(0, timeline.enter)
+    if has_timeline():  # the records of the work folder are one timeline: that is what the viewer shows
+        QTimer.singleShot(0, timeline.refresh)
     return app, view, backend, prep, analysis

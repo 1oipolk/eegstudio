@@ -94,6 +94,18 @@ class AnalysisBackend(QObject):
         self._ov_info = ""
         self._cancel = False
 
+    def _span(self, t0: float, t1: float) -> str:
+        """A span as clock times and its length (timeline seconds mean nothing to the person)."""
+        try:
+            tl = self.vm.timeline
+            a, b = tl.clock_text(t0), tl.clock_text(t1)
+            if len(a) > 11 and a[4] == "-":
+                a, b = a[5:], b[11:] if len(b) > 11 and b[4] == "-" else b
+                return f"{a} – {b}，{t1 - t0:.1f} 秒"
+            return f"{t0:.1f}–{t1:.1f} s"  # (a record without a clock: its own seconds)
+        except Exception:  # pragma: no cover - defensive (used in getters)
+            return f"{t0:.1f}–{t1:.1f} s"
+
     # ------------------------------------------------------------------ ICA (a look at the selection; never saved, never part of the processing)
     @pyqtProperty("QVariantMap", notify=changed)
     def ica(self):
@@ -106,7 +118,7 @@ class AnalysisBackend(QObject):
             comps.append(dict(index=k, name=f"IC{k + 1}", hint=m.hints[k], variance=f"{100 * x['variance']:.1f}", kurtosis=f"{x['kurtosis']:.1f}", removed=k in self.vm.ica_removed,
                               topo=f"image://analysis/ica_{self._ica_rev}_{k}", detail=f"<4 Hz {100 * x['low']:.0f}% · >20 Hz {100 * x['high']:.0f}% · 额区权重 {100 * x['frontal']:.0f}% · 颞区权重 {100 * x['temporal']:.0f}%"))
         return dict(fitted=True, busy=self._ica_busy, message=self._ica_message, comps=comps, removed=len(self.vm.ica_removed), used=len(m.used), total=len(m.names),
-                    span=f"{m.span[0]:.1f}–{m.span[1]:.1f} s", converged=m.converged, montage=self.vm.montage)
+                    span=self._span(m.span[0], m.span[1]), converged=m.converged, montage=self.vm.montage)
 
     @pyqtSlot()
     @record_only("ICA", span_ok=True)
@@ -123,7 +135,7 @@ class AnalysisBackend(QObject):
             self._ica_message = f"ICA 至少需要 {icamod.MIN_SECONDS:g} s（{origin}只有 {t1 - t0:.1f} s）"
             self.changed.emit()
             return
-        self._ica_busy, self._ica_message = True, f"正在对{origin}（{t0:.1f}–{t1:.1f} s）做 ICA…"
+        self._ica_busy, self._ica_message = True, f"正在对{origin}（{self._span(t0, t1)}）做 ICA…"
         self.changed.emit()
         key = self.az.keys()[0]
 
@@ -253,7 +265,7 @@ class AnalysisBackend(QObject):
             self._data = {}
             self.changed.emit()
             return
-        self._busy, self._message = True, f"正在分析{origin}（{t0:.1f}–{t1:.1f} s）…"
+        self._busy, self._message = True, f"正在分析{origin}（{self._span(t0, t1)}）…"
         self.changed.emit()
         channel, params = self._channel, self._params
 
@@ -277,8 +289,7 @@ class AnalysisBackend(QObject):
             self._params = an.SpectrumParams(p.window_s, p.overlap, v, p.line_hz, p.line_halfwidth_hz)
 
     @pyqtSlot()
-    @record_only("全程频谱概览")
-    def runOverview(self):
+    def runOverview(self):  # (over the whole timeline: the gaps between records stay empty)
         if self._busy or self._ov_progress >= 0:
             return
         key = next((k for k in [self.vm.pane_keys[0], "S7", "S0"] if k in self.vm.sources and self.vm.sources[k].uses_pyramid), None)
@@ -346,5 +357,5 @@ class AnalysisBackend(QObject):
         self._data = dict(t0=res.t0, t1=res.t1, origin=origin, channel=res.channel or "全部通道平均", sides=sides, table=table, notes=res.notes,
                           xTicks=[dict(v=v, f=v / fmax) for v in _ticks(0, fmax, 10 if fmax <= 70 else 20)],
                           yTicks=[dict(v=v, f=(v - lo) / (hi - lo)) for v in _ticks(lo, hi, 10)], unit="dB (µV²/Hz)", two=len(res.sides) > 1)
-        self._message = f"{origin} {res.t0:.1f}–{res.t1:.1f} s · {res.channel or '全部通道平均'}"
+        self._message = f"{origin} {self._span(res.t0, res.t1)} · {res.channel or '全部通道平均'}"
         self.changed.emit()

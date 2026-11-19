@@ -1,19 +1,16 @@
 """The timeline state (Qt-free): every processable record of one patient, in time order, as one ViewModel.
 
 Per record the same pieces the single-record viewer uses (raw, the steps, the stored final result) are built and then strung together stage by stage
-(``TimelineSource``); masks and marks are moved into timeline time. A record that has no result yet takes part with its raw signal only. Nothing in a
+(``TimelineSource``); masks are moved into timeline time (the labels are put together by the labelling page, ``labels.group``). A record that has no result yet takes part with its raw signal only. Nothing in a
 record's work folder is changed by this.
 """
 from __future__ import annotations
 
 import dataclasses
-import json
-from pathlib import Path
 
 from ..ingest.scalp_record import ScalpRecord
-from ..labels.doctor import categories_of, cmt_marks, doctor_lines
 from ..viewer_core.timeline import Timeline, TimelineSource, shift_masks
-from ..viewer_core.viewmodel import LabelItem, ViewModel
+from ..viewer_core.viewmodel import ViewModel
 from .app import build_raw_state, build_state, build_working_state
 
 STAGE_ORDER = ["S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7"]
@@ -26,44 +23,6 @@ def patient_entries(project, rid: str) -> list:
     if me is None:
         return []
     return [e for e in project.entries() if e.patient_key == me.patient_key and e.record_type in PROCESSABLE]
-
-
-def record_marks(record, work_dir: Path, rid: str, offset: float, only_important: bool = False):
-    """(LabelItems for the viewer, rows for the list) of one record: the doctor's marks (visible categories) and the final events decided so far."""
-    state = {}
-    p = Path(work_dir) / "labels" / "labels.json"
-    if p.exists():
-        try:
-            state = json.loads(p.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            state = {}
-    rules = state.get("rules")
-    cats = {c["id"]: c for c in categories_of(rules)}
-    hidden = (state.get("view") or {}).get("hidden_categories")
-    ev = record.doctor_events if hasattr(record, "doctor_events") else {}
-    start = ""
-    try:
-        start = record.start_local
-    except KeyError:
-        pass
-    items, rows = [], []
-    for d in doctor_lines(ev.get("log", []), rules, cmt_marks(ev.get("cmt"), start)):
-        c = cats[d.category]
-        shown = (d.category not in hidden) if hidden is not None else not c.get("hidden", False)
-        if not shown or (only_important and d.category not in ("onset", "end", "start", "clinical")):
-            continue
-        mid = f"{rid}|{d.id}"
-        items.append(LabelItem("doctor", d.time + offset, None, d.text, "info", mid, "line", color=c["color"], category=d.category))
-        rows.append(dict(id=mid, record=rid, time=d.time + offset, local=d.time, track="doctor", text=d.text, category=d.category, categoryName=c["name"], color=c["color"],
-                         uncertain=d.uncertain))
-    for f in (state.get("finals") or {}).values():
-        mid = f"{rid}|{f['id']}"
-        text = f.get("note") or (f.get("provenance") or {}).get("text", "") or "最终事件"
-        items.append(LabelItem("final", f["start"] + offset if f["start"] is not None else f["end"] + offset, None if f["end"] is None or f["start"] is None else f["end"] + offset,
-                               text, "accepted", mid, f.get("kind", ""), badge="model_auto" if f.get("decision_source") == "model_auto" else ""))
-        rows.append(dict(id=mid, record=rid, time=(f["start"] if f["start"] is not None else f["end"]) + offset, local=f["start"] if f["start"] is not None else f["end"], track="final",
-                         text=text, category="final", categoryName="最终事件", color="#2e9b5b", uncertain=False))
-    return items, rows
 
 
 def shift_overrides(overrides: list, offset: float) -> list:
@@ -96,7 +55,8 @@ def build_timeline_state(project, rid: str | None = None, progress=None, cancell
     """Every given record (default: the patient of ``rid``) on one timeline.
     ``fitted``: {record id: Fitted} = the step-by-step working preview (steps computed from the working parameters, no final stage); None = stored results (a record without
     one shows its raw signal only).
-    Returns dict(vm, steps, timeline, marks (rows), skipped [(id, reason)], records [id])."""
+    The labels are not part of it: the labelling page draws the labels of every record (``labels.group``).
+    Returns dict(vm, steps, timeline, skipped [(id, reason)], records [id], base_masks, overrides, save_overrides)."""
     entries = list(entries) if entries is not None else patient_entries(project, rid)
     if not entries:
         raise ValueError("找不到这个记录所属患者的其他记录")
@@ -141,7 +101,6 @@ def build_timeline_state(project, rid: str | None = None, progress=None, cancell
         sources[k] = TimelineSource(k, label, names, tl, parts)
     masks_raw, masks_final, flags, base, overrides = [], [], [], [], []
     sessions = {}
-    labels, rows = [], []
     for e, rec, vm_r, work, session in built:
         seg = tl.segment(e.id)
         sessions[e.id] = session
@@ -151,13 +110,9 @@ def build_timeline_state(project, rid: str | None = None, progress=None, cancell
         masks_raw += shift_masks(vm_r.masks_raw, seg.offset)
         masks_final += shift_masks(vm_r.masks_final, seg.offset)
         flags += shift_masks(vm_r.flags_final, seg.offset)
-        items, r = record_marks(rec, work, e.id, seg.offset)
-        labels += items
-        rows += r
     last = keys[-1]
-    vm = ViewModel(sources, names, tl.total, masks_raw=masks_raw, masks_final=masks_final, flags_final=flags, labels=labels, panes=(last, last), timeline=tl)
+    vm = ViewModel(sources, names, tl.total, masks_raw=masks_raw, masks_final=masks_final, flags_final=flags, labels=[], panes=(last, last), timeline=tl)
     vm.mode = "single"
-    rows.sort(key=lambda r: r["time"])
     if progress:
         progress(1.0, "完成")
 
@@ -165,5 +120,5 @@ def build_timeline_state(project, rid: str | None = None, progress=None, cancell
         for rid, mine in split_overrides(decisions, tl).items():
             sessions[rid].save_overrides(mine)
 
-    return dict(vm=vm, steps=[(k, s.label) for k, s in sources.items()], timeline=tl, marks=rows, skipped=skipped, records=[e.id for e, _, _, _, _ in built],
+    return dict(vm=vm, steps=[(k, s.label) for k, s in sources.items()], timeline=tl, skipped=skipped, records=[e.id for e, _, _, _, _ in built],
                 base_masks=base, overrides=overrides, save_overrides=save_overrides)

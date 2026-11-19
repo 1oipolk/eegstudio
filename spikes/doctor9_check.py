@@ -108,8 +108,10 @@ def main():
 
     # B. open an EEG record with a seizure: the doctor list and the marks on the waveform
     projects.openRecord("DC0382JG")
-    pump(app, 1.5)
-    check("opening a record moves to the preprocessing page and hands the record to every page", pages.property("currentIndex") == 1 and projects.current == "DC0382JG" and labels.store.dir.parent.name == "DC0382JG", f"{labels.store.dir}")
+    timeline = view._keep[7]
+    pump_until(app, lambda: not timeline.busy and "DC0382JG" in labels.store.records(), 900)  # (another patient: that patient's timeline is built)
+    pump(app, 1.0)
+    check("opening a record moves to the preprocessing page and hands the record to every page", pages.property("currentIndex") == 1 and projects.current == "DC0382JG" and "DC0382JG" in labels.store.records(), f"{labels.store.records()}")
     pages.setProperty("currentIndex", 2)
     pump(app, 1.0)
     click(view, find(root, "doctorTab"))
@@ -122,8 +124,11 @@ def main():
     onset = next(r for r in lines if r["text"] == "Sezure--on")
 
     # C. list -> waveform
+    from PyQt6.QtCore import Q_ARG, QMetaObject
+    lv = find(root, "lineView")  # (the list holds every record's marks now: bring the row into view first)
+    QMetaObject.invokeMethod(lv, "positionViewAtIndex", Q_ARG(int, lines.index(onset)), Q_ARG(int, 2))
+    pump(app, 0.4)
     row_item = find(root, "line_" + onset["id"])
-    reveal(root, "lineView", row_item) if False else None
     click(view, row_item)
     pump(app, 0.8)
     vp = be.vm.vp(0)
@@ -162,13 +167,18 @@ def main():
     check("'only the current view' shortens the list", labels.doctorOnlyView and 1 <= inview < len(lines), f"{inview} of {len(lines)}")
     click(view, find(root, "onlyView"))
     pump(app, 0.3)
-    cat_end = find(root, "cat_end")
+    click(view, find(root, "catMenuButton"))  # (the categories of the list are in a menu)
+    pump(app, 0.4)
+    cat_end = find(view.contentItem(), "cat_end")  # (the menu is in the window's overlay, not under the page)
     click(view, cat_end)
     pump(app, 0.5)
-    check("unticking a category hides those marks in the list and on the waveform", not any(r["category"] == "end" for r in labels.doctorLines) and not any(l.category == "end" for l in be.vm.labels))
-    click(view, find(root, "cat_end"))  # (the delegates were rebuilt by the change: look the item up again)
+    check("unticking a category hides those marks in the list (the waveform keeps every seizure end)", not any(r["category"] == "end" for r in labels.doctorLines) and any(l.category == "end" for l in be.vm.labels))
+    click(view, find(view.contentItem(), "cat_end"))  # (the delegates were rebuilt by the change: look the item up again)
     pump(app, 0.3)
     check("and ticking it again brings them back", any(r["category"] == "end" for r in labels.doctorLines))
+    from PyQt6.QtCore import QObject
+    root.findChild(QObject, "catMenu").close()
+    pump(app, 0.2)
     search = find(root, "lineSearch")
     search.setProperty("text", "sezure")
     labels.setDoctorSearch("sezure")

@@ -17,7 +17,7 @@ Rectangle {
     property bool vertical: backend.vertical && paneCount === 2
 
     Component.onCompleted: backend.setTabTool(tabs.currentIndex)
-    Connections { target: backend; function onLabelPicked(id) { if (backend.scope === "timeline") backend.pickMark(id); else labels.select(id) } }
+    Connections { target: backend; function onLabelPicked(id) { labels.select(id) } }
 
     Keys.onPressed: (e) => {
         if (e.key === Qt.Key_Left) backend.panFraction(0, -0.1)
@@ -107,7 +107,7 @@ Rectangle {
                         elide: Text.ElideRight; font.pixelSize: 10; color: "white"; text: (modelData.badge === "model_auto" ? "⚙ " : "") + (modelData.glyph ? modelData.glyph + " " : "") + modelData.text }
                     Text { visible: modelData.kind === "line" && modelData.room > 26; anchors.verticalCenter: parent.verticalCenter; x: 5; width: Math.min(modelData.room - 8, 170)
                         elide: Text.ElideRight; font.pixelSize: 10; font.bold: modelData.selected; color: modelData.color; text: (modelData.glyph ? modelData.glyph + " " : "") + modelData.text }
-                    MouseArea { anchors.fill: parent; anchors.margins: -2; onClicked: backend.scope === "timeline" ? backend.pickMark(modelData.id) : labels.select(modelData.id) }
+                    MouseArea { anchors.fill: parent; anchors.margins: -2; onClicked: labels.select(modelData.id) }
                 }
             }
         }
@@ -232,13 +232,13 @@ Rectangle {
                 currentIndex: backend.mode === "single" ? 0 : backend.mode === "overlay" ? 3 : backend.mode === "diff" ? 4 : backend.vertical ? 2 : 1
                 onActivated: (i) => { if (i === 0) backend.setMode("single"); else if (i === 1) { backend.setVertical(false); backend.setMode("split") } else if (i === 2) { backend.setVertical(true); backend.setMode("split") }
                     else if (i === 3) backend.setMode("overlay"); else backend.setMode("diff") } }
-            Chip { objectName: "scopeTimeline"; text: timeline.busy ? "载入中…" : "全部记录"; checked: backend.scope === "timeline"; enabled: !timeline.busy
-                ToolTip.visible: hovered; ToolTip.delay: 600; ToolTip.text: "这个工作文件夹里的所有记录按时间排成一条（只看；判读、分析在“当前记录”里做）"
-                onClicked: { if (backend.scope !== "timeline") timeline.enter(); else checked = true } }
-            Chip { objectName: "scopeRecord"; text: "当前记录"; checked: backend.scope === "record"
-                onClicked: { if (backend.scope === "timeline") timeline.leaveToRecord(); else checked = true } }
-            CB { objectName: "prevRecord"; visible: backend.scope === "timeline"; text: "◀ 记录"; ToolTip.visible: hovered; ToolTip.text: "上一个记录"; onClicked: backend.jumpRecord(-1) }
-            CB { objectName: "nextRecord"; visible: backend.scope === "timeline"; text: "记录 ▶"; ToolTip.visible: hovered; ToolTip.text: "下一个记录"; onClicked: backend.jumpRecord(1) }
+            // the records of the work folder are one timeline: the list says which record is in view and jumps to another (dragging goes across them anyway)
+            CB { objectName: "prevRecord"; visible: backend.recordList.length > 1; text: "◀"; implicitWidth: 26; leftPadding: 2; rightPadding: 2; ToolTip.visible: hovered; ToolTip.text: "上一个记录"; onClicked: backend.jumpRecord(-1) }
+            CC { objectName: "recordBox"; visible: backend.recordList.length > 0; implicitWidth: 190; model: backend.recordList; textRole: "text"; currentIndex: backend.recordIndex
+                ToolTip.visible: hovered; ToolTip.delay: 600; ToolTip.text: "视图中间的记录（选一个跳到它的开头；拖动波形可直接跨记录）"
+                onActivated: (i) => backend.jumpToRecordIndex(i) }
+            CB { objectName: "nextRecord"; visible: backend.recordList.length > 1; text: "▶"; implicitWidth: 26; leftPadding: 2; rightPadding: 2; ToolTip.visible: hovered; ToolTip.text: "下一个记录"; onClicked: backend.jumpRecord(1) }
+            CL { visible: timeline.busy; text: "载入中…"; color: "#8a5a00" }
             CT { id: clockField; objectName: "clockField"; implicitWidth: 150; placeholderText: "跳到 时:分:秒 / 月-日 时:分"; selectByMouse: true; onAccepted: backend.jumpClock(text) }
             CB { objectName: "clockGo"; text: "跳转"; onClicked: backend.jumpClock(clockField.text) }
             CL { objectName: "toolHint"; text: backend.toolHint; color: "#286579"; font.pixelSize: 11 }
@@ -246,8 +246,12 @@ Rectangle {
             CB { objectName: "moreButton"; text: "更多 ▾"; onClicked: moreMenu.open() }
             CB { text: "取消"; visible: timeline.busy; onClicked: timeline.cancel() }
             CL { visible: timeline.busy; text: Math.round(timeline.progress * 100) + " %  " + timeline.progressLabel; color: "#8a5a00" }
+            // a detector scan of every record runs in the background: its progress is visible from every page
+            Rectangle { objectName: "scanBar"; visible: labels.scanning; width: 150; height: 18; color: "#eef2f5"; radius: 2
+                Rectangle { width: parent.width * labels.scanProgress; height: parent.height; color: "#cfe0f2"; radius: 2 }
+                Text { x: 4; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 8; elide: Text.ElideRight; font.pixelSize: 10; color: "#243746"; text: "自动判别 " + Math.round(labels.scanProgress * 100) + " %" } }
         }
-        Text { visible: timeline.message !== "" && !timeline.busy && backend.scope === "timeline"; Layout.fillWidth: true; Layout.leftMargin: 6; Layout.rightMargin: 6; elide: Text.ElideRight; font.pixelSize: 10; color: "#6b7a89"; text: timeline.message }
+        Text { visible: timeline.message !== "" && !timeline.busy; Layout.fillWidth: true; Layout.leftMargin: 6; Layout.rightMargin: 6; elide: Text.ElideRight; font.pixelSize: 10; color: "#6b7a89"; text: timeline.message }
         // the stages of the processing: A (and B when two are compared); a stage that has not been worked out yet is locked
         Flow { Layout.fillWidth: true; Layout.leftMargin: 3; Layout.rightMargin: 3; spacing: 4
             CL { text: backend.mode === "single" ? "阶段" : "A"; color: "#286579"; font.bold: true }
@@ -308,13 +312,11 @@ Rectangle {
             Rectangle { objectName: "drawer"; Layout.fillHeight: true; Layout.preferredWidth: 340; Layout.maximumWidth: 340; clip: true; color: "#f7f9fb"
                 ColumnLayout { anchors.fill: parent; spacing: 0
                     TabBar { id: tabs; objectName: "tabs"; Layout.fillWidth: true; currentIndex: 1; onCurrentIndexChanged: backend.setTabTool(currentIndex)
-                        TabButton { text: "坏道"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 44 }
-                        TabButton { text: "通道"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 44 }
-                        TabButton { text: "分析"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 44 }
-                        TabButton { objectName: "judgeTab"; text: "判读"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 44 }
-                        TabButton { objectName: "doctorTab"; text: "标记"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 44 }
-                        TabButton { objectName: "tuneTab"; text: "调参"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 44 }
-                        TabButton { objectName: "timelineTab"; text: "时间线"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 56 }
+                        TabButton { text: "坏道"; font.pixelSize: 12; implicitHeight: 26 }
+                        TabButton { text: "通道"; font.pixelSize: 12; implicitHeight: 26 }
+                        TabButton { text: "分析"; font.pixelSize: 12; implicitHeight: 26 }
+                        TabButton { objectName: "judgeTab"; text: "判读"; font.pixelSize: 12; implicitHeight: 26 }
+                        TabButton { objectName: "doctorTab"; text: "标签"; font.pixelSize: 12; implicitHeight: 26 }
                     }
                     StackLayout { Layout.fillWidth: true; Layout.fillHeight: true; currentIndex: tabs.currentIndex
                         // bad stretches
@@ -332,7 +334,7 @@ Rectangle {
                             Rectangle { Layout.fillWidth: true; Layout.margins: 4; Layout.preferredHeight: manualCol.height + 10; color: "#eef3f7"; radius: 3
                                 Column { id: manualCol; x: 6; y: 5; width: parent.width - 12; spacing: 4
                                     Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#41546a"
-                                        text: backend.selection.length === 2 ? "选区 " + backend.selection[0].toFixed(1) + "–" + backend.selection[1].toFixed(1) + " s：" : "手动标坏：点“框选”，在波形上拖出一段时间，再选通道" }
+                                        text: backend.selection.length === 2 ? "选区 " + backend.selectionText + "：" : "手动标坏：点“框选”，在波形上拖出一段时间，再选通道" }
                                     Row { spacing: 4
                                         Chip { objectName: "boxArm"; text: "框选"; checked: backend.armed === "box"; onClicked: backend.setArmed("box") }
                                         CC { id: badCh; objectName: "badChannelBox"; implicitWidth: 100; model: ["所有通道"].concat(backend.channels.map(function (c) { return c.name })) }
@@ -352,8 +354,8 @@ Rectangle {
                                 delegate: Rectangle { width: badView.width; height: 46; color: index % 2 ? "#f7f9fb" : "#eef2f5"
                                     Rectangle { width: 4; height: parent.height; color: modelData.color }
                                     Column { x: 10; y: 3; spacing: 1
-                                        Text { width: 170; elide: Text.ElideRight; font.pixelSize: 12; color: "#243746"; text: modelData.channel + "  " + modelData.start.toFixed(1) + "–" + modelData.end.toFixed(1) + " s" }
-                                        Text { width: 170; elide: Text.ElideRight; font.pixelSize: 10; color: "#6b7a89"; text: modelData.statusName + " · " + modelData.reason }
+                                        Text { width: 170; elide: Text.ElideRight; font.pixelSize: 12; color: "#243746"; text: modelData.channel + "  " + (modelData.clock.length > 14 ? modelData.clock.substring(6, 14) : modelData.clock) + " · " + modelData.seconds + " s" }
+                                        Text { width: 170; elide: Text.ElideRight; font.pixelSize: 10; color: "#6b7a89"; text: (modelData.record ? modelData.record + " · " : "") + modelData.statusName + " · " + modelData.reason }
                                     }
                                     Row { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; spacing: 3; rightPadding: 4
                                         CB { text: "跳转"; implicitWidth: 44; onClicked: backend.jumpTo((modelData.start + modelData.end) / 2) }
@@ -489,8 +491,9 @@ Rectangle {
                                     CK { objectName: "blindBox"; text: "盲评（隐藏模型）"; checked: labels.blind; onToggled: { labels.setBlind(checked); checked = Qt.binding(function() { return labels.blind }) } }
                                 }
                                 Rectangle { width: parent.width; height: statusText.height + 8; color: labels.status.indexOf("无发作") === 0 ? "#e1f2e7" : labels.status.indexOf("有发作") === 0 ? "#e1ecf8" : "#fff2d6"; radius: 3
-                                    Text { id: statusText; objectName: "seizureStatus"; x: 6; y: 4; width: parent.width - 12; wrapMode: Text.WordWrap; font.pixelSize: 12; color: "#243746"; text: "本记录：" + labels.status + " · 待判读 " + labels.pending } }
-                                CK { objectName: "reviewBox"; text: "审阅完成（我已看完整条记录）"; checked: labels.reviewComplete; onToggled: { labels.setReviewComplete(checked); checked = Qt.binding(function() { return labels.reviewComplete }) } }
+                                    Text { id: statusText; objectName: "seizureStatus"; x: 6; y: 4; width: parent.width - 12; wrapMode: Text.WordWrap; font.pixelSize: 12; color: "#243746"
+                                        text: (labels.recordCount > 1 ? "全部 " + labels.recordCount + " 个记录：" : "本记录：") + labels.status + " · 待判读 " + labels.pending + (labels.recordCount > 1 ? " · 已审阅 " + labels.reviewed.done + "/" + labels.reviewed.total : "") } }
+                                CK { objectName: "reviewBox"; text: labels.recordCount > 1 ? "审阅完成（我已看完全部记录）" : "审阅完成（我已看完整条记录）"; checked: labels.reviewComplete; onToggled: { labels.setReviewComplete(checked); checked = Qt.binding(function() { return labels.reviewComplete }) } }
                                 Text { visible: labels.message !== ""; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#a0522d"; text: labels.message }
                                 // inspector
                                 Rectangle { visible: labels.selected.id !== undefined; width: parent.width; height: inspCol.height + 12; color: "#f7f9fb"; border.color: "#c9d3db"; radius: 3
@@ -502,9 +505,9 @@ Rectangle {
                                         Text { visible: labels.selected.text !== ""; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#5a6b7c"; text: labels.selected.text ? labels.selected.text : "" }
                                         Row { spacing: 4
                                             CL { text: "起"; anchors.verticalCenter: parent.verticalCenter }
-                                            CT { id: startField; objectName: "startField"; width: 92; selectByMouse: true }
+                                            CT { id: startField; objectName: "startField"; width: 128; selectByMouse: true; placeholderText: "月-日 时:分:秒" }
                                             CL { text: "止"; anchors.verticalCenter: parent.verticalCenter }
-                                            CT { id: endField; objectName: "endField"; width: 92; selectByMouse: true } }
+                                            CT { id: endField; objectName: "endField"; width: 128; selectByMouse: true; placeholderText: "月-日 时:分:秒" } }
                                         CT { id: noteField; objectName: "noteField"; width: parent.width; placeholderText: "备注（可选）"; selectByMouse: true }
                                         Flow { width: parent.width; spacing: 4
                                             CB { objectName: "acceptButton"; text: "接受为最终"; visible: labels.selected.judgeable === true; enabled: labels.selected.status !== "accepted" && labels.selected.status !== "covered"; onClicked: labels.accept(startField.text, endField.text, noteField.text) }
@@ -548,11 +551,11 @@ Rectangle {
                                         MouseArea { anchors.fill: parent; onClicked: labels.jumpTo(modelData.id) } } }
                                 // model scans
                                 Rectangle { width: parent.width; height: 1; color: "#c9d3db" }
-                                Text { font.pixelSize: 12; font.bold: true; color: "#243746"; text: "自动模型（只给候选，不会自动变成最终标签）" }
+                                Text { font.pixelSize: 12; font.bold: true; color: "#243746"; text: "自动判别（模型只给候选，不会自动变成最终标签）" }
                                 Flow { width: parent.width; spacing: 4
                                     CC { objectName: "detectorBox"; implicitWidth: 110; model: labels.detectorNames; currentIndex: Math.max(0, labels.detectorNames.indexOf(labels.detector)); onActivated: labels.setDetector(currentText) }
-                                    CB { objectName: "scanAll"; text: "扫描全程"; enabled: !labels.scanning; onClicked: labels.startScan("all") }
-                                    CB { objectName: "scanSel"; text: "扫描选区"; enabled: !labels.scanning; onClicked: labels.startScan("selection") }
+                                    CB { objectName: "scanAll"; text: labels.recordCount > 1 ? "全段判别（" + labels.recordCount + " 个记录）" : "全段判别"; enabled: !labels.scanning; onClicked: labels.startScan("all") }
+                                    CB { objectName: "scanSel"; text: "判别选区"; enabled: !labels.scanning; onClicked: labels.startScan("selection") }
                                     CB { text: "取消"; visible: labels.scanning; onClicked: labels.cancelScan() }
                                 }
                                 Rectangle { visible: labels.scanning; width: parent.width; height: 18; color: "#eef2f5"
@@ -589,17 +592,24 @@ Rectangle {
                                 CK { objectName: "onlyView"; text: "仅当前视图"; checked: labels.doctorOnlyView; onToggled: { labels.setDoctorOnlyView(checked); checked = Qt.binding(function() { return labels.doctorOnlyView }) } }
                                 CT { objectName: "lineSearch"; implicitWidth: 120; placeholderText: "搜索文字/类别"; onTextEdited: labels.setDoctorSearch(text) }
                             }
-                            Flow { Layout.fillWidth: true; Layout.leftMargin: 4; Layout.rightMargin: 4; spacing: 2
-                                Repeater { model: labels.doctorCategories
-                                    CK { objectName: "cat_" + modelData.id; visible: modelData.count > 0; implicitWidth: 138; text: modelData.name + " " + modelData.count; checked: modelData.shown; font.pixelSize: 10
-                                        enabled: modelData.count > 0
-                                        contentItem: Row { spacing: 3; leftPadding: parent.indicator ? parent.indicator.width + 4 : 0
-                                            Rectangle { width: 9; height: 9; y: 5; radius: 2; color: modelData.color }
-                                            Text { font.pixelSize: 10; color: modelData.count > 0 ? "#243746" : "#9aa7b4"; text: modelData.name + " " + modelData.count; elide: Text.ElideRight } }
-                                        onToggled: { labels.setCategoryShown(modelData.id, checked); checked = Qt.binding(function() { return modelData.shown }) } } }
-                            }
+                            // which categories the LIST shows (rarely changed: a menu); the waveform only draws seizure starts / ends and what the person added
+                            RowLayout { Layout.fillWidth: true; Layout.leftMargin: 4; Layout.rightMargin: 4; spacing: 4
+                                CB { objectName: "catMenuButton"; text: "列表类别（" + labels.doctorCategories.filter(function (c) { return c.shown && c.count > 0 }).length + "/" + labels.doctorCategories.filter(function (c) { return c.count > 0 }).length + "）▾"
+                                    onClicked: catMenu.open() }
+                                Text { Layout.fillWidth: true; font.pixelSize: 10; color: "#6b7a89"; elide: Text.ElideRight; text: "波形上只画发作开始 ▶ / 结束 ◀ 和你加入的" } }
+                            Popup { id: catMenu; objectName: "catMenu"; parent: Overlay.overlay; x: Math.max(4, root.width - 330); y: 120; width: 320; padding: 8; focus: true
+                                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+                                background: Rectangle { color: "#fbfcfd"; border.color: "#9fb0bf"; radius: 4 }
+                                contentItem: Flow { spacing: 2
+                                    Repeater { model: labels.doctorCategories
+                                        CK { objectName: "cat_" + modelData.id; visible: modelData.count > 0; implicitWidth: 150; text: modelData.name + " " + modelData.count; checked: modelData.shown; font.pixelSize: 10
+                                            enabled: modelData.count > 0
+                                            contentItem: Row { spacing: 3; leftPadding: parent.indicator ? parent.indicator.width + 4 : 0
+                                                Rectangle { width: 9; height: 9; y: 5; radius: 2; color: modelData.color }
+                                                Text { font.pixelSize: 10; color: modelData.count > 0 ? "#243746" : "#9aa7b4"; text: modelData.name + " " + modelData.count; elide: Text.ElideRight } }
+                                            onToggled: { labels.setCategoryShown(modelData.id, checked); checked = Qt.binding(function() { return modelData.shown }) } } } } }
                             // the two columns
-                            RowLayout { Layout.fillWidth: true; Layout.preferredHeight: 150; Layout.minimumHeight: 100; spacing: 4
+                            RowLayout { Layout.fillWidth: true; Layout.preferredHeight: 220; Layout.minimumHeight: 120; spacing: 4
                                 ColumnLayout { Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 1; spacing: 1
                                     Text { Layout.leftMargin: 4; font.pixelSize: 11; font.bold: true; color: "#243746"; text: "医生标签（" + labels.doctorLines.length + "）" }
                                     ListView { id: lineView; objectName: "lineView"; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; model: labels.doctorLines
@@ -610,7 +620,7 @@ Rectangle {
                                             Text { x: 9; y: 2; font.pixelSize: 11; color: "#243746"; font.bold: modelData.selected; width: parent.width - 11; elide: Text.ElideRight
                                                 text: (modelData.category === "onset" ? "▶ " : modelData.category === "end" ? "◀ " : "") + modelData.timeText.substring(0, 8) + " " + modelData.text }
                                             Text { x: 9; y: 18; font.pixelSize: 9; color: "#6b7a89"; width: parent.width - 11; elide: Text.ElideRight
-                                                text: modelData.categoryName + (modelData.candidate ? " · " + modelData.statusText : "") + (modelData.uncertain ? " · 疑似" : "") }
+                                                text: (labels.recordCount > 1 ? modelData.record + " · " : "") + modelData.categoryName + (modelData.candidate ? " · " + modelData.statusText : "") + (modelData.uncertain ? " · 疑似" : "") + (modelData.onWave ? " · 波形上" : "") }
                                             MouseArea { anchors.fill: parent; onClicked: labels.jumpToLine(modelData.id) } }
                                         Text { visible: labels.doctorLines.length === 0; anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: "没有医生标记（或类别被隐藏）" } } }
                                 Rectangle { Layout.fillHeight: true; width: 1; color: "#c9d3db" }
@@ -622,16 +632,17 @@ Rectangle {
                                             Text { x: 9; y: 2; font.pixelSize: 11; color: "#243746"; font.bold: modelData.selected; width: parent.width - 11; elide: Text.ElideRight
                                                 text: modelData.timeText.substring(0, 8) + (modelData.score >= 0 ? "  " + modelData.score.toFixed(2) : "") }
                                             Text { x: 9; y: 18; font.pixelSize: 9; color: "#6b7a89"; width: parent.width - 11; elide: Text.ElideRight
-                                                text: modelData.statusText + (modelData.channels > 0 ? " · " + modelData.channels + " 通道" : "") + (modelData.categoryName ? " · " + modelData.categoryName : "") }
+                                                text: (labels.recordCount > 1 ? modelData.record + " · " : "") + modelData.statusText + (modelData.channels > 0 ? " · " + modelData.channels + " 通道" : "") + (modelData.categoryName ? " · " + modelData.categoryName : "") + (modelData.onWave ? "" : " · 不画") }
                                             MouseArea { anchors.fill: parent; onClicked: labels.jumpToMark(modelData.id) } }
-                                        Text { visible: labels.autoLines.length === 0; anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: "还没有自动判别的标签（判读页签里“扫描”）" } } }
+                                        Text { visible: labels.autoLines.length === 0; anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: "还没有自动判别的标签（判读页“全段判别”，或预处理页“处理完自动全段判别”）" } } }
                             }
                             // all labels
                             Rectangle { Layout.fillWidth: true; height: 1; color: "#c9d3db" }
-                            Flow { Layout.fillWidth: true; Layout.leftMargin: 4; Layout.rightMargin: 4; spacing: 4
-                                Text { font.pixelSize: 11; font.bold: true; color: "#243746"; text: "所有标签（" + labels.allLabels.length + "）"; anchors.verticalCenter: parent.verticalCenter }
+                            RowLayout { Layout.fillWidth: true; Layout.leftMargin: 4; Layout.rightMargin: 4; Layout.preferredHeight: 26; spacing: 4
+                                Text { font.pixelSize: 11; font.bold: true; color: "#243746"; text: "所有标签（" + labels.allLabels.length + "）" }
                                 Repeater { model: labels.allFilterNames
                                     Chip { objectName: "allFilter_" + modelData; text: modelData; checked: labels.allFilter === modelData; onClicked: labels.setAllFilter(modelData) } }
+                                Item { Layout.fillWidth: true }
                             }
                             ListView { id: allView; objectName: "allView"; Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 150; clip: true; model: labels.allLabels
                                 ScrollBar.vertical: ScrollBar { }
@@ -640,7 +651,7 @@ Rectangle {
                                     Text { x: 9; y: 3; font.pixelSize: 11; color: "#243746"; font.bold: modelData.inTop; width: parent.width - 170; elide: Text.ElideRight
                                         text: (modelData.category === "onset" ? "▶ " : modelData.category === "end" ? "◀ " : "") + modelData.timeText.substring(0, 8) + " " + modelData.text }
                                     Text { x: 9; y: 20; font.pixelSize: 10; color: "#6b7a89"; width: parent.width - 170; elide: Text.ElideRight
-                                        text: modelData.sourceName + " · " + modelData.categoryName + (modelData.scoreText ? " · " + modelData.scoreText : "") + (modelData.inTop ? " · 在上栏" : "") }
+                                        text: modelData.sourceName + " · " + modelData.categoryName + (modelData.scoreText ? " · " + modelData.scoreText : "") + (modelData.inTop ? " · 波形上" : "") + (labels.recordCount > 1 ? " · " + modelData.record : "") }
                                     MouseArea { anchors.fill: parent; anchors.rightMargin: 164; onClicked: labels.jumpToMark(modelData.id) }
                                     Row { anchors.right: parent.right; anchors.rightMargin: 3; anchors.verticalCenter: parent.verticalCenter; spacing: 3
                                         // the colour of the line: a category (start of a seizure red ▶, end blue ◀ ...)
@@ -652,37 +663,7 @@ Rectangle {
                                             onClicked: labels.setMarkShown(modelData.id, !modelData.inTop) } } }
                                 Text { visible: labels.allLabels.length === 0; anchors.centerIn: parent; font.pixelSize: 11; color: "#6b7a89"; text: "没有标签" } }
                             Text { Layout.fillWidth: true; Layout.margins: 4; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"
-                                text: "上两栏画在波形上（竖线颜色＝类别：发作开始红 ▶，发作结束蓝 ◀）。下面是所有标签：加入/移出＝画不画，下拉＝改竖线颜色（只影响显示）。" }
-                        }
-                        // step-by-step preprocessing next to the waveform: change a parameter, see the comparison update
-                        Flickable { id: tuneFlick; objectName: "tunePage"; clip: true; contentWidth: width; contentHeight: tune.height + 20
-                            ScrollBar.vertical: ScrollBar { }
-                            StepWorkbench { id: tune; x: 8; y: 8; width: tuneFlick.width - 22; compact: true; showChecks: false }
-                        }
-                        // the timeline: every record of the patient, and the marks of all of them with their real times
-                        ColumnLayout { objectName: "timelinePage"; spacing: 2
-                            Text { visible: backend.scope !== "timeline"; Layout.fillWidth: true; Layout.margins: 6; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#6b7a89"
-                                text: "切到上面的“时间线”后，这里列出这位患者所有记录，以及所有记录里医生的标记和最终事件（带真实时间）。点一条跳过去；“进入此记录”到那个记录里判读。时间线里只看、不改——判读、分析、标坏段都在单个记录里做。" }
-                            Text { visible: backend.scope === "timeline"; Layout.margins: 4; font.pixelSize: 11; font.bold: true; color: "#243746"; text: "记录（点一行跳到它的开头）" }
-                            ListView { id: recView; objectName: "recordsView"; visible: backend.scope === "timeline"; Layout.fillWidth: true; Layout.preferredHeight: Math.min(timeline.records.length, 5) * 22 + 2; clip: true; model: timeline.records
-                                delegate: Rectangle { width: recView.width; height: 22; color: index % 2 ? "#f7f9fb" : "#eef2f5"
-                                    Row { x: 6; anchors.verticalCenter: parent.verticalCenter; spacing: 8
-                                        Text { width: 76; font.pixelSize: 11; font.bold: true; color: "#243746"; text: modelData.id }
-                                        Text { width: 120; font.pixelSize: 11; color: "#41546a"; text: modelData.clock }
-                                        Text { font.pixelSize: 11; color: "#6b7a89"; text: modelData.minutes + " 分钟" } }
-                                    MouseArea { anchors.fill: parent; onClicked: backend.jumpToTime(modelData.offset) } } }
-                            RowLayout { visible: backend.scope === "timeline"; Layout.margins: 4
-                                CT { objectName: "markSearch"; Layout.fillWidth: true; implicitWidth: 80; placeholderText: "搜索标记（文字/记录/时间）"; text: timeline.search; onTextEdited: timeline.setSearch(text) }
-                                CK { text: "只看重要"; checked: timeline.onlyImportant; onToggled: timeline.setOnlyImportant(checked) } }
-                            Text { visible: backend.scope === "timeline"; Layout.leftMargin: 6; font.pixelSize: 10; color: "#6b7a89"; text: "共 " + timeline.markTotal + " 个标记" + (timeline.marks.length < timeline.markTotal ? "，列出 " + timeline.marks.length : "") }
-                            ListView { id: markView; objectName: "markView"; visible: backend.scope === "timeline"; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; model: timeline.marks
-                                ScrollBar.vertical: ScrollBar { }
-                                delegate: Rectangle { objectName: "mark_" + modelData.id; width: markView.width; height: 40; color: index % 2 ? "#f7f9fb" : "#eef2f5"
-                                    Rectangle { width: 5; height: parent.height; color: modelData.color }
-                                    Text { x: 10; y: 2; width: parent.width - 100; elide: Text.ElideRight; font.pixelSize: 11; color: "#243746"; text: modelData.timeText + "  " + modelData.text }
-                                    Text { x: 10; y: 21; width: parent.width - 100; elide: Text.ElideRight; font.pixelSize: 10; color: "#6b7a89"; text: modelData.record + " · " + modelData.categoryName + (modelData.uncertain ? " · 疑似" : "") }
-                                    CB { anchors.right: parent.right; anchors.rightMargin: 4; anchors.verticalCenter: parent.verticalCenter; text: "进入此记录"; implicitHeight: 22; font.pixelSize: 11; onClicked: timeline.openMark(modelData.id) }
-                                    MouseArea { anchors.fill: parent; anchors.rightMargin: 96; onClicked: timeline.jumpMark(modelData.id) } } }
+                                text: "加入/移出＝画不画在波形上；下拉＝改类别颜色（改成发作开始/结束会画上去）。只影响显示，不是判读。" }
                         }
                     }
                 }

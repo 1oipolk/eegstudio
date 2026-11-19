@@ -111,24 +111,25 @@ def main():
     be.fitAll()
     pump(app, 1.0)
     p = be._pane_info[0]
-    check("the whole-recording view holds thousands of masks and many marks, drawn without a QML item each", p["maskCount"] > 1000 and be._dense[0] is not None and p["labels"] == [], f"{p['maskCount']} masks, dense labels {len(be._dense[0]['id']) if be._dense[0] else 0}")
+    n_lab = len(be._dense[0]["id"]) if be._dense[0] else len(p["labels"])
+    check("the whole-recording view holds thousands of masks (one scene-graph item) and the marks (only seizure starts / ends are drawn: few)", p["maskCount"] > 1000
+          and (be._dense[0] is not None or len(p["labels"]) <= 40), f"{p['maskCount']} masks, {n_lab} labels drawn{' as rectangles' if be._dense[0] else ''}")
     pump(app, 0.5)
     view.grabWindow().save(str(ROOT / "out/e2e17_1_whole.png"))
 
-    # a click on a dense mark opens its record
+    # a click on a dense mark selects it (on the timeline: there is no record to enter any more)
     d0 = be._dense[0]
-    k = int(len(d0["id"]) // 2)
-    lane_item = find(root, "laneRects_0")
-    pt = lane_item.mapToScene(QPointF(float(d0["x"][k]) + 1.0, float(d0["lane"][k]) * 14 + 5))
-    picked = []
-    be.openRecordAt.connect(lambda rid, t, mark: picked.append((rid, mark)))
-    mouse(view, QEvent.Type.MouseButtonPress, pt, True)
-    mouse(view, QEvent.Type.MouseButtonRelease, pt, False)
-    pump(app, 1.5)
-    check("clicking a mark drawn as a rectangle picks it (and opens its record)", picked and be.scope == "record", f"{picked[:1]} scope {be.scope}")
-    timeline.enter()
-    pump_until(app, lambda: not timeline.busy and be.scope == "timeline", 120)
-    pump(app, 1.0)
+    if d0 is not None:
+        k = int(len(d0["id"]) // 2)
+        lane_item = find(root, "laneRects_0")
+        pt = lane_item.mapToScene(QPointF(float(d0["x"][k]) + 1.0, float(d0["lane"][k]) * 14 + 5))
+        picked = []
+        be.labelPicked.connect(picked.append)
+        mouse(view, QEvent.Type.MouseButtonPress, pt, True)
+        mouse(view, QEvent.Type.MouseButtonRelease, pt, False)
+        pump(app, 1.0)
+        check("clicking a mark drawn as a rectangle picks it (and selects it, on the timeline)", picked and be.scope == "timeline" and labels.selected.get("id") in (picked[0], labels.store.candidate_for_line(picked[0])),
+              f"{picked[:1]} scope {be.scope}")
 
     # what a drag does follows the open drawer page
     tabs = find(root, "tabs")
@@ -137,7 +138,7 @@ def main():
     be.vm.set_selection(None)
     be.refresh()
     pump(app, 1.0)
-    for idx, tool in ((0, "browse"), (1, "browse"), (2, "analysis"), (3, "browse"), (4, "browse"), (5, "browse"), (6, "browse")):  # (the switches of pages 0 and 3 start off)
+    for idx, tool in ((0, "browse"), (1, "browse"), (2, "analysis"), (3, "browse"), (4, "browse")):  # (the switches of pages 0 and 3 start off)
         tabs.setProperty("currentIndex", idx)
         pump(app, 0.15)
         check(f"drawer page {idx} -> tool {tool}", be.tool == tool, be.toolHint)
@@ -183,7 +184,7 @@ def main():
     be.selectionChanged.emit()
     analysis._data = {}
     analysis.run()
-    check("a box across a record boundary is refused with the reason", "跨了记录边界" in be._status, be._status)
+    check("an analysis across a record boundary is refused with the reason", "跨了记录边界" in be._status, be._status)
 
     be.vm.jump_to(seg.offset + 1200.0, span=120.0)
     be.vm.set_selection(None)
@@ -194,12 +195,13 @@ def main():
     pump(app, 0.3)
     drag(view, plot_point(root, 0.3), plot_point(root, 0.5))
     pump(app, 2.0)
-    drafts = labels.store.state["drafts"]
-    check("judging page: a box on the timeline opens that record and drafts the label there", be.scope == "record" and projects.current == seg.id and len(drafts) >= 1, f"{be.scope} {projects.current} drafts {len(drafts)}")
-    for cid in list(drafts):
-        labels._selected = cid
+    drafts = labels.store.store_of(seg.id).state["drafts"]
+    mine = [c for c in labels.store.draft_candidates() if labels.store.record_of(c.id) == seg.id and c.meta.get("by") == "tester"]
+    check("judging page: a box on the timeline drafts the label right there (in its record)", be.scope == "timeline" and len(mine) >= 1, f"{be.scope} drafts {len(drafts)}")
+    for c in mine:
+        labels._selected = c.id
         labels.deleteDraft()
-    check("(the test draft is removed again)", len(labels.store.state["drafts"]) == 0)
+    check("(the test draft is removed again)", not [c for c in labels.store.draft_candidates() if c.meta.get("by") == "tester"])
     view.grabWindow().save(str(ROOT / "out/e2e17_2_label_draft.png"))
     print(f"\n{sum(r[1] for r in results)}/{len(results)} checks passed   ({time.time() - t0:.0f} s)")
     view.close()

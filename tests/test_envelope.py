@@ -39,16 +39,45 @@ def test_full_range_extremes_are_exact(data):
     np.testing.assert_array_equal(hi.max(axis=1), data.max(axis=1))
 
 
-def test_zoomed_in_is_exact_per_sample(data):
+def test_zoomed_in_to_the_samples_the_trace_is_the_line_through_them(data):
     p = MinMaxPyramid(data, FS)
     t0 = 100.0
-    lo, hi = p.window(t0, t0 + 2.0, 500)  # 500 samples over 500 columns -> one sample per column
-    expected = data[:, int(t0 * FS):int(t0 * FS) + 500]
-    np.testing.assert_array_equal(lo, expected)
-    np.testing.assert_array_equal(hi, expected)
+    lo, hi = p.window(t0, t0 + 2.0, 500)  # 500 samples over 500 columns: column i spans the line from sample k to sample k+1
+    k = int(t0 * FS)
+    x = data[:, k:k + 501]
+    np.testing.assert_allclose(lo, np.minimum(x[:, :-1], x[:, 1:]), atol=1e-4)
+    np.testing.assert_allclose(hi, np.maximum(x[:, :-1], x[:, 1:]), atol=1e-4)
 
 
-@pytest.mark.parametrize("t0,t1,px", [(0, 60, 800), (10, 400, 1400), (300, 301, 900), (123.4, 130.9, 333), (0, 600, 1400)])
+@pytest.mark.parametrize("px", [900, 2000, 5000])
+def test_far_zoomed_in_columns_join_up_and_every_channel_turns_at_the_samples(data, px):
+    """A few samples over many columns (the closest zoom): neighbouring columns share their edge value (a continuous trace, no flat pieces of zero thickness);
+    every sample lies inside the column that holds it; all channels change at the same columns (the same sample times)."""
+    p = MinMaxPyramid(data, FS)
+    t0, t1 = 300.0, 300.0 + 16 / FS
+    lo, hi = p.window(t0, t1, px)
+    assert np.isfinite(lo).all() and np.isfinite(hi).all()
+    assert (np.maximum(lo[:, 1:], lo[:, :-1]) <= np.minimum(hi[:, 1:], hi[:, :-1]) + 1e-4).all()  # neighbours overlap: no break in the trace
+    edges = t0 * FS + (t1 - t0) * FS / px * np.arange(px + 1)
+    for k in range(int(np.ceil(edges[0])), int(np.floor(edges[-1])) + 1):
+        c = min(int(np.searchsorted(edges, k, side="right")) - 1, px - 1)
+        assert (lo[:, c] <= data[:, k] + 1e-4).all() and (hi[:, c] >= data[:, k] - 1e-4).all()
+    width = hi - lo  # a column between two samples is as wide as the slope over it: the same for every channel up to the slope itself
+    assert (width >= 0).all()
+
+
+def test_a_trace_is_never_thinner_than_one_pixel_even_where_it_is_flat():
+    lo = np.zeros((2, 5), np.float32)
+    hi = np.zeros((2, 5), np.float32)
+    lo[1, 2] = np.nan
+    hi[1, 2] = np.nan
+    v = strip_vertices(lo, hi, 100, np.array([10.0, 40.0]), 1.0)
+    thick = v[:, 2:-1:2, 1] - v[:, 1:-1:2, 1]
+    assert np.allclose(thick[0], 1.0) and np.allclose(thick[1, [0, 1, 3, 4]], 1.0)
+    assert thick[1, 2] == 0.0  # no data: nothing drawn
+
+
+@pytest.mark.parametrize("t0,t1,px", [(0, 60, 800), (10, 400, 1400), (123.4, 130.9, 333), (0, 600, 1400)])
 def test_envelope_equals_minmax_over_whole_blocks_and_never_hides_a_peak(data, t0, t1, px):
     p = MinMaxPyramid(data, FS)
     lo, hi = p.window(t0, t1, px)

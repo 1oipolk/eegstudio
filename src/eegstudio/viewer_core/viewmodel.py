@@ -538,8 +538,10 @@ class ViewModel:
 
     def _status(self) -> str:
         l, r = self.split.left, self.split.right
-        link = " ".join(f"{k}:{'链接' if v else '独立'}" for k, v in (("时间", self.split.link["time"]), ("光标", self.split.link["cursor"]), ("幅值", self.split.link["gain"])))
-        parts = [f"{self.mode} · {l.t0:.1f}–{l.t1:.1f} s" + (f" | 右 {r.t0:.1f}–{r.t1:.1f} s" if self.mode in ("split", "diff") else ""), link]
+        parts = [f"{MODE_NAMES.get(self.mode, self.mode)} · 视窗 {_span_text(l.span)}" + (f" | 右 {_span_text(r.span)}" if self.mode in ("split", "diff") and abs(r.span - l.span) > 1e-6 else "")]
+        if self.mode in ("split", "diff"):
+            off = [k for k, v in (("时间", self.split.link["time"]), ("光标", self.split.link["cursor"]), ("幅值", self.split.link["gain"])) if not v]
+            parts.append("两窗联动" if not off else "不联动：" + "、".join(off))
         parts.append(self.clock_summary())
         if self.montage in ICA_KINDS:
             gone = f"，已去除 {sorted(i + 1 for i in self.ica_removed)}" if self.montage == "ica_clean" else ""
@@ -553,3 +555,17 @@ class ViewModel:
 
 class _Pending(Exception):
     pass
+
+
+MODE_NAMES = {"single": "单窗", "split": "分屏", "overlay": "叠加", "diff": "差值"}
+
+
+def _span_text(s: float) -> str:
+    """The length of the view for the status line: 0.03 秒 / 12.5 秒 / 4.0 分钟 / 2.5 小时."""
+    if s < 1:
+        return f"{s:.3f} 秒"
+    if s < 120:
+        return f"{s:.1f} 秒"
+    if s < 7200:
+        return f"{s / 60:.1f} 分钟"
+    return f"{s / 3600:.1f} 小时"

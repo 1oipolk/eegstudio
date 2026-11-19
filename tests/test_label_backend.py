@@ -1,4 +1,5 @@
-"""LabelBackend without a window: rules errors become messages, the viewer shows the store's tracks, threshold re-filtering, restoring the last scan."""
+"""LabelBackend without a window: rules errors become messages, the viewer shows the store's tracks, threshold re-filtering, restoring the last scan.
+One record on its own is a timeline of one: ids carry the record ("rec|..."), times are the record's (it has no clock)."""
 import json
 
 import numpy as np
@@ -102,9 +103,9 @@ def test_draft_from_the_viewer_selection_and_boundary_editing(tmp_path):
     assert lb.selected["startText"] == "00:02:20.0"
     lb.editSelected("00:03:21.0", "00:03:50.0")
     assert (lb.selected["startText"], lb.selected["endText"]) == ("00:03:21.0", "00:03:50.0")
-    lb.select("man-0001")
+    lb.select("rec|man-0001")
     lb.accept("", "", "")
-    assert lb.selected["track"] == "manual" and lb.finals[0]["id"].startswith("fin-")
+    assert lb.selected["track"] == "manual" and lb.finals[0]["id"].startswith("rec|fin-")
     lb.nudge("end", 1.0)  # the draft is judged: only the final event can still move
     lb.select(lb.finals[0]["id"])
     lb.nudge("end", 1.0)
@@ -168,7 +169,7 @@ def test_threshold_slider_refilters_stored_detections_and_the_scan_is_restored(t
     folder = fake_scan(tmp_path)
     lb, viewer = make(tmp_path)
     assert lb.scanInfo == "还没有模型扫描结果"
-    lb._scan = ("EventNet", load_cached(folder))
+    lb._scans = {"rec": load_cached(folder)}
     lb.setThreshold(0.44)
     assert [round(c.score, 1) for c in lb.store.model_candidates] == [0.9, 0.5]
     assert sum(1 for r in lb.queue if r["track"] == "model") == 2 and any(l.track == "model" for l in viewer.vm.labels)
@@ -215,8 +216,8 @@ def test_doctor_list_follows_the_waveform_and_back(tmp_path):
 
 def test_doctor_list_filters(tmp_path):
     lb, viewer = make(tmp_path)
-    lb.setCategoryShown("end", False)
-    assert [r["time"] for r in lb.doctorLines] == [100.0, 300.0] and not any(l.category == "end" for l in viewer.vm.labels if l.track == "doctor")
+    lb.setCategoryShown("end", False)  # the ticked categories filter the LIST; the waveform keeps every seizure start and end
+    assert [r["time"] for r in lb.doctorLines] == [100.0, 300.0] and sum(1 for l in viewer.vm.labels if l.track == "doctor" and l.category == "end") == 3
     lb.setCategoryShown("end", True)
     lb.setDoctorSearch("seiz")
     assert [r["time"] for r in lb.doctorLines] == [100.0]
@@ -275,9 +276,9 @@ def test_clicks_in_the_lines_mode_put_a_start_line_then_the_end_line_coloured_ap
 def test_marks_page_two_columns_the_table_of_all_labels_and_colours(tmp_path):
     from eegstudio.labels.rules import Candidate
     lb, viewer = make(tmp_path)
-    lb.store.set_model_candidates([Candidate(f"m{i}", "model", 120.0 + 100 * i, 130.0 + 100 * i, f"auto{i}", score=0.6 + 0.1 * i) for i in range(3)], {})
+    lb.store.set_model_candidates("rec", [Candidate(f"m{i}", "model", 120.0 + 100 * i, 130.0 + 100 * i, f"auto{i}", score=0.6 + 0.1 * i) for i in range(3)], {})
     lb._changed()
-    assert [r["id"] for r in lb.autoLines] == ["m0", "m1", "m2"] and len(lb.doctorLines) == 5
+    assert [r["id"] for r in lb.autoLines] == ["rec|m0", "rec|m1", "rec|m2"] and len(lb.doctorLines) == 5
     table = lb.allLabels
     assert [r["sourceName"] for r in table].count("自动") == 3 and [r["sourceName"] for r in table].count("医生") == 5 and table[0]["timeText"] != ""
     assert [r["time"] for r in table] == sorted(r["time"] for r in table)
@@ -287,14 +288,14 @@ def test_marks_page_two_columns_the_table_of_all_labels_and_colours(tmp_path):
     assert {r["source"] for r in lb.allLabels} == {"doctor"}
     lb.setAllFilter("全部")
     # clicking an automatic label: cursor and view go there, it is selected
-    lb.jumpToMark("m1")
-    assert viewer.vm.cursor == 220.0 and lb.selected["id"] == "m1"
-    # taking it out of its column removes it from the column and from the waveform, the table keeps it (not in the top)
-    lb.setMarkShown("m1", False)
-    assert [r["id"] for r in lb.autoLines] == ["m0", "m2"] and next(r for r in lb.allLabels if r["id"] == "m1")["inTop"] is False
-    assert "m1" not in {l.id for l in viewer.vm.labels}
-    lb.setMarkShown("m1", True)
-    assert "m1" in {l.id for l in viewer.vm.labels}
+    lb.jumpToMark("rec|m1")
+    assert viewer.vm.cursor == 220.0 and lb.selected["id"] == "rec|m1"
+    # taking it off the waveform: the column and the table keep it (marked as not drawn)
+    lb.setMarkShown("rec|m1", False)
+    assert [r["id"] for r in lb.autoLines] == ["rec|m0", "rec|m1", "rec|m2"] and not lb.autoLines[1]["onWave"] and next(r for r in lb.allLabels if r["id"] == "rec|m1")["inTop"] is False
+    assert "rec|m1" not in {l.id for l in viewer.vm.labels}
+    lb.setMarkShown("rec|m1", True)
+    assert "rec|m1" in {l.id for l in viewer.vm.labels}
     # a colour for a line: the category's
     cats = {c["id"]: c for c in lb.markCategories}
     line = lb.doctorLines[0]["id"]
@@ -307,4 +308,22 @@ def test_marks_page_two_columns_the_table_of_all_labels_and_colours(tmp_path):
     lb.setMarkCategory(line, "nonsense")
     assert "没有这个类别" in lb.message
     lb.setDoctorSearch("auto1")
-    assert [r["id"] for r in lb.autoLines] == ["m1"] and all("auto1" in r["text"] or "auto1" in r["categoryName"].lower() for r in lb.allLabels)
+    assert [r["id"] for r in lb.autoLines] == ["rec|m1"] and all("auto1" in r["text"] or "auto1" in r["categoryName"].lower() for r in lb.allLabels)
+
+
+def test_only_seizure_starts_and_ends_of_the_doctor_are_drawn_unless_the_person_adds_one(tmp_path):
+    x = np.zeros((3, 250 * 600), np.float32)
+    vm = ViewModel({"S0": ArraySource("S0", "原始", CH, 250.0, x)}, CH, 600.0)
+    viewer = ViewerBackend(vm, [("S0", "原始")])
+    log = LOG + [dict(text="IIDa", time_seconds=50.0), dict(text="awake", time_seconds=60.0)]
+    lb = LabelBackend(viewer, LabelStore(tmp_path / "l3", 600.0, log), "rec", "scalp", None, tmp_path / "det", "t")
+    drawn = {l.start for l in viewer.vm.labels if l.track == "doctor"}
+    assert drawn == {100.0, 140.0, 300.0, 400.0, 410.0} and len(lb.doctorLines) == 7  # every mark is in the list; only starts and ends are on the waveform
+    iid = next(r for r in lb.doctorLines if r["time"] == 50.0)
+    assert not iid["onWave"]
+    lb.setMarkCategory(iid["id"], "onset")  # the person makes it a seizure start: it is drawn (red)
+    assert 50.0 in {l.start for l in viewer.vm.labels if l.track == "doctor"}
+    lb.setMarkCategory(iid["id"], "")
+    assert 50.0 not in {l.start for l in viewer.vm.labels if l.track == "doctor"}
+    lb.setMarkShown(iid["id"], True)  # or adds it as it is
+    assert 50.0 in {l.start for l in viewer.vm.labels if l.track == "doctor"}

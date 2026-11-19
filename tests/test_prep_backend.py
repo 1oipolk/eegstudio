@@ -180,3 +180,17 @@ def test_a_step_can_be_run_on_its_own_and_its_state_is_shown(be):
     be.runStep("asr")
     assert wait(lambda: not be.running, 60)
     assert card(be, "asr")["ranState"] == "ran" and be.shown[-1][0] == "S4"
+
+
+def test_the_scan_after_a_run_is_a_switch_kept_with_the_work_folder(be, tmp_path):
+    asked = []
+    be.scanRequested.connect(lambda: asked.append(1))
+    assert be.autoDetect is False  # off unless the person turns it on
+    be.setAutoDetect(True)
+    assert be.autoDetect is True and (tmp_path / "work" / "detect.json").exists()
+    again = PrepBackend(PrepSession(FakeRecord(), tmp_path / "work"))
+    assert again.autoDetect is True  # kept
+    be.setAutoDetect(False)
+    assert be.autoDetect is False
+    be.scanNow()
+    assert asked == [1]

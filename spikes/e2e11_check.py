@@ -198,9 +198,7 @@ def main():
     pages.setProperty("currentIndex", 2)
     pump(app, 1.5)
     check("clicking a row of the record table shows that record on the viewer's timeline", be.scope == "timeline" and be.vm.timeline.segment("DC0382IZ") is not None)
-    timeline.leaveToRecord()  # the single-record tools (labels, analysis) work on one record: the one under the middle of the window
-    pump(app, 2.0)
-    check("'当前记录' is that record", be.scope == "record" and projects.current == "DC0382IZ", f"{be.scope} {projects.current}")
+    check("the record list of the toolbar says it is that record", be.recordList[be.recordIndex]["id"] == "DC0382IZ", f"{be.recordList[be.recordIndex]['id'] if be.recordIndex >= 0 else None}")
     be.setMode("single")
     pump(app, 0.5)
     check("single window shows one stage and the strip lets me choose which", find(root, "stageA_S3") is not None and find(root, "stageB_S3") is not None and not find(root, "stageB_S3").isVisible())

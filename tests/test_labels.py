@@ -334,21 +334,24 @@ def test_onset_and_end_lines_are_the_candidates_markers():
 def test_lines_follow_candidate_status_and_hidden_categories_persist(tmp_path):
     s = LabelStore(tmp_path / "d", 3000.0, [dict(text="RESET ON", time_seconds=5.0)] + LOG + [dict(text="IIDa", time_seconds=200.0)])
     s.operator = "t"
-    items = [i for i in s.track_items(("doctor",))]
+    items = s.line_items()  # the list
     assert all(i["kind"] == "line" and i["end"] is None for i in items)
     assert "RESET ON" not in [i["text"] for i in items]  # device lines are hidden by default
+    wave = s.track_items(("doctor",))  # the waveform: only seizure starts and ends
+    assert {i["category"] for i in wave} == {"onset", "end"} and "IIDa" not in [i["text"] for i in wave]
     assert next(i for i in items if i["text"] == "IIDa")["status"] == "info" and not next(i for i in items if i["text"] == "IIDa")["candidate"]
     onset = next(i for i in items if i["text"] == "seizure")
     end_line = next(i for i in items if i["text"] == "epc")
     assert onset["status"] == end_line["status"] == "pending" and onset["candidate"] is True
     s.accept(onset["id"])
-    items = s.track_items(("doctor",))
+    items = s.line_items()
     assert next(i for i in items if i["text"] == "seizure")["status"] == "accepted" and next(i for i in items if i["text"] == "epc")["status"] == "accepted"
     assert s.candidate_for_line(end_line["id"]) == onset["id"] and s.candidate_for_line(onset["id"]) == onset["id"]
     assert s.candidate_for_line(next(i for i in items if i["text"] == "IIDa")["id"]) is None
     s.set_category_shown("iid", False)
     s.set_category_shown("device", True)
-    assert "IIDa" not in [i["text"] for i in s.track_items(("doctor",))] and "RESET ON" in [i["text"] for i in s.track_items(("doctor",))]
+    assert "IIDa" not in [i["text"] for i in s.line_items()] and "RESET ON" in [i["text"] for i in s.line_items()]
+    assert "RESET ON" not in [i["text"] for i in s.track_items(("doctor",))]  # (the list filter does not draw lines on the waveform)
     n_audit = len(s.audit())
     again = LabelStore(tmp_path / "d", 3000.0, [dict(text="RESET ON", time_seconds=5.0)] + LOG + [dict(text="IIDa", time_seconds=200.0)])
     assert {c["id"]: c["shown"] for c in again.categories()}["iid"] is False and {c["id"]: c["shown"] for c in again.categories()}["device"] is True
@@ -377,7 +380,7 @@ def test_cmt_comments_become_clinical_marks_in_record_time(tmp_path):
 
 
 def test_marks_page_columns_all_labels_table_and_the_colour_of_a_line(tmp_path):
-    """Doctor column (lines on the waveform), auto column (the model's labels on the waveform), the table of all labels, adding to a column, colour by category."""
+    """Doctor column (the list), auto column (the model's labels), the table of all labels, drawing a label on the waveform or not, colour by category."""
     from eegstudio.detectors.base import Detection
     from eegstudio.labels.rules import Candidate
     st = LabelStore(tmp_path / "labels", 600.0, LOG, grid=0.004)
@@ -388,24 +391,20 @@ def test_marks_page_columns_all_labels_table_and_the_colour_of_a_line(tmp_path):
     allrows = st.all_items()
     assert [r["source"] for r in allrows].count("auto") == 3 and [r["source"] for r in allrows].count("doctor") == len(st.doctor_lines())
     assert [r["start"] for r in allrows] == sorted(r["start"] for r in allrows)
-    # take one auto label out of its column: it leaves the right column and the waveform, stays in the table (not in the top), and stays in the judging queue
+    # take one auto label off the waveform: it stays in its column (marked), in the table (not drawn) and in the judging queue
     st.set_mark_view("m1", show=False)
-    assert [i["id"] for i in st.auto_items()] == ["m0", "m2"]
+    assert [i["id"] for i in st.auto_items()] == ["m0", "m1", "m2"] and [i["onWave"] for i in st.auto_items()] == [True, False, True]
     assert next(r for r in st.all_items() if r["id"] == "m1")["inTop"] is False and "m1" not in {i["id"] for i in st.track_items() if i["track"] == "model"}
     assert "m1" in {i["id"] for i in st.queue(("model",))}
     st.set_mark_view("m1", show=True)
-    assert [i["id"] for i in st.auto_items()] == ["m0", "m1", "m2"]
-    # a doctor line of a hidden category is added to the column; one of a shown category is taken out
-    hidden_line = next(d for d in st.doctor_lines() if d.category not in {c["id"] for c in st.categories() if c["shown"]}) if any(
-        d.category not in {c["id"] for c in st.categories() if c["shown"]} for d in st.doctor_lines()) else None
-    shown_line = next(d for d in st.doctor_lines() if d.id in {i["id"] for i in st.line_items()})
+    assert "m1" in {i["id"] for i in st.track_items() if i["track"] == "model"}
+    # a doctor line on the waveform is taken off it, and put back; the list keeps it either way
+    wave = lambda: {i["id"] for i in st.track_items(("doctor",))}  # noqa: E731
+    shown_line = next(d for d in st.doctor_lines() if d.id in wave())
     st.set_mark_view(shown_line.id, show=False)
-    assert shown_line.id not in {i["id"] for i in st.line_items()} and next(r for r in st.all_items() if r["id"] == shown_line.id)["inTop"] is False
+    assert shown_line.id not in wave() and shown_line.id in {i["id"] for i in st.line_items()} and next(r for r in st.all_items() if r["id"] == shown_line.id)["inTop"] is False
     st.set_mark_view(shown_line.id, show=True)
-    assert shown_line.id in {i["id"] for i in st.line_items()}
-    if hidden_line is not None:
-        st.set_mark_view(hidden_line.id, show=True)
-        assert hidden_line.id in {i["id"] for i in st.line_items()}
+    assert shown_line.id in wave()
     # the colour of a line follows the category the person chose; "" gives the original back
     first = st.line_items()[0]
     other = "end" if first["category"] != "end" else "onset"

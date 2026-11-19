@@ -130,12 +130,7 @@ def main():
     img.save(str(OUT / "e2e12_2_preview.png"))
     check("the step panes carry traces (nothing is stuck on 'computing')", all(p["notice"] == "" for p in be.panes), f"{[p['notice'] for p in be.panes]}")
 
-    # C. tune next to the waveform: the drawer's tab
-    tabs = find(root, "tabs")
-    tabs.setProperty("currentIndex", 5)
-    pump(app, 0.5)
-    tune = find(root, "tunePage")
-    check("the drawer has a tuning tab with the same chips and the step's parameters", tune is not None and tune.isVisible() and find(root, "param_processing.highpass_hz") is not None)
+    # C. tune on the preprocessing page: the viewer follows (the viewer's drawer has no tuning page any more)
     vm_before = be.vm
     t0 = be.panes[0]["t0"]
     be.vm.split.set_range("left", 100.0, 160.0)
@@ -150,7 +145,9 @@ def main():
     img = grab(view)
     img.save(str(OUT / "e2e12_3_tuning.png"))
 
-    # D. confirm steps
+    # D. confirm steps (on the preprocessing page: the viewer's drawer has no tuning page)
+    pages.setProperty("currentIndex", 1)
+    pump(app, 0.4)
     click(view, find(root, "confirmStepButton"))
     pump(app, 0.5)
     check("confirming the step records the named person and moves on to the next step", card(prep, "hp_notch")["confirmed"] and card(prep, "hp_notch")["confirmedBy"] == "tester" and prep.selected == "asr" and prep.reviewed == 1,
@@ -161,6 +158,7 @@ def main():
 
     # E. the ASR is switched on by its box: it is calibrated as part of the preview
     prep.setSwitch("asr", True)
+    pages.setProperty("currentIndex", 1)
     pump(app, 0.3)
     click(view, find(root, "previewButton"))
     ok = pump_until(app, lambda: not prep.previewing and "校准：已做" in prep.workText or "不足" in prep.workText, 120)

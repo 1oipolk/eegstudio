@@ -41,7 +41,17 @@ def test_integer_memmap_is_not_copied_and_levels_stay_integer(counts):
     assert [lv[0] for lv in p.levels][:3] == [1, 16, 64]  # no 4x level: memory stays small for hour-long records
 
 
-@pytest.mark.parametrize("t0,t1,px", [(0, 120, 900), (10, 70, 1400), (30, 31, 300)])
+def test_zoomed_in_to_the_samples_the_scale_applies_as_for_float_data(counts):
+    mm, arr = counts
+    p = MinMaxPyramid(mm, FS, first_block=16, scale=SCALE)
+    q = MinMaxPyramid(arr.astype(np.float32) * SCALE[:, None], FS)
+    for t0, t1, px in ((30, 31, 300), (30, 30.05, 1000)):  # 1.7 and 0.025 samples per column: the samples joined by lines
+        a, b = p.window(t0, t1, px), q.window(t0, t1, px)
+        np.testing.assert_allclose(a[0], b[0], rtol=1e-5, atol=1e-4)
+        np.testing.assert_allclose(a[1], b[1], rtol=1e-5, atol=1e-4)
+
+
+@pytest.mark.parametrize("t0,t1,px", [(0, 120, 900), (10, 70, 1400), (30, 34, 300)])
 def test_scaled_envelope_matches_a_naive_computation(counts, t0, t1, px):
     mm, arr = counts
     p = MinMaxPyramid(mm, FS, first_block=16, scale=SCALE)

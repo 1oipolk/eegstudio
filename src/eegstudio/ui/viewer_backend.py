@@ -16,19 +16,14 @@ ROW_HEIGHTS = ["自适应", "24", "32", "40", "56", "80", "120"]
 BAD_DISPLAY = {"原样": "as_is", "置零": "zero", "隐藏": "hide"}
 
 
-def record_only(what: str, span_ok: bool = False, then: str = ""):
-    """For slots of the other backends that decide or analyse something: on the timeline they say so (via the viewer's status line) and do nothing.
-    ``span_ok``: fine on the timeline when the span lies inside one record. ``then``: instead of refusing, ask the application to open the record that holds the
-    span and do it there (e.g. a label drafted from a box drawn on the timeline).
-    Put it below ``@pyqtSlot``; the owner needs a ``viewer`` attribute."""
+def record_only(what: str, span_ok: bool = True):
+    """For slots that analyse a span of signal: the span must lie inside ONE record (a spectrum or an ICA over a record boundary or a gap means nothing). On the
+    timeline a span that crosses a boundary is refused with the reason (via the viewer's status line). Put it below ``@pyqtSlot``; the owner needs a ``viewer``."""
     import functools
 
     def deco(fn):
         @functools.wraps(fn)
         def wrapper(self, *a, **k):
-            if then and self.viewer.scope == "timeline":
-                self.viewer.request_record_action(then)
-                return None
             if self.viewer.timeline_blocked(what, span_ok):
                 return None
             return fn(self, *a, **k)
@@ -43,8 +38,8 @@ MASK_STATUSES = ("invalid", "unknown", "suspect", "reconstructed")
 # Shift+drag, Shift+wheel and the arrow keys.
 TOOL_HINTS = {"browse": "拖动：平移", "badbox": "拖动：框选时间段（标坏段）· Shift+拖动平移", "analysis": "拖动：框选并分析 · Shift+拖动平移",
               "annotate": "拖动：框选并起草标签 · Shift+拖动平移", "lines": "单击：标开始线（红 ▶），再单击：标结束线（蓝 ◀）· 拖动平移"}
-TAB_SCENES = {0: "bad", 1: "move", 2: "analysis", 3: "judge", 4: "move", 5: "move", 6: "move"}
-TAB_TOOLS = {0: "badbox", 1: "browse", 2: "analysis", 3: "annotate", 4: "browse", 5: "browse", 6: "browse"}  # the tool when the page's switch is on (or the page has none)
+TAB_SCENES = {0: "bad", 1: "move", 2: "analysis", 3: "judge", 4: "move"}  # the drawer pages: bad stretches | channels | analysis | judging | labels
+TAB_TOOLS = {0: "badbox", 1: "browse", 2: "analysis", 3: "annotate", 4: "browse"}  # the tool when the page's switch is on (or the page has none)
 ARMABLE = {"bad": ("box",), "judge": ("box", "lines")}
 LANE_H = 14  # px of one label lane (the same number as in Viewer.qml)
 DENSE_LABELS = 40  # more labels than this in view: drawn as rectangles in scene-graph items instead of one QML item each (and picked by position)
@@ -78,7 +73,7 @@ class ViewerBackend(QObject):
     selectionChanged = pyqtSignal()
     labelPicked = pyqtSignal(str)  # a label drawn densely was clicked
     overridesChanged = pyqtSignal()  # the person marked a stretch bad / not bad: the preview and the results depend on it
-    openRecordAt = pyqtSignal(str, float, str)  # (record id, time inside that record, mark id): the person picked a mark of another record on the timeline
+    recordRequested = pyqtSignal(str)  # the person chose a record in the record list (another patient's record needs a new timeline)
 
     def __init__(self, vm: ViewModel, steps: list[tuple[str, str]], overrides=None, operator: str = "", on_overrides=None):
         super().__init__()
@@ -115,7 +110,7 @@ class ViewerBackend(QObject):
         self._tab = None  # the open drawer page (None: not told yet)
         self._armed = ""
         self._locked: list[str] = []  # stages that do not exist yet (step-by-step preprocessing): shown, but not selectable
-        self._scope = "record"  # "timeline": all records of the patient in one view (look and navigate only; deciding and analysing are done inside one record)
+        self._scope = "record"  # "timeline": all records of the patient in one view (the viewer's only scope once the records are loaded; "record" = the start / no records)
 
     def rebind(self, vm: ViewModel, steps: list[tuple[str, str]], overrides=None, on_overrides=None, base_masks=None) -> None:
         """Show another state (e.g. after a new processing run) in the same window. ``base_masks``: the quality masks WITHOUT the person's decisions (the pipeline's
@@ -192,6 +187,15 @@ class ViewerBackend(QObject):
         s = self.vm.selection
         return [] if s is None else [float(s[0]), float(s[1])]
 
+    @pyqtProperty(str, notify=selectionChanged)
+    def selectionText(self):
+        """The selection as clock times and its length (the bad-stretch page)."""
+        s = self.vm.selection
+        if s is None:
+            return ""
+        a, b = self._clock(s[0]), self._clock(s[1])
+        return f"{a} – {b[6:] if a[:5] == b[:5] and len(b) > 6 else b}（{s[1] - s[0]:.1f} 秒）"
+
     @pyqtProperty(str, notify=stateChanged)
     def mode(self):
         return self.vm.mode
@@ -240,31 +244,15 @@ class ViewerBackend(QObject):
         sa, sb = tl.locate(a)[0], tl.locate(max(a, b - 1e-6))[0]
         return sa if sa is not None and sa is sb else None
 
-    def timeline_blocked(self, what: str = "这个操作", span_ok: bool = False) -> bool:
-        """In the timeline decisions are not taken (a decision belongs to one record): say so instead of acting. ``span_ok``: an analysis of a span that lies inside ONE
-        record is fine on the timeline."""
-        if self._scope != "timeline":
+    def timeline_blocked(self, what: str = "这个操作", span_ok: bool = True) -> bool:
+        """An analysis needs a span inside ONE record: say so instead of acting when the selection (or the view) crosses a record boundary or lies in a gap."""
+        if self._scope != "timeline" or len(self.vm.timeline.segments) < 2:
             return False
         if span_ok and self.span_record() is not None:
             return False
-        self._status = (f"{what}的范围跨了记录边界或落在间隔里：请在单个记录内框选" if span_ok else
-                        f"{what}要在单个记录里做：点波形上的标记或“进入此记录”，或切到“当前记录”")
+        self._status = f"{what}的范围跨了记录边界或落在间隔里：请在一个记录内框选（或放大到一个记录里）"
         self.statusChanged.emit()
         return True
-
-    recordActionRequested = pyqtSignal(str)  # "draft": the person drew a span for a label on the timeline: the application opens the record that holds it
-
-    def request_record_action(self, action: str) -> None:
-        if self._scope == "timeline":
-            if action == "line":  # a click: the record that holds the cursor
-                if self.vm.cursor is None or self.vm.timeline.locate(self.vm.cursor)[0] is None:
-                    self._status = "这一点落在记录之间的间隔里：请点在某个记录的信号上"
-                    self.statusChanged.emit()
-                    return
-            elif self.span_record() is None:
-                self.timeline_blocked("起草标签", span_ok=True)
-                return
-            self.recordActionRequested.emit(action)
 
     @pyqtProperty("QVariantMap", notify=stateChanged)
     def timelineInfo(self):
@@ -299,16 +287,32 @@ class ViewerBackend(QObject):
         self.vm.cursor = t
         self.schedule()
 
-    @pyqtSlot(str)
-    def pickMark(self, mark_id):
-        """A mark on the timeline: its record is opened at that moment (the record holds the decisions about it)."""
-        lab = next((l for l in self.vm.labels if l.id == mark_id), None)
-        if lab is None or "|" not in mark_id:
-            return
-        rid = mark_id.split("|", 1)[0]
-        seg = self.vm.timeline.segment(rid)
-        if seg is not None:
-            self.openRecordAt.emit(rid, lab.start - seg.offset, mark_id.split("|", 1)[1])
+    @pyqtProperty("QVariantList", notify=stateChanged)
+    def recordList(self):
+        """The records on the timeline (the record list of the toolbar): id, start clock time, length."""
+        out = []
+        for s in self.vm.timeline.segments:
+            clock = s.start[5:16].replace("T", " ") if s.start else ""
+            out.append(dict(id=s.id, clock=clock, hours=round(s.duration / 3600, 1), text=f"{s.id}  {clock}  {s.duration / 3600:.1f} h"))
+        return out
+
+    @pyqtProperty(int, notify=paneInfoChanged)
+    def recordIndex(self):
+        """The record under the middle of the left window (the nearest one in a gap)."""
+        vp = self.vm.vp(0)
+        seg = self.vm.timeline.nearest((vp.t0 + vp.t1) / 2)
+        return -1 if seg is None else self.vm.timeline.segments.index(seg)
+
+    @pyqtSlot(int)
+    def jumpToRecordIndex(self, i):
+        """The record list: the start of that record (the zoom stays, at most ten minutes)."""
+        segs = self.vm.timeline.segments
+        if 0 <= i < len(segs):
+            seg = segs[i]
+            span = min(max(self.vm.vp(0).span, 30.0), 600.0, seg.duration)
+            self.vm.jump_to(seg.offset + span / 2, span=span)
+            self.stateChanged.emit()
+            self.refresh()
 
     @pyqtProperty(bool, notify=stateChanged)
     def vertical(self):
@@ -386,9 +390,20 @@ class ViewerBackend(QObject):
         it = self.items[0][0] if self.items and self.items[0] else None
         return (int(it.width()), float(it.height())) if it is not None else (0, 0.0)
 
+    def _clock(self, t: float) -> str:
+        c = self.vm.timeline.clock_text(t)
+        return c[5:] if len(c) > 11 and c[4] == "-" else c
+
     def _bad_rows(self):
         rows = qv.bad_list(self.vm.masks_raw, statuses=("invalid",))  # warm-up / recovery states are processing facts, not decisions for a person
-        return [dict(r, statusName=qv.STATUS_NAMES.get(r["status"], r["status"]), color=qv.STATUS_COLORS.get(r["status"], "#667789")) for r in rows]
+        tl = self.vm.timeline
+        many = len(tl.segments) > 1
+        out = []
+        for r in rows:
+            seg = tl.locate(r["start"])[0] if many else None
+            out.append(dict(r, statusName=qv.STATUS_NAMES.get(r["status"], r["status"]), color=qv.STATUS_COLORS.get(r["status"], "#667789"),
+                            clock=self._clock(r["start"]), record=seg.id if seg is not None else "", seconds=round(r["end"] - r["start"], 1)))
+        return out
 
     def set_mask_items(self, items: list, lane_items: list | None = None, overview_item=None) -> None:
         self.mask_items = items
@@ -838,6 +853,6 @@ class ViewerBackend(QObject):
         for ch in (self.vm.names if channel == "*" else [channel]):
             self.overrides.append(qv.QcOverride("add", ch, sel[0], sel[1], by=self._operator, note="marked bad in the viewer"))
         self._overrides_changed()
-        self._status = f"已把 {sel[0]:.1f}–{sel[1]:.1f} s 标为坏段（{'所有通道' if channel == '*' else channel}）：重新预览或处理后生效"
+        self._status = f"已把 {self._clock(sel[0])} 起 {sel[1] - sel[0]:.1f} 秒标为坏段（{'所有通道' if channel == '*' else channel}）：重新预览或处理后生效"
         self.statusChanged.emit()
         return True

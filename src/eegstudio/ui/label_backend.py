@@ -1,5 +1,8 @@
-"""Qt side of labelling and adjudication: the queue, the inspector for one candidate, tracks drawn in the viewer, project switches (blind mode, review complete,
-model auto decision), the audit view, and detector scans on a worker thread.
+"""Qt side of labelling and adjudication over the whole timeline: the queue, the inspector for one candidate, tracks drawn in the viewer, project switches (blind
+mode, review complete, model auto decision), the audit view, and detector scans of every record on a worker thread.
+
+The labels of all records are one ``GroupLabels`` (timeline time; every action goes to the record it falls in). Times are shown as clock times; a typed time is
+read as a clock time (``MM-DD HH:MM:SS.s`` or ``HH:MM:SS.s``).
 
 Property getters read snapshots and never raise (an exception inside a getter read from QML terminates the process); every slot that can be refused by the
 rules catches ``LabelError`` and puts the reason into ``message``.
@@ -11,11 +14,12 @@ from pathlib import Path
 
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtProperty, pyqtSignal, pyqtSlot
 
-from .viewer_backend import record_only
 from ..detectors import registry
 from ..detectors.scan import load_cached
+from ..labels.group import GroupLabels
 from ..labels.store import LabelError, LabelStore
-from ..viewer_core.viewmodel import END_COLOR, LANES, START_COLOR, TRACK_COLORS, TRACK_NAMES, LabelItem
+from ..viewer_core.timeline import Segment
+from ..viewer_core.viewmodel import END_COLOR, START_COLOR, TRACK_COLORS, TRACK_NAMES, LabelItem
 
 STATUS_TEXT = dict(pending="待判读", accepted="已接受", rejected="已拒绝", uncertain="不确定", covered="内部标签（无效）")
 SEIZURE_TEXT = dict(seizure="有发作（已有最终事件）", none="无发作（已审阅完成）", unknown="未知（尚未审阅完成）")
@@ -40,7 +44,7 @@ def parse_time(text: str) -> float | None:
     try:
         vals = [float(p) for p in parts]
     except ValueError:
-        raise LabelError(f"时间格式不对：{text}（用 时:分:秒.秒 或 秒）") from None
+        raise LabelError(f"时间格式不对：{text}（用 月-日 时:分:秒.秒，或 时:分:秒.秒）") from None
     t = 0.0
     for v in vals:
         t = t * 60 + v
@@ -71,15 +75,21 @@ class _Scan(QRunnable):
             self.signals.failed.emit(f"{type(e).__name__}: {e}")
 
 
+def single_group(store: LabelStore, rid: str = "rec") -> GroupLabels:
+    """One record on its own (offset 0)."""
+    return GroupLabels([(Segment(rid, "", store.duration, 0.0), store)])
+
+
 class LabelBackend(QObject):
     changed = pyqtSignal()
+    scanFinished = pyqtSignal()
 
-    def __init__(self, viewer, store: LabelStore, record_path: str = "", record_kind: str = "scalp", masks_path: str | None = None, cache_dir: str | Path = ".", operator: str = ""):
+    def __init__(self, viewer, store, record_path: str = "", record_kind: str = "scalp", masks_path: str | None = None, cache_dir: str | Path = ".", operator: str = "",
+                 records: list[dict] | None = None):
+        """``store``: a ``GroupLabels`` (with ``records``: [dict(id, path, kind, masks, cache)] for the detector scans) or one record's ``LabelStore`` (with its
+        path, masks and detector cache)."""
         super().__init__()
-        self.viewer, self.store = viewer, store
-        self.record_path, self.record_kind, self.masks_path = record_path, record_kind, masks_path
-        self.cache_dir = Path(cache_dir)
-        self.store.operator = operator
+        self.viewer = viewer
         self._selected: str = ""  # what the inspector shows (a candidate, a final event, or a plain doctor mark)
         self._line: str = ""  # the doctor mark that was clicked (highlighted in the list and on the waveform)
         self._only_view, self._search = False, ""
@@ -96,22 +106,87 @@ class LabelBackend(QObject):
         self._sig.cancelled.connect(self._on_scan_cancelled)
         self._flag = {"cancel": False}
         self._scanning, self._progress, self._scan_label = False, 0.0, ""
+        self._job_records: list[str] = []
         self._all_filter = "全部"
         self._detector, self._threshold, self._min_channels = "EventNet", 0.44, 0
-        self._scan = None  # (detector name, ScanResult)
+        self._scans: dict = {}  # record id -> ScanResult
+        self._dets: dict = {}
+        self.store, self.records = self._wrap(store, record_path, record_kind, masks_path, cache_dir, records)
+        self.store.operator = operator
         self._restore_scan()
         self._refresh()
 
-    def rebind(self, store: LabelStore, record_path: str, masks_path: str | None, cache_dir) -> None:
-        """Another record: its labels, its detector cache and masks."""
+    def _wrap(self, store, record_path, record_kind, masks_path, cache_dir, records):
+        if isinstance(store, GroupLabels):
+            return store, list(records or [])
+        segs = getattr(getattr(self.viewer.vm, "timeline", None), "segments", None) or []
+        rid = segs[0].id if len(segs) == 1 and segs[0].id else "rec"
+        group = single_group(store, rid)
+        return group, [dict(id=rid, path=record_path, kind=record_kind, masks=masks_path, cache=str(cache_dir))]
+
+    def rebind(self, store, record_path: str = "", masks_path: str | None = None, cache_dir=".", records: list[dict] | None = None, record_kind: str = "scalp") -> None:
+        """Other records (another work folder, new results): their labels, detector caches and masks."""
         operator = self.store.operator
-        self.store, self.record_path, self.masks_path, self.cache_dir = store, record_path, masks_path, Path(cache_dir)
+        self.store, self.records = self._wrap(store, record_path, record_kind, masks_path, cache_dir, records)
         self.store.operator = operator
         self._selected, self._line, self._message = "", "", ""
-        self._scan = None
+        self._scans = {}
         self._restore_scan()
         self._refresh()
         self.changed.emit()
+
+    @property
+    def cache_dir(self) -> Path:
+        return Path(self.records[0]["cache"]) if self.records else Path(".")
+
+    def set_masks(self, masks: dict) -> None:
+        """{record id: path of the masks (fitted.json)} after a new run."""
+        for r in self.records:
+            if r["id"] in masks:
+                r["masks"] = masks[r["id"]]
+
+    # ------------------------------------------------------------------ time on the clock
+    def _tl(self):
+        return self.viewer.vm.timeline
+
+    def _clock(self, t: float | None, date: bool = False) -> str:
+        """'HH:MM:SS.s' (with ``date``: 'MM-DD HH:MM:SS.s') of a timeline time; '+h:mm:ss' inside a record without a clock."""
+        if t is None:
+            return ""
+        try:
+            tl = self._tl()
+            text = tl.clock_text(float(t))
+            if len(text) > 11 and text[4] == "-":
+                return text[5:] if date else text[11:]
+            seg, rt = tl.locate(float(t))  # a record without a clock: the time inside it
+            return fmt_time(rt if seg is not None else t)
+        except Exception:  # pragma: no cover - defensive (a getter's data path)
+            return fmt_time(t)
+
+    def _parse(self, text: str, ref: float | None = None) -> float | None:
+        """A typed time -> timeline seconds: a clock time (on the day of ``ref`` when no date is given), '+h:mm:ss' inside the record of ``ref``, or plain seconds."""
+        text = text.strip()
+        if not text:
+            return None
+        tl = self._tl()
+        if text.startswith("+") or not any(s.start for s in tl.segments):  # a time inside the record of ``ref`` (records without a clock)
+            seg = tl.locate(ref)[0] if ref is not None else None
+            seg = seg or (tl.nearest(ref) if ref is not None else None) or (tl.segments[0] if tl.segments else None)
+            return (seg.offset if seg else 0.0) + parse_time(text.lstrip("+"))
+        if ":" in text:
+            if " " not in text and ref is not None:
+                d = tl.clock(ref)
+                if d is not None:
+                    for day in (d, d.replace(hour=0, minute=0, second=0, microsecond=0)):
+                        t = tl.find_clock(f"{day:%Y-%m-%d} {text}")
+                        if t is not None:
+                            return t
+            t = tl.find_clock(text)
+            if t is not None:
+                return t
+            parse_time(text.split()[-1])  # (a malformed time says so)
+            raise LabelError(f"没有记录覆盖时间“{text}”（用 月-日 时:分:秒.秒）")
+        return parse_time(text)
 
     # ------------------------------------------------------------------ snapshot
     def _refresh(self) -> None:
@@ -120,53 +195,55 @@ class LabelBackend(QObject):
             q = st.queue(TRACK_FILTERS[self._filter], self._sort, include_judged=False)
             items = st.track_items()
             cand = st.candidate_items() + st.final_items()
-            sel = next((i for i in cand if i["id"] == self._selected), None) or next((i for i in items if i["id"] == self._selected), None)
+            lines_all = st.line_items("list")
+            sel = next((i for i in cand if i["id"] == self._selected), None) or next((i for i in items + lines_all if i["id"] == self._selected), None)
+            done, total = st.review_counts()
             self._snap = dict(
                 queue=[self._row(i) for i in q], selected=self._row(sel) if sel else {}, pending=len(st.pending()), status=SEIZURE_TEXT[st.seizure_status()],
-                finals=[self._row(i) for i in items if i["track"] == "final"], audit=[dict(at=e["at"][11:19], who=e["operator"], text=e["summary"] or e["action"], blind=not e["model_visible"])
-                                                                                      for e in reversed(st.audit()[-40:])],
+                reviewed=dict(done=done, total=total),
+                finals=[self._row(i) for i in st.final_items()],
+                audit=[dict(at=e["at"][5:16].replace("T", " "), who=e["operator"], text=(f"{e['record']} " if total > 1 else "") + (e["summary"] or e["action"]), blind=not e["model_visible"])
+                       for e in reversed(st.audit()[-40:])],
                 review=st.review_complete, blind=st.blind, auto=dict(st.model_auto), can_undo=st.can_undo, can_redo=st.can_redo,
-                categories=st.categories(), lines_all=st.line_items(), auto_all=st.auto_items(), table_all=st.all_items())
+                categories=st.categories(), lines_all=lines_all, auto_all=st.auto_items(), table_all=st.all_items())
             self._sync_viewer(items)
             self._lines()
         except Exception as e:  # pragma: no cover - defensive: never raise from a getter's data path
+            import traceback
+            traceback.print_exc()
             self._message = f"刷新失败：{type(e).__name__}: {e}"
 
     def _lines(self) -> None:
-        """The doctor list: visible categories, optionally only the marks inside the left pane's view, optionally filtered by text."""
+        """The doctor list: ticked categories, optionally only the marks inside the left pane's view, optionally filtered by text."""
         vp = self.viewer.vm.vp(0)
         needle = self._search.strip().lower()
+
+        def keep(t, text, cat, rec=""):
+            if self._only_view and not (vp.t0 <= t <= vp.t1):
+                return False
+            return not needle or needle in text.lower() or needle in str(cat).lower() or needle in rec.lower() or needle in self._clock(t)
+
         rows = []
         for i in self._snap.get("lines_all", []):
-            if self._only_view and not (vp.t0 <= i["start"] <= vp.t1):
-                continue
-            if needle and needle not in i["text"].lower() and needle not in i["categoryName"].lower():
-                continue
-            rows.append(dict(self._row(i), selected=i["id"] == self._line))
+            if keep(i["start"], i["text"], i["categoryName"], i.get("record", "")):
+                rows.append(dict(self._row(i), selected=i["id"] == self._line))
         self._snap["lines"] = rows
         self._snap["line_index"] = next((k for k, r in enumerate(rows) if r["selected"]), -1)
-        # the right column: the model's labels that are on the waveform (same filters)
-        auto = []
+        auto = []  # the right column: the model's labels
         for i in self._snap.get("auto_all", []):
             t = i["start"] if i["start"] is not None else i["end"]
-            if self._only_view and not (vp.t0 <= t <= vp.t1):
-                continue
-            if needle and needle not in i["text"].lower() and needle not in str(i.get("categoryName", "")).lower():
-                continue
-            auto.append(dict(self._row(i), selected=i["id"] in (self._line, self._selected)))
+            if keep(t, i["text"], i.get("categoryName", ""), i.get("record", "")):
+                auto.append(dict(self._row(i), selected=i["id"] in (self._line, self._selected)))
         self._snap["auto_col"] = auto
-        # the table of all labels (doctor and automatic), filtered by source, text and the view
-        table = []
+        table = []  # all labels (doctor and automatic), filtered by source, text and the view
         want = ALL_FILTERS[self._all_filter]
         for r in self._snap.get("table_all", []):
             if want and r["source"] != want:
                 continue
             t = r["start"] if r["start"] is not None else r["end"]
-            if self._only_view and not (vp.t0 <= t <= vp.t1):
+            if not keep(t, r["text"], r["categoryName"], r.get("record", "")):
                 continue
-            if needle and needle not in r["text"].lower() and needle not in r["categoryName"].lower():
-                continue
-            table.append(dict(r, time=t, timeText=fmt_time(t), sourceName="医生" if r["source"] == "doctor" else "自动", selected=r["id"] in (self._line, self._selected),
+            table.append(dict(r, time=t, timeText=self._clock(t), sourceName="医生" if r["source"] == "doctor" else "自动", selected=r["id"] in (self._line, self._selected),
                               scoreText="" if r["score"] is None else f"{r['score']:.2f}"))
         self._snap["table"] = table
 
@@ -179,18 +256,17 @@ class LabelBackend(QObject):
         s, e = i["start"], i["end"]
         t = i["start"] if i["start"] is not None else i["end"]
         if i["kind"] == "line":
-            label = f"{fmt_time(t)}  {i['text']}"
-        else:
-            label = (f"{fmt_time(s)} – {fmt_time(e)}" if i["kind"] == "span" else f"起 {fmt_time(s)}" if i["kind"] == "start" else f"止 {fmt_time(e)}")
+            label = f"{self._clock(t)}  {i['text']}"
+        else:  # (the date with the first time: a timeline may span days)
+            label = (f"{self._clock(s, True)} – {self._clock(e)}" if i["kind"] == "span" else f"起 {self._clock(s, True)}" if i["kind"] == "start" else f"止 {self._clock(e, True)}")
         return dict(id=i["id"], track=i["track"], trackName=TRACK_NAMES.get(i["track"], i["track"]), color=i.get("color") or TRACK_COLORS.get(i["track"], "#667789"), kind=i["kind"],
-                    startText=fmt_time(s), endText=fmt_time(e), time=t, timeText=fmt_time(t), label=label, status=i["status"], statusText=STATUS_TEXT.get(i["status"], i["status"]),
+                    startText=self._clock(s, date=True), endText=self._clock(e, date=True), startT=-1.0 if s is None else float(s), endT=-1.0 if e is None else float(e),
+                    time=t, timeText=self._clock(t), label=label, status=i["status"], statusText=STATUS_TEXT.get(i["status"], i["status"]),
                     score=-1.0 if i.get("score") is None else float(i["score"]), text=i.get("text", ""), channels=len(i.get("channels", [])), uncertain=bool(i.get("uncertain")),
                     badge=i.get("badge", ""), editable=bool(i.get("editable")), judgeable=i["track"] != "final" and i["status"] != "info", category=i.get("category", ""),
-                    categoryName=i.get("categoryName", ""), candidate=bool(i.get("candidate")))
+                    categoryName=i.get("categoryName", ""), candidate=bool(i.get("candidate")), record=i.get("record", ""), onWave=bool(i.get("onWave", True)))
 
     def _sync_viewer(self, items: list[dict]) -> None:
-        if self.viewer.scope == "timeline":  # the timeline shows the marks of every record: this record's store does not overwrite them
-            return
         labs = []
         for i in items:
             s, e = i["start"], i["end"]
@@ -285,6 +361,10 @@ class LabelBackend(QObject):
     def status(self):
         return self._g("status", "")
 
+    @pyqtProperty("QVariantMap", notify=changed)
+    def reviewed(self):
+        return self._g("reviewed", dict(done=0, total=0))
+
     @pyqtProperty(str, notify=changed)
     def message(self):
         return self._message
@@ -343,10 +423,24 @@ class LabelBackend(QObject):
 
     @pyqtProperty(str, notify=changed)
     def scanInfo(self):
-        if self._scan is None:
+        if not self._scans:
             return "还没有模型扫描结果"
-        name, res = self._scan
-        return f"{name} · 范围 {fmt_time(res.meta['range'][0])}–{fmt_time(res.meta['range'][1])} · 原始检测 {len(res.detections)} · 当前事件 {len(self.store.model_candidates)}"
+        n = len(self.records)
+        raw = sum(len(s.detections) for s in self._scans.values())
+        name = next(iter(self._scans.values())).meta.get("detector", self._detector)
+        if n == 1:
+            res = next(iter(self._scans.values()))
+            span = f" · 范围 {self._clock(res.meta['range'][0])}–{self._clock(res.meta['range'][1])}" if res.meta.get("range") else ""
+            return f"{name}{span} · 原始检测 {raw} · 当前事件 {len(self.store.model_candidates)}"
+        return f"{name} · 已扫描 {len(self._scans)}/{n} 个记录 · 原始检测 {raw} · 当前事件 {len(self.store.model_candidates)}"
+
+    @pyqtProperty(int, notify=changed)
+    def scannedRecords(self):
+        return len(self._scans)
+
+    @pyqtProperty(int, notify=changed)
+    def recordCount(self):
+        return len(self.records)
 
     @pyqtProperty(str, notify=changed)
     def operatorName(self):
@@ -358,7 +452,7 @@ class LabelBackend(QObject):
         self.changed.emit()
 
     def _focus(self, t: float) -> None:
-        """Centre the view on t; when the view is wider than two minutes (the whole record, typically) zoom in to two minutes so that the mark can be seen."""
+        """Centre the view on t; when the view is wider than two minutes (a whole record, typically) zoom in to two minutes so that the mark can be seen."""
         vm = self.viewer.vm
         vm.jump_to(t, span=min(vm.vp(0).span, 120.0))
 
@@ -375,11 +469,10 @@ class LabelBackend(QObject):
         self._changed()
 
     @pyqtSlot(str)
-    @record_only("选标记")
     def select(self, cid):
         """Select by id (a click on a lane mark, a list row, a queue row): a mark that belongs to a candidate selects the candidate."""
         owner = self.store.candidate_for_line(cid)
-        self._line = cid if any(i["id"] == cid for i in self._snap.get("lines_all", [])) else ""
+        self._line = cid if any(i["id"] == cid for i in self._snap.get("lines_all", []) + self.store.line_items("wave")) else ""
         self._selected = owner or cid
         self._changed()
 
@@ -399,9 +492,8 @@ class LabelBackend(QObject):
             self.changed.emit()
 
     @pyqtSlot(str, bool)
-    @record_only("放进/移出标签栏")
     def setMarkShown(self, mid, shown):
-        """Put a label of the table into its column (it is drawn on the waveform) or take it out. Display only."""
+        """Draw a label of the table on the waveform or take it away. Display only."""
         try:
             self.store.set_mark_view(mid, show=shown)
         except LabelError as e:
@@ -409,9 +501,8 @@ class LabelBackend(QObject):
         self._changed()
 
     @pyqtSlot(str, str)
-    @record_only("改标签颜色")
     def setMarkCategory(self, mid, category):
-        """Give a label's line the colour of a category ("" = its own again). Display only."""
+        """Give a label's line the colour of a category ("" = its own again). Display only (a doctor line made a seizure start / end is drawn on the waveform)."""
         try:
             self.store.set_mark_view(mid, category=category)
         except LabelError as e:
@@ -419,7 +510,6 @@ class LabelBackend(QObject):
         self._changed()
 
     @pyqtSlot(str)
-    @record_only("跳到标签")
     def jumpToMark(self, mid):
         """A click on a row of the table or of the automatic column: cursor on it, brought to the middle of the view, selected."""
         row = next((r for r in self._g("table", []) + self._g("auto_col", []) if r["id"] == mid), None)
@@ -441,7 +531,6 @@ class LabelBackend(QObject):
         self._changed()
 
     @pyqtSlot(str)
-    @record_only("跳到标记")
     def jumpToLine(self, cid):
         """A click on a list row: select, put the cursor on the mark and bring it to the middle of the view (the zoom stays)."""
         row = next((r for r in self._g("lines", []) if r["id"] == cid), None)
@@ -452,7 +541,6 @@ class LabelBackend(QObject):
         self.select(cid)
 
     @pyqtSlot(int)
-    @record_only("跳到标记")
     def nextLine(self, direction):
         rows = self._g("lines", [])
         if not rows:
@@ -467,7 +555,6 @@ class LabelBackend(QObject):
         self.jumpToLine(pool[0]["id"])
 
     @pyqtSlot(int)
-    @record_only("选标记")
     def selectNext(self, direction):
         vm = self.viewer.vm
         cur = self._g("selected", {}).get("time") if self._selected else None
@@ -480,7 +567,6 @@ class LabelBackend(QObject):
         self.select(nxt["id"])
 
     @pyqtSlot(str)
-    @record_only("跳到候选")
     def jumpTo(self, cid):
         row = next((r for r in self._g("queue", []) + self._g("finals", []) + self._g("lines", []) if r["id"] == cid), None)
         if row:
@@ -489,87 +575,87 @@ class LabelBackend(QObject):
 
     # ------------------------------------------------------------------ judging
     @pyqtSlot(str, str, str)
-    @record_only("判读")
     def accept(self, start_text, end_text, note):
         def go():
             sel = self._selected
             c = self.store.candidate(sel)
-            s = parse_time(start_text) if start_text.strip() else c.start
-            e = parse_time(end_text) if end_text.strip() else c.end
+            s = self._parse(start_text, c.time) if start_text.strip() else c.start
+            e = self._parse(end_text, c.time) if end_text.strip() else c.end
             self.store.accept(sel, s, e, note)
 
         self._guard(go, "已接受为最终事件")
 
     @pyqtSlot(str)
-    @record_only("判读")
     def reject(self, note):
         self._guard(lambda: self.store.reject(self._selected, note), "已拒绝")
 
     @pyqtSlot(str)
-    @record_only("判读")
     def markUncertain(self, note):
         self._guard(lambda: self.store.mark_uncertain(self._selected, note), "标为不确定")
 
     @pyqtSlot()
-    @record_only("判读")
     def resetSelected(self):
         self._guard(lambda: self.store.reset(self._selected), "已恢复为待判读")
 
     @pyqtSlot(str)
-    @record_only("撤销判读")
     def revoke(self, fid):
         self._guard(lambda: self.store.revoke(fid), "已撤销这条最终事件")
 
+    def _edit(self, sel: str, s: float | None, e: float | None) -> None:
+        if self.store.is_final(sel):
+            self.store.edit_final(sel, s, e)
+        else:
+            self.store.edit_draft(sel, s, e)
+
     @pyqtSlot(str, str)
-    @record_only("改标签")
     def editSelected(self, start_text, end_text):
-        """Set the boundaries of the selected editable item (a manual draft or a final event)."""
+        """Set the boundaries of the selected editable item (a manual draft or a final event) from typed clock times."""
+        row = self._g("selected", {})
+        ref = row.get("time") if row else None
+
         def go():
-            sel = self._selected
-            s, e = parse_time(start_text), parse_time(end_text)
-            if sel in self.store.state["finals"]:
-                self.store.edit_final(sel, s, e)
-            else:
-                self.store.edit_draft(sel, s, e)
+            self._edit(self._selected, self._parse(start_text, ref), self._parse(end_text, ref))
 
         self._guard(go, "已修改边界")
 
+    def _bounds(self) -> tuple[dict, float | None, float | None] | None:
+        row = self._g("selected", {})
+        if not row or not row.get("editable"):
+            self._changed("只有“人工”草稿和“最终”事件可以修改边界")
+            return None
+        s = row["startT"] if row["startT"] >= 0 else None
+        e = row["endT"] if row["endT"] >= 0 else None
+        return row, s, e
+
     @pyqtSlot(str)
-    @record_only("改标签边界")
     def setBoundaryToCursor(self, which):
         vm = self.viewer.vm
         if vm.cursor is None:
             self._changed("先在波形上点一下放置游标")
             return
-        row = self._g("selected", {})
-        if not row or not row.get("editable"):
-            self._changed("只有“人工”草稿和“最终”事件可以修改边界")
+        got = self._bounds()
+        if got is None:
             return
-        s = parse_time(row["startText"]) if row["startText"] else None
-        e = parse_time(row["endText"]) if row["endText"] else None
+        _, s, e = got
         if which == "start":
             s = vm.cursor
         else:
             e = vm.cursor
-        self.editSelected("" if s is None else str(s), "" if e is None else str(e))
+        self._guard(lambda: self._edit(self._selected, s, e), "已修改边界")
 
     @pyqtSlot(str, float)
-    @record_only("改标签边界")
     def nudge(self, which, delta):
-        row = self._g("selected", {})
-        if not row or not row.get("editable"):
-            self._changed("只有“人工”草稿和“最终”事件可以修改边界")
+        got = self._bounds()
+        if got is None:
             return
-        s = parse_time(row["startText"]) if row["startText"] else None
-        e = parse_time(row["endText"]) if row["endText"] else None
+        _, s, e = got
         if which == "start" and s is not None:
             s += delta
         elif which == "end" and e is not None:
             e += delta
-        self.editSelected("" if s is None else str(s), "" if e is None else str(e))
+        self._guard(lambda: self._edit(self._selected, s, e), "已修改边界")
 
     @pyqtSlot(str, float, float, int)
-    @record_only("改标签边界")
     def dragBoundary(self, which, dx_px, width_px, pane):
         """A handle of the selected block was dragged by dx pixels in a pane of the given width."""
         row = self._g("selected", {})
@@ -580,73 +666,75 @@ class LabelBackend(QObject):
 
     # ------------------------------------------------------------------ the person's own annotations
     @pyqtSlot()
-    @record_only("起草标签", then="draft")
     def draftFromSelection(self):
         sel = self.viewer.vm.selection
         if sel is None or sel[1] - sel[0] < 0.2:
-            self._changed("在“标注”模式下拖出一段时间")
+            self._changed("在“判读”页打开“框选一段”后，在波形上拖出一段时间")
             return
 
         def go():
-            cid = self.store.create_draft(sel[0], sel[1])
-            self._selected = cid
+            self._selected = self.store.create_draft(sel[0], sel[1])
             self.viewer.vm.set_selection(None)
+            self.viewer.selectionChanged.emit()
 
         self._guard(go, "已创建人工草稿（在下方接受或继续修改）")
 
+    def _open_start(self, t: float):
+        """The latest pending start-only draft before ``t`` in the same record (a click / an E key completes it)."""
+        rid = self.store.record_at(t)
+        open_ = [c for c in self.store.draft_candidates() if c.end is None and c.start is not None and c.start < t and self.store.status_of(c.id) == "pending"
+                 and rid is not None and self.store.record_of(c.id) == rid]
+        return max(open_, key=lambda c: c.start) if open_ else None
+
     @pyqtSlot(str)
-    @record_only("标记起止点")
     def flagAtCursor(self, role):
-        """S / E keys: a start flag at the cursor; an end key completes the latest start-only draft or makes an end-only flag."""
+        """S / E keys: a start flag at the cursor; an end key completes the latest start-only draft (of the same record) or makes an end-only flag."""
         vm = self.viewer.vm
         if vm.cursor is None:
             self._changed("先在波形上点一下放置游标")
             return
+        t = vm.cursor
 
         def go():
             if role == "start":
-                self._selected = self.store.create_draft(vm.cursor, None, "S")
+                self._selected = self.store.create_draft(t, None, "S")
             else:
-                open_ = [c for c in self.store.draft_candidates() if c.end is None and c.start is not None and c.start < vm.cursor and self.store.status_of(c.id) == "pending"]
-                if open_:
-                    d = max(open_, key=lambda c: c.start)
-                    self.store.edit_draft(d.id, d.start, vm.cursor)
+                d = self._open_start(t)
+                if d is not None:
+                    self.store.edit_draft(d.id, d.start, t)
                     self._selected = d.id
                 else:
-                    self._selected = self.store.create_draft(None, vm.cursor, "E")
+                    self._selected = self.store.create_draft(None, t, "E")
 
         self._guard(go, "已放置标记")
 
     @pyqtSlot()
-    @record_only("标开始/结束线", then="line")
     def markLine(self):
-        """A click in the lines mode: the first puts the start line, the next (after it) the end line; an open start line before the cursor takes the click as its end."""
+        """A click in the lines mode: the first puts the start line, the next (after it, in the same record) the end line."""
         vm = self.viewer.vm
         if vm.cursor is None:
             return
-        open_ = [c for c in self.store.draft_candidates() if c.end is None and c.start is not None and c.start < vm.cursor and self.store.status_of(c.id) == "pending"]
-        self.flagAtCursor("end" if open_ else "start")
+        self.flagAtCursor("end" if self._open_start(vm.cursor) is not None else "start")
 
     @pyqtSlot()
-    @record_only("删草稿")
     def deleteDraft(self):
         self._guard(lambda: self.store.delete_draft(self._selected), "已删除草稿")
 
     @pyqtSlot()
-    @record_only("配对")
     def pairWithNextEnd(self):
-        """Pair the selected start candidate with the nearest following unpaired end candidate."""
+        """Pair the selected start candidate with the nearest following unpaired end candidate of the same record."""
         def go():
             a = self.store.candidate(self._selected)
-            ends = [c for c in self.store.all_candidates() if c.start is None and c.end is not None and c.end > (a.start or 0) and self.store.status_of(c.id) == "pending"]
+            rid = a.id.split("|", 1)[0]
+            ends = [c for c in self.store.all_candidates() if c.start is None and c.end is not None and c.end > (a.start or 0) and self.store.status_of(c.id) == "pending"
+                    and c.id.split("|", 1)[0] == rid]
             if not ends:
-                raise LabelError("后面没有可配对的终点标签")
+                raise LabelError("这个记录里后面没有可配对的终点标签")
             self.store.pair(a.id, min(ends, key=lambda c: c.end).id)
 
         self._guard(go, "已手动配对")
 
     @pyqtSlot(str)
-    @record_only("解除配对")
     def unpair(self, fid):
         self._guard(lambda: self.store.unpair(fid), "已取消配对（拆成单起点和单终点）")
 
@@ -657,7 +745,7 @@ class LabelBackend(QObject):
 
     @pyqtSlot(bool)
     def setReviewComplete(self, on):
-        self._guard(self.store.mark_review_complete if on else self.store.clear_review, "已标记审阅完成" if on else "已取消审阅完成")
+        self._guard(self.store.mark_review_complete if on else self.store.clear_review, "已标记审阅完成（全部记录）" if on else "已取消审阅完成")
 
     @pyqtSlot(bool, float)
     def setModelAuto(self, enabled, threshold):
@@ -670,7 +758,6 @@ class LabelBackend(QObject):
         self._guard(go)
 
     @pyqtSlot()
-    @record_only("撤销")
     def undo(self):
         try:
             what = self.store.undo()
@@ -679,7 +766,6 @@ class LabelBackend(QObject):
             self._changed(str(e))
 
     @pyqtSlot()
-    @record_only("重做")
     def redo(self):
         try:
             what = self.store.redo()
@@ -706,21 +792,34 @@ class LabelBackend(QObject):
         self._min_channels = max(0, int(n))
         self._apply_scan()
 
+    def _job_record(self, r: dict, a: float = 0.0, b: float | None = None) -> dict:
+        return dict(id=r["id"], record=r["path"], kind=r.get("kind", "scalp"), masks=r.get("masks"), cache=str(r["cache"]), a=a, b=b)
+
     @pyqtSlot(str)
-    @record_only("模型扫描")
     def startScan(self, scope):
-        """scope: 'all' (the whole record) or 'selection' (the box selection in the viewer, with the detector's own context)."""
+        """scope: 'all' (every record, whole length; the model is loaded once) or 'selection' (the box selection in the viewer, inside one record, with the detector's
+        own context)."""
         if self._scanning:
             return
-        a, b = 0.0, None
+        if not self.records:
+            self._changed("没有可扫描的记录")
+            return
         if scope == "selection":
             sel = self.viewer.vm.selection
             if sel is None:
-                self._changed("先在“分析/框选”模式下框选一段")
+                self._changed("先框选一段（判读页“框选一段”或分析页）")
                 return
-            a, b = max(0.0, sel[0] - 30.0), min(self.viewer.vm.duration, sel[1] + 30.0)
-        job = dict(detector=self._detector, params={}, record=self.record_path, kind=self.record_kind, masks=self.masks_path, a=a, b=b, cache=str(self.cache_dir),
-                   chunk_s=1200.0 if scope == "all" else 3600.0)
+            seg = self._tl().locate((sel[0] + sel[1]) / 2)[0]
+            r = next((r for r in self.records if seg is not None and r["id"] == seg.id), None) or (self.records[0] if len(self.records) == 1 else None)
+            if r is None:
+                self._changed("选区落在记录之间的间隔里")
+                return
+            off = seg.offset if seg is not None else 0.0
+            a, b = max(0.0, sel[0] - off - 30.0), min(seg.duration if seg is not None else self.viewer.vm.duration, sel[1] - off + 30.0)
+            job = dict(detector=self._detector, params={}, chunk_s=3600.0, records=[self._job_record(r, a, b)])
+        else:
+            job = dict(detector=self._detector, params={}, chunk_s=1200.0, records=[self._job_record(r) for r in self.records])
+        self._job_records = [r["id"] for r in job["records"]]
         self._scanning, self._progress, self._scan_label = True, 0.0, "启动检测环境…"
         self._flag["cancel"] = False
         self._message = ""
@@ -730,7 +829,7 @@ class LabelBackend(QObject):
     @pyqtSlot()
     def cancelScan(self):
         self._flag["cancel"] = True
-        self._scan_label = "正在取消…（已完成的分块会保留，下次继续）"
+        self._scan_label = "正在取消…（已完成的记录和分块会保留，下次继续）"
         self.changed.emit()
 
     def _on_progress(self, f, label):
@@ -739,47 +838,77 @@ class LabelBackend(QObject):
 
     def _on_scan_done(self, res):
         self._scanning = False
-        scan = load_cached(res["folder"])
-        if scan is None:
-            self._changed("扫描结果不完整")
-            return
-        self._scan = (scan.meta["detector"], scan)
-        self._detector = scan.meta["detector"]
-        (self.cache_dir / "last_scan.json").write_text(json.dumps(dict(folder=res["folder"], threshold=self._threshold, min_channels=self._min_channels)), encoding="utf-8")
-        self._apply_scan(f"扫描完成：{len(scan.detections)} 个原始检测。拖动阈值可实时更新，不需要重算")
+        results = res.get("results") if "results" in res else [dict(id=self._job_records[0] if self._job_records else "", folder=res.get("folder"))]
+        got = 0
+        for r in results:
+            scan = load_cached(r["folder"]) if r.get("folder") else None
+            rec = next((x for x in self.records if x["id"] == r["id"]), None)
+            if scan is None or rec is None:
+                continue
+            self._scans[r["id"]] = scan
+            self._detector = scan.meta["detector"]
+            got += 1
+            try:
+                Path(rec["cache"]).mkdir(parents=True, exist_ok=True)
+                (Path(rec["cache"]) / "last_scan.json").write_text(json.dumps(dict(folder=str(r["folder"]), threshold=self._threshold, min_channels=self._min_channels)), encoding="utf-8")
+            except OSError:
+                pass
+        failed = res.get("failed") or []
+        raw = sum(len(self._scans[r["id"]].detections) for r in results if r.get("id") in self._scans)
+        note = f"；{len(failed)} 个记录失败（{'；'.join(f['id'] + ' ' + f['error'][:60] for f in failed[:3])}）" if failed else ""
+        self._apply_scan(f"扫描完成：{got} 个记录，{raw} 个原始检测{note}。拖动阈值可实时更新，不需要重算")
+        if self.store.model_auto.get("enabled"):
+            try:
+                made = self.store.apply_model_auto()
+                if made:
+                    self._changed(self._message + f"；模型自动判别 {len(made)} 个事件")
+            except LabelError as e:
+                self._changed(str(e))
+        self.scanFinished.emit()
 
     def _on_scan_failed(self, msg):
         self._scanning = False
         self._changed("扫描失败：" + msg)
+        self.scanFinished.emit()
 
     def _on_scan_cancelled(self):
         self._scanning = False
-        self._changed("扫描已取消")
+        self._changed("扫描已取消（已完成的记录会保留，再点一次继续）")
+        self.scanFinished.emit()
+
+    def _detector_for(self, name: str):
+        if name not in self._dets:
+            self._dets[name] = registry.make_detector(name)
+        return self._dets[name]
 
     def _apply_scan(self, message: str = "") -> None:
-        if self._scan is None:
-            self._changed(message)
-            return
-        name, res = self._scan
-        det = registry.make_detector(name)
-        events = res.events(det, self._threshold, self._min_channels)
-        cands = registry.to_candidates(det, events, self._threshold, res.meta.get("weights_hash", ""))
-        self.store.set_model_candidates(cands, dict(res.meta))
+        for rid, res in self._scans.items():
+            det = self._detector_for(res.meta["detector"])
+            events = res.events(det, self._threshold, self._min_channels)
+            self.store.set_model_candidates(rid, registry.to_candidates(det, events, self._threshold, res.meta.get("weights_hash", "")), dict(res.meta))
         self._changed(message)
 
     def _restore_scan(self) -> None:
-        p = self.cache_dir / "last_scan.json"
-        try:
-            if p.exists():
-                d = json.loads(p.read_text(encoding="utf-8"))
-                scan = load_cached(d["folder"])
-                if scan:
-                    self._scan, self._detector = (scan.meta["detector"], scan), scan.meta["detector"]
-                    self._threshold, self._min_channels = d.get("threshold", self._threshold), d.get("min_channels", 0)
-                    det = registry.make_detector(self._detector)
-                    self.store.set_model_candidates(registry.to_candidates(det, scan.events(det, self._threshold, self._min_channels), self._threshold, scan.meta.get("weights_hash", "")), dict(scan.meta))
-        except Exception:  # a damaged pointer must not stop the application
-            self._scan = None
+        for r in self.records:
+            p = Path(r["cache"]) / "last_scan.json"
+            try:
+                if p.exists():
+                    d = json.loads(p.read_text(encoding="utf-8"))
+                    scan = load_cached(d["folder"])
+                    if scan:
+                        self._scans[r["id"]] = scan
+                        self._detector = scan.meta["detector"]
+                        self._threshold, self._min_channels = d.get("threshold", self._threshold), d.get("min_channels", 0)
+            except Exception:  # a damaged pointer must not stop the application
+                continue
+        if self._scans:
+            try:
+                for rid, scan in self._scans.items():
+                    det = self._detector_for(scan.meta["detector"])
+                    self.store.set_model_candidates(rid, registry.to_candidates(det, scan.events(det, self._threshold, self._min_channels), self._threshold, scan.meta.get("weights_hash", "")),
+                                                    dict(scan.meta))
+            except Exception:
+                self._scans = {}
 
     def wait_idle(self, timeout_ms: int = 600000) -> bool:
         return self._pool.waitForDone(timeout_ms)

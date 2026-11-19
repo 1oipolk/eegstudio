@@ -30,6 +30,14 @@ Rectangle {
                 }
             }
             Row { anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; spacing: 6
+                // the detector over every record: after a run (a switch kept with the work folder), or now
+                Row { spacing: 2; anchors.verticalCenter: parent.verticalCenter
+                    CheckBox { id: autoDetectBox; objectName: "autoDetectBox"; implicitHeight: 26; topPadding: 0; bottomPadding: 0; leftPadding: 0; rightPadding: 0; checked: prep.autoDetect
+                        ToolTip.visible: hovered; ToolTip.delay: 500; ToolTip.text: "全部运行结束后，用自动模型（判读页选的检测器，默认 EventNet）扫描每个记录的全段；结果是候选，在判读页审"
+                        onToggled: { prep.setAutoDetect(checked); checked = Qt.binding(function() { return prep.autoDetect }) } }
+                    Text { anchors.verticalCenter: parent.verticalCenter; text: "处理完自动全段判别"; font.pixelSize: 12; color: "white"
+                        MouseArea { anchors.fill: parent; onClicked: prep.setAutoDetect(!prep.autoDetect) } } }
+                CB { objectName: "scanNowButton"; text: labels.scanning ? "判别中 " + Math.round(labels.scanProgress * 100) + " %" : "现在全段判别"; enabled: !labels.scanning && prep.state !== "none"; onClicked: prep.scanNow() }
                 CB { objectName: "paramsMenuButton"; text: "参数 ▾"; enabled: !prep.running; onClicked: paramMenu.popup() }
                 CB { objectName: "runButton"; text: prep.running ? "处理中…" : prep.state === "fresh" ? "全部自动运行（重新）" : "全部自动运行"; enabled: prep.canRun && !prep.previewing; onClicked: prep.run() }
                 CB { objectName: "cancelButton"; text: "取消"; visible: prep.running; onClicked: prep.cancel() }
@@ -39,6 +47,12 @@ Rectangle {
             Rectangle { visible: prep.running; width: parent.width * prep.progress; height: parent.height; color: "#cfe8d8" }
             Text { objectName: "messageText"; x: 8; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 12; color: "#243746"
                 text: prep.running ? Math.round(prep.progress * 100) + " %  " + prep.progressLabel : prep.message } }
+        // the detector's progress (it runs after the processing, or when asked)
+        Rectangle { objectName: "prepScanBar"; Layout.fillWidth: true; Layout.preferredHeight: labels.scanning ? 22 : 0; visible: labels.scanning; color: "#eef2f8"
+            Rectangle { width: parent.width * labels.scanProgress; height: parent.height; color: "#cfe0f2" }
+            Text { x: 8; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 80; elide: Text.ElideRight; font.pixelSize: 12; color: "#243746"
+                text: "自动全段判别 " + Math.round(labels.scanProgress * 100) + " %  " + labels.scanLabel }
+            Button { anchors.right: parent.right; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter; text: "取消"; font.pixelSize: 11; implicitHeight: 20; onClicked: labels.cancelScan() } }
         Text { Layout.fillWidth: true; Layout.margins: 8; Layout.bottomMargin: 2; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#6b7a89"
             text: "勾选要做的步骤（方框＝做/跳过）。可以一步一步：选一步→预览（在检查页看它和上一步的对比，参数边看边调）→确认；也可以直接“全部自动运行”。所有记录一起处理。" }
         Flickable { id: flick; objectName: "prepFlick"; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; contentWidth: width; contentHeight: wb.height + 30

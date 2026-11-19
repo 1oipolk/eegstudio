@@ -23,7 +23,21 @@ sys.path.insert(0, str(ROOT / "spikes"))
 from eegstudio.ui import wave_item  # noqa: E402,F401
 from eegstudio.ui.app import open_app  # noqa: E402
 import e2e12_check as h  # noqa: E402
-from e2e13_check import drag, wheel  # noqa: E402
+
+
+def drag(view, p0, p1, steps=8):
+    from PyQt6.QtCore import QEvent, QPointF
+    h.send_mouse(view, QEvent.Type.MouseButtonPress, p0, True)
+    for k in range(1, steps + 1):
+        h.send_mouse(view, QEvent.Type.MouseMove, QPointF(p0.x() + (p1.x() - p0.x()) * k / steps, p0.y() + (p1.y() - p0.y()) * k / steps), True)
+    h.send_mouse(view, QEvent.Type.MouseButtonRelease, p1, False)
+
+
+def wheel(view, p, dy):
+    from PyQt6.QtCore import QCoreApplication, QPoint, Qt
+    from PyQt6.QtGui import QWheelEvent
+    QCoreApplication.sendEvent(view, QWheelEvent(p, p, QPoint(0, 0), QPoint(0, dy), Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
+
 
 W1 = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(r"D:/Projects/Motion/Epilepsy/d-example/eegstudio/w1")
 OUT = ROOT / "out"
