@@ -349,3 +349,18 @@ def test_quick_row_height_interactions(vm):
     assert vm.row_px == 18.0  # never thinner than MIN_ROW_PX
     vm.set_row_height(None)
     assert vm.render(400, 570).panes[0].row_h == 30.0
+
+
+def test_a_rebuilt_state_inherits_the_view_of_the_one_it_replaces(vm):
+    raw = tones()
+    srcs = {"S0": ArraySource("S0", "原始", CH, FS_A, raw), "S3": ArraySource("S3", "高通", CH, FS_A, raw * 0.9)}
+    new = ViewModel(srcs, CH, 60.0)
+    vm.split.set_range("left", 12.0, 18.0)
+    vm.split.set_cursor("left", 15.0)
+    vm.resize_rows(30.0)
+    vm.set_mode("overlay")
+    vm.toggle_hidden("Cz")
+    new.inherit_view(vm)
+    assert (new.split.left.t0, new.split.left.t1) == (12.0, 18.0) and new.split.cursor["left"] == 15.0
+    assert new.row_px == vm.row_px and new.hidden == {"Cz"} and new.mode == "overlay"
+    assert new.pane_keys == ["S0", "S3"]  # the old state showed S7, which does not exist here: the defaults of the new state stay

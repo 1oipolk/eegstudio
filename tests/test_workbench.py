@@ -1,0 +1,97 @@
+"""Step-by-step preprocessing without a window: the stored quality check and ASR calibration of the working parameters, their invalidation,
+per-step confirmations that follow the parameters, and the final run that reuses the reviewed quality check."""
+import pytest
+
+from eegstudio.pipeline import cards, session as session_module
+from eegstudio.pipeline.session import Cancelled, PrepSession
+from test_session import FakeRecord
+
+
+@pytest.fixture()
+def s(tmp_path):
+    return PrepSession(FakeRecord(), tmp_path / "work")
+
+
+def test_nothing_is_ready_before_the_quality_check_ran(s):
+    assert s.work_status() == dict(qc="none", asr="off", ready=False) and not s.work_ready() and s.working_fitted() is None
+    assert s.ensure_working(allow_qc=False) is False and s.stored_qc() is None  # an automatic refresh never starts the long scan
+
+
+def test_ensure_working_stores_the_qc_and_gives_a_fitted_state(s, tmp_path):
+    assert s.ensure_working() is True
+    f = s.working_fitted()
+    assert f is not None and f.names == s.names and f.config == s.cfg and f.asr is None
+    assert (s.work_dir / "qc.json").exists()
+    assert PrepSession(FakeRecord(), tmp_path / "work").work_ready()  # survives a restart
+
+
+def test_quality_parameters_invalidate_the_qc_later_ones_do_not(s):
+    s.ensure_working()
+    assert s.set_value("processing.highpass_hz", 1.0) == "" and s.work_ready()
+    assert s.set_value("quality.abs_max_uv", 1500.0) == "" and not s.work_ready() and s.work_status()["qc"] == "none"
+    assert s.ensure_working(allow_qc=False) is False
+
+
+def test_asr_is_calibrated_for_the_configuration_and_redone_when_it_changes(s):
+    s.ensure_working()
+    s.set_switch("asr", True)
+    assert s.work_status()["asr"] == "none" and not s.work_ready()  # ASR on, not calibrated yet
+    assert s.ensure_working(allow_qc=False) is True and s.work_status()["asr"] in ("ok", "insufficient")
+    f = s.working_fitted()
+    assert (f.asr is not None) == (s.work_status()["asr"] == "ok")
+    s.set_value("processing.highpass_hz", 1.0)
+    assert s.work_status()["asr"] == "none" and s.work_status()["qc"] == "ok"  # earlier steps changed: recalibrate, no new scan
+    s.set_switch("asr", False)
+    assert s.work_status()["asr"] == "off" and s.work_ready()
+
+
+def test_cancelling_the_quality_check_keeps_nothing(s):
+    with pytest.raises(Cancelled):
+        s.ensure_working(cancelled=lambda: True)
+    assert s.stored_qc() is None
+
+
+def test_invalid_parameters_refuse(s):
+    s.cfg["processing"]["lowpass_pass_hz"] = 150.0
+    with pytest.raises(ValueError):
+        s.ensure_working()
+
+
+def test_step_confirmations_follow_the_parameters(s):
+    with pytest.raises(ValueError, match="操作者"):
+        s.confirm_step("qc_mask", " ")
+    with pytest.raises(ValueError, match="先预览"):
+        s.confirm_step("qc_mask", "tester")
+    s.ensure_working()
+    for card in ("qc_mask", "repair", "hp_notch"):
+        row = s.confirm_step(card, "tester")
+        assert row["by"] == "tester" and row["enabled"] and s.step_confirmation(card)["sig"] == cards.signature(s.cfg, card)
+    s.set_value("processing.highpass_hz", 1.0)
+    assert s.step_confirmation("qc_mask") and s.step_confirmation("repair")  # before the changed step: still what was looked at
+    assert s.step_confirmation("hp_notch") is None  # the changed step and everything after it must be looked at again
+    s.set_value("quality.abs_max_uv", 1500.0)
+    assert s.step_confirmation("qc_mask") is None and s.step_confirmation("repair") is None
+    s.set_value("quality.abs_max_uv", 200.0 + 0)  # back to a former value: the earlier confirmation holds again (it was about those values)
+    assert s.step_rows() and all(r["by"] == "tester" for r in s.step_rows())
+
+
+def test_a_step_left_out_can_be_confirmed_without_a_preview_and_the_choice_is_recorded(s):
+    s.set_switch("lp_decimate", False)
+    row = s.confirm_step("lp_decimate", "tester")
+    assert row["enabled"] is False and s.step_confirmation("lp_decimate")
+    s.set_switch("lp_decimate", True)
+    assert s.step_confirmation("lp_decimate") is None
+
+
+def test_the_run_uses_the_reviewed_quality_check_and_stores_its_own(s, monkeypatch):
+    calls = []
+    real = session_module.run_record
+    monkeypatch.setattr(session_module, "run_record", lambda *a, **k: (calls.append(k.get("qc")), real(*a, **k))[1])
+    s.run()
+    assert calls[-1] is None and s.stored_qc() is not None  # no quality check yet: the run makes it, and keeps it
+    s.set_value("processing.highpass_hz", 1.0)
+    s.run()
+    assert calls[-1] is not None and calls[-1].masks == s.stored_qc().masks  # later runs use it (no second scan)
+    s.set_value("quality.abs_max_uv", 1500.0)
+    s.run()
+    assert calls[-1] is None  # the quality parameters changed: scanned again

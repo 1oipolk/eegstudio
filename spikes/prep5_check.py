@@ -55,14 +55,14 @@ def grab(view):
 
 
 def find(root, name):
-    """By objectName through the VISUAL tree: delegates of Repeaters and Loader contents are not QObject children of the page."""
-    stack = [root]
+    """The VISIBLE item of this name (the step palette exists twice: on page 2 and in the viewer drawer); any one if none is visible."""
+    stack, hits = [root], []
     while stack:
         it = stack.pop()
         if it.objectName() == name:
-            return it
+            hits.append(it)
         stack.extend(it.childItems())
-    return None
+    return next((h for h in hits if h.isVisible()), hits[0] if hits else None)
 
 
 def click(view, item):
@@ -145,6 +145,9 @@ def main():
     click(view, find(root, "step_qc_mask"))
     pump(app, 0.4)
     before = prep.pending
+    fl = find(root, "prepFlick")
+    fl.setProperty("contentY", max(0.0, fl.property("contentHeight") - fl.height()))  # the manual checks are at the bottom of the page
+    pump(app, 0.3)
     btn = find(root, "confirm_qc.list")
     click(view, btn)
     pump(app, 0.3)
@@ -165,9 +168,12 @@ def main():
     img.save(str(OUT / "prep5_4_checks.png"))
 
     # D. compare with the previous step from the ASR card
+    find(root, "prepFlick").setProperty("contentY", 0.0)
+    pump(app, 0.3)
     click(view, find(root, "step_asr"))
     pump(app, 0.3)
-    click(view, find(root, "compareButton"))
+    click(view, find(root, "previewButton"))
+    pump_until(app, lambda: not prep.previewing and prep.workActive, 120)
     pump(app, 1.0)
     pages = find(root, "pages")
     check("'compare with previous' opens the viewer on S3 | S4", pages.property("currentIndex") == 2 and list(be.vm.pane_keys) == ["S3", "S4"], f"{list(be.vm.pane_keys)}")

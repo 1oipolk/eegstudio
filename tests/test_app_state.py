@@ -64,3 +64,23 @@ def test_the_assembled_viewer_renders_raw_vs_final_and_a_step_on_demand(state):
         vm.sources[k].prepare(*vm._margin_span(vm.vp(0).t0, vm.vp(0).t1))
     pk = vm.render(500, 380)
     assert [p.title for p in pk.panes] == ["S2 坏道置零/插值", "差值：S2 坏道置零/插值 − S3 高通 + 陷波"] and len(pk.panes[1].layers) == 1
+
+
+def test_working_state_follows_the_working_parameters_without_any_result(state, tmp_path):
+    from eegstudio.pipeline.runner import QcFit
+    from eegstudio.ui.app import build_working_state
+    from eegstudio.viewer_core.viewmodel import ViewModel
+    vm, _, rec, res = state
+    names = list(CORE_19)
+    cfg = make_config(names, processing=dict(reference="average", notch_enabled=False), repair=dict(interpolate=True, enabled=False))
+    fitted = type(res.fitted)(names, 500.0, cfg, res.fitted.masks, res.fitted.calibration, None)
+    wvm, steps, raw = build_working_state(rec, fitted, tmp_path / "cache")
+    assert [k for k, _ in steps] == ["S0", "S1", "S3", "S5", "S6"]  # repair is left out: no S2; ASR off: no S4; no final result: no S7
+    assert wvm.pane_keys == ["S0", "S6"] and wvm.masks_raw == fitted.masks and set(raw) == {"S0", "S1"}
+    again, steps2, _ = build_working_state(rec, fitted, tmp_path / "cache", raw=raw)
+    assert again.sources["S0"] is wvm.sources["S0"]  # the raw sources are reused, not rebuilt
+    wvm.jump_to(60.0, span=20.0)
+    wvm.set_step(1, "S3")
+    pk = wvm.render(500, 380)
+    wvm.sources["S3"].prepare(*[pk.needs[0][1], pk.needs[0][2]])
+    assert wvm.render(500, 380).panes[1].notice == ""

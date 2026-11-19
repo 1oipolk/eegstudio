@@ -24,6 +24,7 @@ from scipy import signal as sps
 from . import cards
 from .checks import pick_controls
 from .config import make_config
+from .engine.signal import output_rate
 from .runner import run_record
 
 WARMUP_S = 90.0  # skipped at the start of every segment (filter/ASR settling) when comparing
@@ -102,7 +103,7 @@ def _band_rms_windows(x: np.ndarray, fs: float, windows: list[tuple[float, float
 
 
 def metrics(seg: Segment, res, windows: tuple[list, list], reference, seconds: float) -> dict:
-    out_fs = res.fitted.config["processing"]["output_hz"]
+    out_fs = output_rate(res.fitted.config["processing"], res.fitted.fs)
     events, controls = windows
     m = dict(runtime_s=seconds, causal=bool(res.report["causal"]), replaced_s=float(sum(res.report["seconds"].get(k, 0.0) for k in ("interpolated", "masked_placeholder"))),
              asr_reconstructed_s=float(res.report["seconds"].get("asr_reconstructed", 0.0)), masks=len(res.fitted.masks),

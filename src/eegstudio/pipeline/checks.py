@@ -17,6 +17,7 @@ import numpy as np
 from scipy import signal as sps
 
 from .engine.signal import notch_frequencies, split_design
+from .engine.signal import output_rate
 from .runner import Fitted, preview
 
 
@@ -65,10 +66,11 @@ def filter_response(fitted: Fitted) -> dict:
     pre, post, factor, settling = split_design(fs, p)
     f_hp = [0.1, p["highpass_hz"], 1.0, 4.0, 10.0, 30.0]
     notches = notch_frequencies(fs, p)
-    out = dict(highpass={f: float(g) for f, g in zip(f_hp, _gain_db(pre, fs, f_hp))},
+    hp_on = p.get("highpass_enabled", True) and len(pre) > 0
+    out = dict(highpass={f: float(g) for f, g in zip(f_hp, _gain_db(pre, fs, f_hp))} if hp_on else {},
                notch={f: float(g) for f, g in zip(notches, _gain_db(pre, fs, notches))} if notches else {},
-               lowpass={f: float(g) for f, g in zip([10.0, p["lowpass_pass_hz"], p["lowpass_stop_hz"]], _gain_db(post, fs, [10.0, p["lowpass_pass_hz"], p["lowpass_stop_hz"]]))},
-               settling=settling, factor=factor, output_nyquist=p["output_hz"] / 2)
+               lowpass={f: float(g) for f, g in zip([10.0, p["lowpass_pass_hz"], p["lowpass_stop_hz"]], _gain_db(post, fs, [10.0, p["lowpass_pass_hz"], p["lowpass_stop_hz"]]))} if len(post) else {},
+               settling=settling, factor=factor, output_nyquist=output_rate(p, fs) / 2)
     return out
 
 
@@ -150,16 +152,24 @@ def compute_items(fitted: Fitted, report: dict, quality: dict, duration: float, 
     # ---- filters
     resp = filter_response(fitted)
     hp, lp = resp["highpass"], resp["lowpass"]
-    notch_worst = max(resp["notch"].values()) if resp["notch"] else None
-    ok = hp[10.0] > -0.1 and (notch_worst is None or notch_worst < -20)
-    items.append(Item("hp.response", "hp_notch", "高通 + 陷波响应", f"10 Hz {hp[10.0]:+.2f} dB · 4 Hz {hp[4.0]:+.2f} dB · 1 Hz {hp[1.0]:+.1f} dB",
-                      "ok" if ok else "review", "高通：" + "，".join(f"{f:g} Hz {g:+.1f} dB" for f, g in hp.items()) +
-                      ("；陷波：" + "，".join(f"{f:g} Hz {g:+.0f} dB" for f, g in resp["notch"].items()) if resp["notch"] else "；未陷波")))
-    items.append(Item("hp.settling", "hp_notch", "滤波稳定时间", f"{resp['settling']:.1f} s", "info", f"每次通道掩码变化后重置滤波器（本次 {len(report.get('filter_resets', []))} 次），重置后这段时间标为不可靠"))
     p = cfg["processing"]
-    items.append(Item("lp.response", "lp_decimate", "低通 + 降采样响应", f"通带边 {lp[p['lowpass_pass_hz']]:+.1f} dB · 阻带边 {lp[p['lowpass_stop_hz']]:+.0f} dB",
-                      "ok" if lp[p["lowpass_stop_hz"]] < -(p["stop_attenuation_db"] - 3) else "review",
-                      f"输出 {p['output_hz']:g} Hz，抽取 {resp['factor']} 倍；阻带边 {p['lowpass_stop_hz']:g} Hz ≤ 输出奈奎斯特 {resp['output_nyquist']:g} Hz，混叠被压低 ≥ {p['stop_attenuation_db']:g} dB"))
+    notch_worst = max(resp["notch"].values()) if resp["notch"] else None
+    if hp or resp["notch"]:
+        ok = (hp[10.0] > -0.1 if hp else True) and (notch_worst is None or notch_worst < -20)
+        value = f"10 Hz {hp[10.0]:+.2f} dB · 4 Hz {hp[4.0]:+.2f} dB · 1 Hz {hp[1.0]:+.1f} dB" if hp else "只做了陷波"
+        items.append(Item("hp.response", "hp_notch", "高通 + 陷波响应", value, "ok" if ok else "review",
+                          ("高通：" + "，".join(f"{f:g} Hz {g:+.1f} dB" for f, g in hp.items()) if hp else "未做高通（直流和慢漂移留在信号里）") +
+                          ("；陷波：" + "，".join(f"{f:g} Hz {g:+.0f} dB" for f, g in resp["notch"].items()) if resp["notch"] else "；未陷波")))
+        items.append(Item("hp.settling", "hp_notch", "滤波稳定时间", f"{resp['settling']:.1f} s", "info", f"每次通道掩码变化后重置滤波器（本次 {len(report.get('filter_resets', []))} 次），重置后这段时间标为不可靠"))
+    else:
+        items.append(Item("hp.response", "hp_notch", "高通 + 陷波", "已关闭", "info", "高通和工频陷波都没做：直流偏移、慢漂移和工频留在信号里"))
+    if lp:
+        items.append(Item("lp.response", "lp_decimate", "低通 + 降采样响应", f"通带边 {lp[p['lowpass_pass_hz']]:+.1f} dB · 阻带边 {lp[p['lowpass_stop_hz']]:+.0f} dB",
+                          "ok" if lp[p["lowpass_stop_hz"]] < -(p["stop_attenuation_db"] - 3) else "review",
+                          f"输出 {output_rate(p, fitted.fs):g} Hz，抽取 {resp['factor']} 倍；阻带边 {p['lowpass_stop_hz']:g} Hz ≤ 输出奈奎斯特 {resp['output_nyquist']:g} Hz，混叠被压低 ≥ {p['stop_attenuation_db']:g} dB"))
+    else:
+        items.append(Item("lp.response", "lp_decimate", "低通 + 降采样", "低通已关闭", "review" if resp["factor"] > 1 else "info",
+                          f"输出 {output_rate(p, fitted.fs):g} Hz（抽取 {resp['factor']} 倍）" + ("，没有抗混叠低通，高频成分会混叠进低频" if resp["factor"] > 1 else "，没有降采样")))
 
     # ---- ASR
     if cfg["repair"]["asr"]:

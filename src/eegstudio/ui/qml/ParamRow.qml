@@ -1,0 +1,37 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+// one parameter of a step: the label and its editor (side by side, or the label above the editor when compact)
+Item {
+    id: row
+    property var p
+    property bool compact: false
+    readonly property string err: p.error
+    readonly property int base: compact ? 46 : 30
+    width: parent ? parent.width : 300
+    height: base + (err !== "" ? 16 : 0)
+
+    component CB: Button { font.pixelSize: 12; implicitHeight: 26; implicitWidth: 26; topPadding: 2; bottomPadding: 2; leftPadding: 2; rightPadding: 2 }
+
+    Label { x: 0; y: row.compact ? 0 : 6; width: row.compact ? row.width : 200; elide: Text.ElideRight; font.pixelSize: row.compact ? 11 : 12; color: "#243746"
+        text: p.label + (p.unit ? "（" + p.unit + "）" : "")
+        ToolTip.visible: tip.hovered && p.help !== ""; ToolTip.text: p.help
+        HoverHandler { id: tip } }
+    Loader { x: row.compact ? 0 : 210; y: row.compact ? 18 : 2
+        sourceComponent: p.kind === "bool" ? boolEdit : p.kind === "choice" ? choiceEdit : numberEdit }
+    Component { id: boolEdit
+        CheckBox { objectName: "param_" + row.p.key; checked: row.p.value; onToggled: prep.setParam(row.p.key, checked) } }
+    Component { id: choiceEdit
+        ComboBox { objectName: "param_" + row.p.key; implicitWidth: row.compact ? Math.min(row.width, 220) : 190; implicitHeight: 26; font.pixelSize: 12; model: row.p.choiceLabels; currentIndex: row.p.currentIndex
+            onActivated: prep.setParam(row.p.key, row.p.choices[currentIndex]) } }
+    Component { id: numberEdit
+        Row { spacing: 4
+            CB { text: "−"; onClicked: prep.setParam(row.p.key, row.p.value - row.p.step) }
+            TextField { id: tf; objectName: "param_" + row.p.key; width: row.compact ? 90 : 80; height: 26; font.pixelSize: 12; topPadding: 2; bottomPadding: 2; horizontalAlignment: Text.AlignHCenter
+                text: Number(row.p.value).toString(); selectByMouse: true
+                background: Rectangle { color: "white"; border.color: row.err !== "" ? "#d0364a" : "#9fb0bf"; radius: 2 }
+                onEditingFinished: { prep.setParam(row.p.key, text); text = Number(row.p.value).toString() } }
+            CB { text: "＋"; onClicked: prep.setParam(row.p.key, row.p.value + row.p.step) } } }
+    Text { visible: row.err !== ""; x: row.compact ? 0 : 210; y: row.base; width: row.width - (row.compact ? 0 : 210); font.pixelSize: 10; color: "#d0364a"; wrapMode: Text.WordWrap; text: row.err }
+}

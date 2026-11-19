@@ -53,7 +53,7 @@ def test_switches_and_order_presets():
     cards.set_switch(c, "asr", True)
     assert c["repair"]["asr"] is True
     with pytest.raises(ValueError):
-        cards.set_switch(c, "repair", False)
+        cards.set_switch(c, "qc_mask", False)  # the mask step is the base of everything and cannot be left out
     assert cards.order_label(c).startswith("默认")
     cards.set_order(c, "高通→修复→ASR→参考")
     assert cards.order_of(c) == ("hp_notch", "repair", "asr", "reref")

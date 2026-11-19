@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..pipeline.engine.signal import output_rate
 from ..pipeline.runner import SNAPSHOTS, Fitted, preview
 from .envelope import MinMaxPyramid
 
@@ -173,7 +174,7 @@ class StepSource(SignalSource):
         self.key, self.label = key, SNAPSHOTS[key]
         self.read, self.samples, self.fitted = read, samples, fitted
         self.names = list(fitted.names)
-        self.fs = float(fitted.fs) if key != "S6" else float(fitted.config["processing"]["output_hz"])
+        self.fs = float(fitted.fs) if key != "S6" else float(output_rate(fitted.config["processing"], fitted.fs))
         self.duration = samples / fitted.fs
         self.max_window_s, self.warmup = max_window_s, warmup
         self._baseline = None if baseline is None else np.asarray(baseline, np.float32)  # steps before the high-pass still carry the DC offset

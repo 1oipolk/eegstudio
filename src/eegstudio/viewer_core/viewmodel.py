@@ -116,6 +116,22 @@ class ViewModel:
             raise KeyError(key)
         self.pane_keys[pane] = key
 
+    def inherit_view(self, other: "ViewModel") -> None:
+        """Take over where another state of the same record was looking (window, panes, layout, gain, rows), as far as this one has the same things:
+        the working preview is rebuilt whenever a parameter changes and must not throw the person back to the start of the record."""
+        if abs(other.duration - self.duration) < 1e-6:
+            for mine, theirs in ((self.split.left, other.split.left), (self.split.right, other.split.right)):
+                mine.set_range(theirs.t0, theirs.t1)
+            self.split.link, self.split.cursor, self.split.gain = dict(other.split.link), dict(other.split.cursor), dict(other.split.gain)
+            self.cursor, self.selection = other.cursor, other.selection
+        if all(k in self.sources for k in other.pane_keys):
+            self.pane_keys = list(other.pane_keys)
+        self.mode = other.mode if other.mode != "overlay" or len(self.sources) > 1 else self.mode
+        self.row_px, self.v_offset = other.row_px, other.v_offset
+        self.gain_mode, self.channel_gain, self.montage = other.gain_mode, dict(other.channel_gain), other.montage
+        self.order_kind, self.hidden, self.solo = other.order_kind, set(other.hidden), set(other.solo)
+        self.show_masks, self.show_flags = other.show_masks, other.show_flags
+
     def compare_with_previous(self, key: str, order: list[str]) -> None:
         """A = the step before ``key`` in ``order``, B = ``key`` (the "对比上一步" button)."""
         i = order.index(key)

@@ -114,7 +114,7 @@ class Repair(Step):
         self.counts = dict(interpolated=0, masked_placeholder=0)
 
     def process(self, b: Block) -> Block:
-        if not b.bad.any():
+        if not self.enabled or not b.bad.any():  # switched off: bad channels are only masked (the mask is the product of S1), not replaced
             return b
         n = b.end - b.start
         weights = spatial_weights(self.names, b.bad | b.caution, self.c) if self.c["interpolate"] else None

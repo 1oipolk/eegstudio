@@ -43,13 +43,13 @@ class Card:
     name: str  # step id: qc_mask | repair | hp_notch | asr | reref | lp_decimate | residual
     title: str
     snapshot: str  # viewer snapshot key after this step
-    switch: str | None  # config key that switches the step on/off (bool), None = always on
+    parts: tuple = ()  # ((config key, label), ...): the switches of this step (bool keys); empty = always on (reref: see is_enabled)
     params: tuple[Param, ...] = ()
     summary: str = ""
 
 
 CARDS: tuple[Card, ...] = (
-    Card("qc_mask", "① 坏道质量掩码", "S1", None, (
+    Card("qc_mask", "① 坏道质量掩码", "S1", (), (
         Param("quality.abs_max_uv", "幅值上限", "float", 200, 5000, 50, "µV", help="超过则该段判为无效"),
         Param("quality.correlation_min", "最低通道相关", "float", 0.0, 0.9, 0.05, "", help="与邻近通道几乎不相关则判疑似"),
         Param("quality.line_ratio_max", "工频占比上限", "float", 0.05, 1.0, 0.05, "", help="50 Hz 及倍频功率占比过高判为工频污染"),
@@ -62,37 +62,37 @@ CARDS: tuple[Card, ...] = (
         Param("quality.step_seconds", "判定步长", "float", 0.25, 5, 0.25, "s", advanced=True),
         Param("quality.robust_z", "稳健 z 阈值", "float", 2, 12, 0.5, "", advanced=True),
     ), "只产生掩码，不改信号；掩码是之后每一步的输入"),
-    Card("repair", "② 坏道置零 / 插值", "S2", None, (
+    Card("repair", "② 坏道置零 / 插值", "S2", (("repair.enabled", "修复坏道"),), (
         Param("repair.interpolate", "用相邻通道插值（否则置零）", "bool"),
         Param("repair.interpolation_max_bad", "同时可插值的最多坏道数", "int", 1, 8, 1, "", advanced=True),
         Param("repair.interpolation_min_good", "至少需要的好通道数", "int", 2, 19, 1, "", advanced=True),
     ), "被掩码的通道在此步之后不再携带原始坏数据"),
-    Card("hp_notch", "③ 高通 + 工频陷波", "S3", None, (
+    Card("hp_notch", "③ 高通 + 工频陷波", "S3", (("processing.highpass_enabled", "高通"), ("processing.notch_enabled", "工频陷波")), (
         Param("processing.highpass_hz", "高通截止", "float", 0.05, 2.0, 0.05, "Hz"),
         Param("processing.notch_hz", "工频陷波", "choice", choices=tuple(NOTCH_CHOICES)),
         Param("processing.highpass_order", "高通阶数", "int", 1, 4, 1, "", advanced=True),
         Param("processing.notch_q", "陷波 Q 值", "float", 5, 100, 5, "", advanced=True),
         Param("processing.notch_harmonics", "同时陷波倍频", "bool", advanced=True),
     ), "因果 Butterworth 高通 + 陷波"),
-    Card("asr", "④ 去伪迹（ASR）", "S4", "repair.asr", (
+    Card("asr", "④ 去伪迹（ASR）", "S4", (("repair.asr", "ASR 去伪迹"),), (
         Param("repair.asr_cutoff", "重构阈值", "float", 3, 50, 1, "σ", help="越小越激进；过小会削掉发作期的大幅节律"),
         Param("repair.asr_calibration_seconds", "校准时长", "float", 10, 300, 10, "s", advanced=True),
         Param("repair.asr_max_fraction", "最大可重构比例", "float", 0.05, 0.6, 0.05, "", advanced=True),
     ), "用过去的干净数据校准；发作期大幅同步节律有被当成伪迹削掉的风险"),
-    Card("reref", "⑤ 重参考", "S5", None, (
+    Card("reref", "⑤ 重参考", "S5", (), (
         Param("processing.reference", "参考方式", "choice", choices=("preserve", "average", "robust"), help="preserve＝保留系统参考"),
         Param("processing.robust_window_seconds", "稳健参考：判定窗口", "float", 2, 60, 1, "s", advanced=True),
         Param("processing.robust_z", "稳健参考：z 阈值", "float", 2, 12, 0.5, "", advanced=True),
         Param("processing.robust_iterations", "稳健参考：迭代次数", "int", 1, 6, 1, "", advanced=True),
     ), "同一次发作在不同参考下看起来可以很不同；在检查页可随时切换导联"),
-    Card("lp_decimate", "⑥ 低通 + 降采样", "S6", None, (
+    Card("lp_decimate", "⑥ 低通 + 降采样", "S6", (("processing.lowpass_enabled", "低通"), ("processing.resample_enabled", "降采样")), (
         Param("processing.output_hz", "输出采样率", "choice", choices=(125, 250, 500)),
         Param("processing.lowpass_pass_hz", "低通通带边", "float", 20, 100, 1, "Hz"),
         Param("processing.lowpass_stop_hz", "低通阻带边", "float", 40, 250, 5, "Hz", advanced=True),
         Param("processing.pass_loss_db", "通带损失", "float", 0.1, 3, 0.1, "dB", advanced=True),
         Param("processing.stop_attenuation_db", "阻带衰减", "float", 30, 120, 5, "dB", advanced=True),
     ), "抗混叠低通 + 整数倍降采样"),
-    Card("residual", "⑦ 残余复检", "S7", None, (
+    Card("residual", "⑦ 残余复检", "S7", (("processing.residual_enabled", "残余复检"),), (
         Param("processing.warmup_seconds", "预热时长", "float", 5, 120, 5, "s", advanced=True),
         Param("processing.physical_min_uv", "物理下限", "float", -20000, 0, 100, "µV", advanced=True),
         Param("processing.physical_max_uv", "物理上限", "float", 0, 20000, 100, "µV", advanced=True),
@@ -139,21 +139,44 @@ def set_value(cfg: dict, key: str, value) -> None:
     cfg[section][name] = v
 
 
-def set_switch(cfg: dict, card: str, on: bool) -> None:
-    key = CARD_BY_NAME[card].switch
-    if key is None:
-        raise ValueError(f"{card} cannot be switched off")
+def _set_key(cfg: dict, key: str, on: bool) -> None:
     section, name = key.split(".")
     cfg[section][name] = bool(on)
 
 
+def set_switch(cfg: dict, card: str, on: bool) -> None:
+    """Include / leave out a whole step (all its parts). The re-reference step is "on" when the reference is not 'preserve'."""
+    c = CARD_BY_NAME[card]
+    if card == "reref":
+        cfg["processing"]["reference"] = ("average" if cfg["processing"]["reference"] == "preserve" else cfg["processing"]["reference"]) if on else "preserve"
+        return
+    if not c.parts:
+        raise ValueError(f"{card} cannot be switched off")
+    for key, _ in c.parts:
+        _set_key(cfg, key, on)
+
+
+def set_part(cfg: dict, key: str, on: bool) -> None:
+    """Switch one part of a step (e.g. the high-pass or the notch of the filter step)."""
+    if key not in {k for c in CARDS for k, _ in c.parts}:
+        raise KeyError(f"unknown switch {key}")
+    _set_key(cfg, key, on)
+
+
+def part_values(cfg: dict, card: str) -> list[dict]:
+    out = []
+    for key, label in CARD_BY_NAME[card].parts:
+        section, name = key.split(".")
+        out.append(dict(key=key, label=label, on=bool(cfg[section].get(name, True))))
+    return out
+
+
 def is_enabled(cfg: dict, card: str) -> bool:
     c = CARD_BY_NAME[card]
-    if c.switch is not None:
-        section, name = c.switch.split(".")
-        return bool(cfg[section][name])
     if card == "reref":
         return cfg["processing"]["reference"] != "preserve"
+    if c.parts:
+        return any(p["on"] for p in part_values(cfg, card))
     return True
 
 
@@ -221,7 +244,15 @@ def validate(cfg: dict, fs: float, samples: int | None = None, n_channels: int |
         out.append(Issue("warning", "reref", "通道很少时平均参考不稳定"))
     if order_of(cfg) != DEFAULT_ORDER:
         out.append(Issue("warning", "asr", "步骤顺序与旧引擎不同：请先在消融台比较，再用于正式处理"))
-    if p["highpass_hz"] > 1.0:
+    if r["asr"] and not p.get("highpass_enabled", True):
+        out.append(Issue("warning", "asr", "ASR 的校准假设信号已去除直流和慢漂移：高通关闭时不建议开 ASR"))
+    if p.get("resample_enabled", True) and not p.get("lowpass_enabled", True) and fs > p["output_hz"]:
+        out.append(Issue("warning", "lp_decimate", "降采样前没有低通：高频成分会混叠进低频（抗混叠低通就是为此）"))
+    if not p.get("resample_enabled", True) and fs >= 1000:
+        out.append(Issue("info", "lp_decimate", f"不降采样：输出保持 {fs:g} Hz，文件和显示都会大得多"))
+    if not r.get("enabled", True) and r["interpolate"]:
+        out.append(Issue("warning", "repair", "“修复坏道”已关闭，插值选项不会起作用"))
+    if p["highpass_hz"] > 1.0 and p.get("highpass_enabled", True):
         out.append(Issue("warning", "hp_notch", "高通高于 1 Hz 会削弱慢波和部分发作起始的慢成分"))
     return out
 
@@ -230,13 +261,28 @@ def has_errors(issues: list[Issue]) -> bool:
     return any(i.level == "error" for i in issues)
 
 
+def signature(cfg: dict, upto: str) -> str:
+    """Identity of everything that decides what the steps up to and including ``upto`` do: a step's confirmation holds only for this."""
+    import hashlib
+    import json
+    keys: list[str] = []
+    for c in CARDS:
+        keys += [p.key for p in c.params] + [k for k, _ in c.parts]
+        if c.name == upto:
+            break
+    else:
+        raise KeyError(upto)
+    vals = [[k, cfg[k.split(".")[0]].get(k.split(".")[1])] for k in dict.fromkeys(keys)] + [["order", list(order_of(cfg))]]
+    return hashlib.sha1(json.dumps(vals, sort_keys=True).encode()).hexdigest()[:16]
+
+
 def causal(cfg: dict) -> bool:
     """All steps of this configuration are causal (the only non-causal parts would be retrospective options, none is enabled in this version)."""
     return True
 
 
 def changed_keys(a: dict, b: dict) -> list[str]:
-    keys = list(PARAM_BY_KEY) + [c.switch for c in CARDS if c.switch and c.switch not in PARAM_BY_KEY]
+    keys = list(PARAM_BY_KEY) + [k for c in CARDS for k, _ in c.parts if k not in PARAM_BY_KEY]
     return [k for k in keys if get_value(a, k) != get_value(b, k)] + (["processing.order"] if order_of(a) != order_of(b) else [])
 
 

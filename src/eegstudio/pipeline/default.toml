@@ -32,6 +32,7 @@ suggest_bad_fraction = 0.2
 
 [repair]
 drop_manual_bad_channels = false
+enabled = true # false: bad channels are only masked, not replaced
 interpolate = false
 asr = false
 interpolation_max_bad = 2
@@ -60,6 +61,11 @@ robust_window_seconds = 10 # reference = "robust": trailing window used to judge
 robust_z = 5.0 # robust z (over channels) above which a channel is left out of the reference
 robust_iterations = 3
 output_hz = 250
+highpass_enabled = true # the parts of the chain can be left out one by one (cards.py); all true = the legacy engine
+notch_enabled = true
+lowpass_enabled = true
+resample_enabled = true # false: no decimation, the output keeps the input rate (and output_hz is ignored)
+residual_enabled = true
 highpass_hz = 0.5
 highpass_order = 2
 lowpass_pass_hz = 40

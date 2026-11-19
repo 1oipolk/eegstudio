@@ -13,6 +13,7 @@ import numpy as np
 
 from ..ingest.scalp_record import ScalpRecord
 from ..labels.rules import markers_from_log
+from ..pipeline.engine.signal import output_rate
 from ..pipeline.runner import DEFAULT_ORDER, SNAPSHOTS, TAP_KEYS, Fitted
 from ..viewer_core.quality_view import load_overrides, load_quality
 from ..viewer_core.source import ArraySource, ReaderSource, StepSource
@@ -23,28 +24,40 @@ def doctor_flags(events: list[dict]) -> list[LabelItem]:
     return [LabelItem("doctor", m.time, None, m.text) for m in markers_from_log(events) if m.role == "start"]
 
 
+def _step_sources(record: ScalpRecord, fitted: Fitted, cache_dir: Path, raw: dict | None = None) -> dict:
+    """The raw signal and every step that is switched on in ``fitted.config`` (steps left out have no picture of their own), in the order they run.
+    ``raw``: the raw sources of an earlier call (building them again costs a pyramid load)."""
+    from ..pipeline import cards as cd
+    names = list(fitted.names)
+    cfg = fitted.config
+    order = list(cfg["processing"].get("order", DEFAULT_ORDER))
+    read = lambda a, b: record.read_uv(a, b, names).astype(np.float64)
+    if raw is None:
+        raw = {"S0": ReaderSource(record, record.names, "S0", "原始", cache_dir),
+               "S1": ReaderSource(record, record.names, "S1", SNAPSHOTS["S1"], cache_dir)}  # S1: the signal is unchanged by the quality step, the masks are its product
+    sources = {"S0": raw["S0"]}
+    raw_base = np.array([raw["S0"].baseline()[raw["S0"].names.index(n)] for n in names], np.float32)
+    keys = ["S1"] + [TAP_KEYS[n] for n in order if cd.is_enabled(cfg, n)]
+    keys.append("S6")
+    for k in keys:
+        if k == "S1":
+            sources[k] = raw["S1"]
+        else:
+            # steps before the high-pass still carry each channel's DC offset: show them around the raw record's baseline
+            name = {v: k_ for k_, v in TAP_KEYS.items()}.get(k)
+            before_hp = name is not None and order.index(name) < order.index("hp_notch") and name != "hp_notch"
+            sources[k] = StepSource(k, read, record.samples, fitted, baseline=raw_base if before_hp else None)
+    return sources
+
+
 def build_state(record: ScalpRecord, processed: str | Path, cache_dir: str | Path, *, labels: list[LabelItem] | None = None):
     """Returns (ViewModel, steps) for a record, its pipeline result folder (processed.npy, fitted.json, quality.json, report.json) and a cache folder."""
     processed, cache_dir = Path(processed), Path(cache_dir)
     fitted = Fitted.from_json(json.loads((processed / "fitted.json").read_text(encoding="utf-8")))
-    report = json.loads((processed / "report.json").read_text(encoding="utf-8"))
     quality = load_quality(processed)
     names = list(fitted.names)
-    enabled = {s["name"]: s["enabled"] for s in report["steps"]}
-    order = list(fitted.config["processing"].get("order", DEFAULT_ORDER))
-    read = lambda a, b: record.read_uv(a, b, names).astype(np.float64)
-    sources = {"S0": ReaderSource(record, record.names, "S0", "原始", cache_dir)}
-    raw_base = np.array([sources["S0"].baseline()[sources["S0"].names.index(n)] for n in names], np.float32)
-    # the steps in the order they ran; a switched-off ASR / reference has no picture of its own
-    keys = ["S1"] + [TAP_KEYS[n] for n in order if not (n == "asr" and not enabled.get("asr")) and not (n == "reref" and not enabled.get("reref"))] + ["S6"]
-    for k in keys:
-        if k == "S1":  # the signal is unchanged by the quality step: same data as S0, the masks are its product
-            sources["S1"] = ReaderSource(record, record.names, "S1", SNAPSHOTS["S1"], cache_dir)
-        else:
-            # steps before the high-pass still carry each channel's DC offset: show them around the raw record's baseline
-            before_hp = order.index({v: k_ for k_, v in TAP_KEYS.items()}[k]) < order.index("hp_notch") if k in ("S2", "S4", "S5") else False
-            sources[k] = StepSource(k, read, record.samples, fitted, baseline=raw_base if before_hp else None)
-    out_fs = fitted.config["processing"]["output_hz"]
+    sources = _step_sources(record, fitted, cache_dir)
+    out_fs = output_rate(fitted.config["processing"], fitted.fs)
     sources["S7"] = ArraySource("S7", SNAPSHOTS["S7"], names, out_fs, np.load(processed / "processed.npy", mmap_mode="r"), first_block=16)
     if labels is None:
         labels = doctor_flags(record.doctor_events["log"])
@@ -52,6 +65,18 @@ def build_state(record: ScalpRecord, processed: str | Path, cache_dir: str | Pat
                    labels=labels, panes=("S0", "S7"))
     steps = [(k, s.label) for k, s in sources.items()]
     return vm, steps
+
+
+def build_working_state(record: ScalpRecord, fitted: Fitted, cache_dir: str | Path, *, labels: list[LabelItem] | None = None, raw: dict | None = None):
+    """The state for step-by-step work: the raw signal and every step computed on demand from the working parameters; no final result exists
+    (the masks shown are the first-round quality masks). Returns (ViewModel, steps, raw sources to reuse next time)."""
+    cache_dir = Path(cache_dir)
+    sources = _step_sources(record, fitted, cache_dir, raw)
+    if labels is None:
+        labels = doctor_flags(record.doctor_events["log"]) if hasattr(record, "doctor_events") else []
+    keys = list(sources)
+    vm = ViewModel(sources, list(fitted.names), record.samples / record.fs, masks_raw=fitted.masks, masks_final=fitted.masks, labels=labels, panes=(keys[0], keys[-1]))
+    return vm, [(k, s.label) for k, s in sources.items()], {"S0": sources["S0"], "S1": sources["S1"]}
 
 
 def make_store(record, folder):
@@ -164,6 +189,7 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
         first = next((e for e in project.entries() if e.record_type in ("eeg_only", "seeg_with_scalp")), None)
         rid0 = first.id if first is not None else PLACEHOLDER  # an empty project starts with the placeholder and the import page
     cur: dict = {}
+    wpv: dict = {"raw": None}  # the raw sources of the working preview (kept: building them again costs a pyramid load)
 
     def load(rid: str) -> None:
         if rid == PLACEHOLDER:
@@ -202,6 +228,7 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
         if rid == cur["id"] and rid != PLACEHOLDER:
             return
         load(rid)
+        wpv["raw"] = None
         vm2, steps2, ov2, saver2 = state()
         backend.rebind(vm2, steps2, ov2, saver2)
         analysis.cache_dir = cur["cache"]
@@ -235,6 +262,30 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
             traceback.print_exc()
             prep.report_error(f"结果已保存，但检查页载入失败：{type(e).__name__}: {e}")
 
+
+    def show_working(key: str, enter: bool) -> None:
+        """The working preview: the steps as the parameters stand now, in the viewer. It replaces the stored result's view until the next run."""
+        try:
+            fitted = cur["session"].working_fitted()
+            if fitted is None:
+                return
+            vm2, steps2, wpv["raw"] = build_working_state(cur["record"], fitted, cur["cache"], raw=wpv["raw"])
+            vm2.inherit_view(backend.vm)
+            backend.rebind(vm2, steps2, [], None)
+            if enter:  # (here and not in the page: the order in which the window and this handler hear the signal is not something to depend on)
+                backend.compareWithPrevious(key)
+                vp = backend.vm.vp(0)
+                if vp.span > 120.0:  # a step is computed on demand for a short window only: do not show a whole record that can only say "zoom in"
+                    backend.vm.jump_to(backend.vm.cursor if backend.vm.cursor is not None else (vp.t0 + vp.t1) / 2, span=30.0)
+                    backend.stateChanged.emit()
+                    backend.refresh()
+            analysis.rebind()
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            prep.report_error(f"预览载入失败：{type(e).__name__}: {e}")
+
+    prep.workingReady.connect(show_working)
     prep.resultReady.connect(reload)
     prep.operatorChanged.connect(lambda: setattr(backend, "operatorName", prep.operatorName))
     prep.operatorChanged.connect(lambda: setattr(labels, "operatorName", prep.operatorName))

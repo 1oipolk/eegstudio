@@ -16,7 +16,7 @@ import numpy as np
 
 from .engine.channel_quality import ResidualChannelHandler, classify_rows, final_quality, intervals, raw_detector
 from .engine.quality import CausalQuality, initial_rows
-from .engine.signal import split_design
+from .engine.signal import output_rate, split_design
 from .steps import Asr, Block, HpNotch, LpDecimate, MaskTracker, Reference, Repair, Step
 
 SNAPSHOTS = {"S1": "原始（质量掩码为叠加层）", "S2": "坏道置零/插值", "S3": "高通 + 陷波", "S4": "去伪迹 (ASR)", "S5": "重参考",
@@ -44,9 +44,9 @@ def diagnostic_detector(fs, names, config, limits=None):
     return CausalQuality(fs, names, dict(config["quality"], raw_extreme_guard=True), limits, highpass_hz=config["quality"].get("pre_highpass_hz", .5))
 
 
-def residual_detector(config, names):
+def residual_detector(config, names, out_fs):
     # already filtered: do not notch twice or read processed values as ADC rails
-    return CausalQuality(config["processing"]["output_hz"], names, dict(config["quality"], pre_notch=False))
+    return CausalQuality(out_fs, names, dict(config["quality"], pre_notch=False))
 
 
 def adc_limits(gains_uv_per_count) -> list[tuple[float, float, float]]:
@@ -79,6 +79,25 @@ def fit_qc(read, samples: int, fs: float, names: list[str], config: dict, limits
     return QcFit(intervals(raw_rows), intervals(diag_rows, ("invalid", "unknown", "suspect")))
 
 
+def fit_asr(read, samples: int, fs: float, names: list[str], config: dict, qc: QcFit, chunk_seconds: float = 10.0, progress=None, cancelled=None) -> dict | None:
+    """The stored ASR calibration of this configuration: run the chain over the start of the record only until ASR has calibrated
+    (the calibration is the one the full run would make: same steps, same masks). None when the record has too little clean data."""
+    pipe = Pipeline(fs, names, config, qc.masks, qc.calibration, None)
+    if pipe.asr is None:
+        return None
+    step = max(1, round(fs * chunk_seconds))
+    for a in range(0, samples, step):
+        if cancelled and cancelled():
+            raise InterruptedError("cancelled")
+        pipe.process(read(a, min(samples, a + step)))
+        state = pipe.asr.fitted_state()
+        if state is not None:
+            return state
+        if progress:
+            progress(min(1.0, (a + step) / samples))
+    return None
+
+
 # ------------------------------------------------------------------------------------------------ the pipeline
 class Pipeline:
     """Steps S1-S6 for one record. ``process`` takes consecutive chunks of any size and returns the decimated signal."""
@@ -95,13 +114,16 @@ class Pipeline:
         n = len(names)
         self.tracker = MaskTracker(fs, names, masks, calibration)
         self.repair = Repair(names, config["repair"], fs, self.actions)
+        self.repair.enabled = bool(config["repair"].get("enabled", True))
         self.hp = HpNotch(pre, n)
+        self.hp.enabled = len(pre) > 0
         self.asr = Asr(names, config, fs, self.settling_samples, calibration) if config["repair"]["asr"] else None
         if self.asr is not None:
             self.asr.load_state(asr_state)
         self.reref = Reference(p["reference"], names, fs, self.actions, p.get("robust_window_seconds", 10.0), p.get("robust_z", 5.0),
                                p.get("robust_iterations", 3))
         self.lp = LpDecimate(post, n, factor, p["reference"])
+        self.lp.enabled = len(post) > 0 or factor > 1
         self.order = list(p.get("order", DEFAULT_ORDER))
         problems = order_problems(self.order, bool(self.asr))
         if problems:
@@ -171,14 +193,17 @@ class ResidualStage(Step):
     """Second round on the final signal: residual anomalies become masks and are zeroed/interpolated forward in time."""
     name, label = "residual", "残余复检（第二轮）"
 
-    def __init__(self, names, config, protected=(), warmup_seconds=0.0):
+    def __init__(self, names, config, protected=(), warmup_seconds=0.0, out_fs=None):
         self.config = config
-        out_fs = config["processing"]["output_hz"]
-        self.detector = residual_detector(config, names)
+        self.enabled = bool(config["processing"].get("residual_enabled", True))
+        out_fs = out_fs or config["processing"]["output_hz"]
+        self.detector = residual_detector(config, names, out_fs)
         self.handler = ResidualChannelHandler(names, out_fs, config["repair"], protected, warmup_seconds)
         self.rows = initial_rows(names, config["quality"]["window_seconds"])
 
     def process(self, y: np.ndarray) -> np.ndarray:
+        if not self.enabled:  # no second round: the signal passes, there are no residual rows
+            return y
         rows = self.detector.feed(y)
         out = self.handler.apply(y, rows)
         self.rows.extend(rows)
@@ -229,7 +254,7 @@ def run_record(read, samples: int, fs: float, names: list[str], config: dict, *,
     protected = []
     if protect_residual:
         protected = [dict(x, end=x["end"] + settling) for x in qc.masks]
-    stage = ResidualStage(names, config, protected, max(p["warmup_seconds"], settling) if protect_residual else 0.0)
+    stage = ResidualStage(names, config, protected, max(p["warmup_seconds"], settling) if protect_residual else 0.0, out_fs=output_rate(p, fs))
     factor = pipe.factor
     n_out = (samples + factor - 1) // factor
     final = out if out is not None else np.empty((len(names), n_out), np.float32)

@@ -249,7 +249,7 @@ Rectangle {
                 }
             }
             Rectangle { Layout.fillHeight: true; width: 1; color: "#c9d3db" }
-            Rectangle { objectName: "drawer"; Layout.fillHeight: true; Layout.preferredWidth: 300; Layout.maximumWidth: 300; clip: true; color: "#f7f9fb"
+            Rectangle { objectName: "drawer"; Layout.fillHeight: true; Layout.preferredWidth: 340; Layout.maximumWidth: 340; clip: true; color: "#f7f9fb"
                 ColumnLayout { anchors.fill: parent; spacing: 0
                     TabBar { id: tabs; objectName: "tabs"; Layout.fillWidth: true
                         TabButton { text: "坏道"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 56 }
@@ -257,6 +257,7 @@ Rectangle {
                         TabButton { text: "分析"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 56 }
                         TabButton { objectName: "judgeTab"; text: "判读"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 56 }
                         TabButton { objectName: "doctorTab"; text: "医生"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 56 }
+                        TabButton { objectName: "tuneTab"; text: "调参"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 56 }
                     }
                     StackLayout { Layout.fillWidth: true; Layout.fillHeight: true; currentIndex: tabs.currentIndex
                         // bad stretches
@@ -516,6 +517,11 @@ Rectangle {
                                 Text { visible: labels.doctorLines.length === 0; anchors.centerIn: parent; font.pixelSize: 11; color: "#6b7a89"; text: "没有医生标记（或类别被隐藏）" } }
                             Text { Layout.fillWidth: true; Layout.margins: 4; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"
                                 text: "医生写的是标记点而不是起止段：波形上每个标记画成一条竖线，颜色是自动判断的类别。点列表跳转到波形，点波形上的标记在这里高亮；“发作起点词/终点词”同时是判读候选。" }
+                        }
+                        // step-by-step preprocessing next to the waveform: change a parameter, see the comparison update
+                        Flickable { id: tuneFlick; objectName: "tunePage"; clip: true; contentWidth: width; contentHeight: tune.height + 20
+                            ScrollBar.vertical: ScrollBar { }
+                            StepWorkbench { id: tune; x: 8; y: 8; width: tuneFlick.width - 22; compact: true; showChecks: false }
                         }
                     }
                 }

@@ -38,6 +38,7 @@ Rectangle {
     }
     Connections { target: prep
         function onCompareRequested(key) { pages.currentIndex = 2; backend.compareWithPrevious(key) }
+        function onWorkingReady(key, enter) { if (enter) pages.currentIndex = 2 }
         function onResultReady() { backend.refresh() }
     }
 }

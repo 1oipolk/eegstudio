@@ -11,17 +11,20 @@ A result is *stale* when its stored parameter table differs from the cards' curr
 """
 from __future__ import annotations
 
+import copy
+import hashlib
 import json
 import os
 import shutil
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
 
 from . import cards, checks
 from .config import make_config
-from .runner import Fitted, adc_limits, run_record, save_result
+from .runner import Fitted, QcFit, adc_limits, fit_asr, fit_qc, run_record, save_result
 
 PREVIEW_AFTER_FLAG_S = 60.0  # a doctor onset flag is used as the start of a 60 s retention window (no end is known)
 
@@ -47,6 +50,7 @@ class PrepSession:
         else:
             self.cfg = make_config(self.names)
         self.conf = checks.Confirmations(self.dir / "checks.json")
+        self._json_cache: dict = {}
 
     # ------------------------------------------------------------------ parameters
     @property
@@ -69,6 +73,10 @@ class PrepSession:
 
     def set_switch(self, card: str, on: bool) -> None:
         cards.set_switch(self.cfg, card, on)
+        self.save_config()
+
+    def set_part(self, key: str, on: bool) -> None:
+        cards.set_part(self.cfg, key, on)
         self.save_config()
 
     def set_order(self, label: str) -> None:
@@ -117,8 +125,8 @@ class PrepSession:
         if problems:
             raise ValueError("；".join(problems))
         rec, names = self.record, self.names
-        gains = [next((c.get("uv_per_count") for c in getattr(rec, "channels", []) if isinstance(c, dict) and c.get("name") == n), None) for n in names]
-        limits = adc_limits(gains) if all(gains) else None
+        limits = self._limits()
+        qc = self.stored_qc()  # the quality check the person has looked at (if any) is the one the run uses
 
         def tick(f):
             if cancelled and cancelled():
@@ -128,7 +136,7 @@ class PrepSession:
 
         t = time.time()
         read = lambda a, b: rec.read_uv(a, b, names).astype(np.float64)
-        res = run_record(read, rec.samples, int(rec.fs), names, self.cfg, limits=limits, progress=tick)
+        res = run_record(read, rec.samples, int(rec.fs), names, self.cfg, limits=limits, qc=qc, progress=tick)
         if cancelled and cancelled():
             raise Cancelled()
         run_id = time.strftime("%Y%m%d_%H%M%S")
@@ -138,6 +146,8 @@ class PrepSession:
             n += 1
             target = self.dir / "results" / f"{run_id}_{n}"
         save_result(res, target)
+        if qc is None:
+            self._store_qc(QcFit(res.fitted.masks, res.fitted.calibration))
         if progress:
             progress(0.93, "计算检查项")
         self.compute_items(res.fitted, res.report, dict(masks=res.quality_masks, flags=res.quality_flags), read, target)
@@ -149,6 +159,144 @@ class PrepSession:
         if progress:
             progress(1.0, "完成")
         return dict(seconds=time.time() - t, causal=res.report["causal"], masks=len(res.fitted.masks))
+
+    # ------------------------------------------------------------------ workbench: step by step with a visible comparison
+    @property
+    def work_dir(self) -> Path:
+        return self.dir / "work"
+
+    def _limits(self):
+        gains = [next((c.get("uv_per_count") for c in getattr(self.record, "channels", []) if isinstance(c, dict) and c.get("name") == n), None) for n in self.names]
+        return adc_limits(gains) if all(gains) else None
+
+    def _reader(self):
+        rec, names = self.record, self.names
+        return lambda a, b: rec.read_uv(a, b, names).astype(np.float64)
+
+    def qc_key(self, cfg: dict | None = None) -> str:
+        """What the first quality round depends on: the quality parameters, the channels and the record."""
+        cfg = cfg or self.cfg
+        blob = json.dumps([cfg["quality"], self.names, self.record.samples, self.fs], sort_keys=True)
+        return hashlib.sha1(blob.encode()).hexdigest()[:16]
+
+    def asr_key(self, cfg: dict | None = None) -> str:
+        cfg = cfg or self.cfg
+        c = copy.deepcopy(cfg)
+        c["processing"].pop("residual_enabled", None)  # the residual check comes after ASR
+        return hashlib.sha1((json.dumps(c, sort_keys=True) + self.qc_key(cfg)).encode()).hexdigest()[:16]
+
+    def _read_json(self, name: str):
+        """Stored working state (parsed once per version of the file: the page asks for the status after every edit)."""
+        path = self.work_dir / name
+        try:
+            st = path.stat()
+            stamp = (st.st_mtime_ns, st.st_size)
+            hit = self._json_cache.get(name)
+            if hit is not None and hit[0] == stamp:
+                return hit[1]
+            obj = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        self._json_cache[name] = (stamp, obj)
+        return obj
+
+    def _write_json(self, name: str, obj) -> None:
+        self.work_dir.mkdir(parents=True, exist_ok=True)
+        tmp = self.work_dir / (name + ".tmp")
+        tmp.write_text(json.dumps(obj, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, self.work_dir / name)
+
+    def stored_qc(self) -> QcFit | None:
+        d = self._read_json("qc.json")
+        if not d or d.get("key") != self.qc_key():
+            return None
+        return QcFit(d["masks"], d["calibration"])
+
+    def _store_qc(self, qc: QcFit) -> None:
+        self._write_json("qc.json", dict(key=self.qc_key(), masks=qc.masks, calibration=qc.calibration))
+
+    def _asr_on(self, cfg: dict | None = None) -> bool:
+        cfg = cfg or self.cfg
+        return bool(cfg["repair"]["asr"])
+
+    def stored_asr(self) -> tuple[bool, dict | None]:
+        """(is there a calibration for this exact configuration, the calibration - None when the record had too little clean data)"""
+        d = self._read_json("asr.json")
+        if not d or d.get("key") != self.asr_key():
+            return False, None
+        return True, d["state"]
+
+    def work_status(self) -> dict:
+        """qc: ok | none (never run, or the quality parameters changed since); asr: off | ok | none | insufficient; ready: a preview can be shown"""
+        have, state = self.stored_asr()
+        st = dict(qc="ok" if self.stored_qc() is not None else "none",
+                  asr="off" if not self._asr_on() else ("none" if not have else "ok" if state is not None else "insufficient"))
+        st["ready"] = st["qc"] == "ok" and st["asr"] in ("off", "ok", "insufficient")
+        return st
+
+    def work_ready(self) -> bool:
+        return self.work_status()["ready"]
+
+    def working_fitted(self) -> Fitted | None:
+        """The fitted state for the parameters as they stand now (quality masks, ASR calibration), or None while a part is missing."""
+        if not self.work_ready():
+            return None
+        qc = self.stored_qc()
+        _, state = self.stored_asr()
+        return Fitted(list(self.names), self.fs, copy.deepcopy(self.cfg), qc.masks, qc.calibration, state if self._asr_on() else None)
+
+    def ensure_working(self, progress=None, cancelled=None, allow_qc: bool = True) -> bool:
+        """Make the working state current: run the quality check when it is missing or outdated (``allow_qc``), calibrate ASR when it is on.
+        Returns whether the working state is ready afterwards."""
+        problems = [i.text for i in self.issues() if i.level == "error"]
+        if problems:
+            raise ValueError("；".join(problems))
+        cfg = copy.deepcopy(self.cfg)  # parameters may be edited while this runs: work on a snapshot
+        qc_key, asr_key = self.qc_key(cfg), self.asr_key(cfg)
+        tick = lambda f, label: progress(f, label) if progress else None
+        qc = self.stored_qc()
+        if qc is None:
+            if not allow_qc:
+                return False
+            read = self._reader()
+
+            def cb(f):
+                if cancelled and cancelled():
+                    raise Cancelled()
+                tick(0.85 * f, "质量检测")
+
+            qc = fit_qc(read, self.record.samples, self.fs, self.names, cfg, self._limits(), progress=cb)
+            self._write_json("qc.json", dict(key=qc_key, masks=qc.masks, calibration=qc.calibration))
+        if self._asr_on(cfg) and not self.stored_asr()[0]:
+            tick(0.88, "校准去伪迹（ASR）")
+            try:
+                state = fit_asr(self._reader(), self.record.samples, self.fs, self.names, cfg, qc, cancelled=cancelled)
+            except InterruptedError:
+                raise Cancelled()
+            self._write_json("asr.json", dict(key=asr_key, state=state))
+        tick(1.0, "完成")
+        return self.work_ready()
+
+    # step confirmations: "I looked at this step's effect with these parameters" (the steps before it are part of what was looked at)
+    def step_rows(self) -> list[dict]:
+        return self._read_json("steps.json") or []
+
+    def step_confirmation(self, card: str) -> dict | None:
+        sig = cards.signature(self.cfg, card)
+        mine = [r for r in self.step_rows() if r["step"] == card and r["sig"] == sig]
+        return mine[-1] if mine else None
+
+    def confirm_step(self, card: str, by: str, note: str = "") -> dict:
+        if not by.strip():
+            raise ValueError("确认这一步需要操作者姓名")
+        if card not in cards.CARD_BY_NAME:
+            raise KeyError(card)
+        if cards.is_enabled(self.cfg, card) and not self.work_ready():
+            raise ValueError("先预览这一步（质量检测、去伪迹校准需要先运行），再确认")
+        row = dict(step=card, by=by.strip(), at=datetime.now(timezone.utc).isoformat(timespec="seconds"), sig=cards.signature(self.cfg, card),
+                   enabled=cards.is_enabled(self.cfg, card), note=note)
+        self._write_json("steps.json", self.step_rows() + [row])
+        return row
 
     def _prune(self, keep: str) -> None:
         """Remove older result folders (best effort: one that a viewer still has mapped stays until the next run)."""
