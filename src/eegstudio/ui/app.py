@@ -17,11 +17,21 @@ from ..pipeline.engine.signal import output_rate
 from ..pipeline.runner import DEFAULT_ORDER, SNAPSHOTS, TAP_KEYS, Fitted
 from ..viewer_core.quality_view import load_overrides, load_quality
 from ..viewer_core.source import ArraySource, ReaderSource, StepSource
+from ..viewer_core.timeline import Timeline
 from ..viewer_core.viewmodel import LabelItem, ViewModel
 
 def doctor_flags(events: list[dict]) -> list[LabelItem]:
     """Flags for LOG events that look like seizure onsets (the rules live in ``labels.rules``; candidates only, never final labels)."""
     return [LabelItem("doctor", m.time, None, m.text) for m in markers_from_log(events) if m.role == "start"]
+
+
+def record_timeline(record) -> Timeline:
+    """The clock of one record: its id, the local time of its first sample, its length."""
+    try:
+        start = record.start_local
+    except (KeyError, AttributeError):
+        start = ""
+    return Timeline.single(getattr(record, "meta", {}).get("id", ""), start, record.samples / record.fs)
 
 
 def _step_sources(record: ScalpRecord, fitted: Fitted, cache_dir: Path, raw: dict | None = None) -> dict:
@@ -62,7 +72,7 @@ def build_state(record: ScalpRecord, processed: str | Path, cache_dir: str | Pat
     if labels is None:
         labels = doctor_flags(record.doctor_events["log"])
     vm = ViewModel(sources, names, record.samples / record.fs, masks_raw=fitted.masks, masks_final=quality["masks"], flags_final=quality["flags"],
-                   labels=labels, panes=("S0", "S7"))
+                   labels=labels, panes=("S0", "S7"), timeline=record_timeline(record))
     steps = [(k, s.label) for k, s in sources.items()]
     return vm, steps
 
@@ -75,7 +85,8 @@ def build_working_state(record: ScalpRecord, fitted: Fitted, cache_dir: str | Pa
     if labels is None:
         labels = doctor_flags(record.doctor_events["log"]) if hasattr(record, "doctor_events") else []
     keys = list(sources)
-    vm = ViewModel(sources, list(fitted.names), record.samples / record.fs, masks_raw=fitted.masks, masks_final=fitted.masks, labels=labels, panes=(keys[0], keys[-1]))
+    vm = ViewModel(sources, list(fitted.names), record.samples / record.fs, masks_raw=fitted.masks, masks_final=fitted.masks, labels=labels, panes=(keys[0], keys[-1]),
+                   timeline=record_timeline(record))
     return vm, [(k, s.label) for k, s in sources.items()], {"S0": sources["S0"], "S1": sources["S1"]}
 
 
@@ -92,7 +103,7 @@ def build_raw_state(record, cache_dir: str | Path, labels: list[LabelItem] | Non
     src = ReaderSource(record, record.names, "S0", "原始", Path(cache_dir))
     if labels is None:
         labels = doctor_flags(record.doctor_events["log"]) if hasattr(record, "doctor_events") else []
-    vm = ViewModel({"S0": src}, list(record.names), record.samples / record.fs, labels=labels, panes=("S0", "S0"))
+    vm = ViewModel({"S0": src}, list(record.names), record.samples / record.fs, labels=labels, panes=("S0", "S0"), timeline=record_timeline(record))
     return vm, [("S0", src.label)]
 
 
@@ -176,6 +187,8 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
     from .prep_backend import PrepBackend
     from .import_backend import ImportBackend
     from .project_backend import ProjectBackend
+    from .timeline_backend import TimelineBackend
+    from .timeline_state import build_timeline_state
     from .viewer_backend import ViewerBackend
 
     app = QGuiApplication.instance() or QGuiApplication(sys.argv)
@@ -223,11 +236,13 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
     prep = PrepBackend(cur["session"], operator)
     labels = LabelBackend(backend, make_store(cur["record"], cur["work"] / "labels"), cur["path"], "scalp", masks_path(), cur["work"] / "detections", operator)
 
-    def open_record(rid: str) -> None:
-        """Hand another record to every page (the previous one is simply left; everything of it is on disk)."""
-        if rid == cur["id"] and rid != PLACEHOLDER:
+    def open_record(rid: str, force: bool = False) -> None:
+        """Hand another record to every page (the previous one is simply left; everything of it is on disk). ``force``: rebuild even for the open record."""
+        if rid == cur["id"] and rid != PLACEHOLDER and not force:
             return
-        load(rid)
+        if rid != cur["id"] or rid == PLACEHOLDER:
+            load(rid)
+            timeline.clear()  # (the timeline of the previous record's patient)
         wpv["raw"] = None
         vm2, steps2, ov2, saver2 = state()
         backend.rebind(vm2, steps2, ov2, saver2)
@@ -242,6 +257,48 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
         importer.rebind(project)
         open_record(PLACEHOLDER)  # nothing is open in a freshly opened workspace
         return project
+
+    def build_timeline(progress, cancelled):
+        return build_timeline_state(project, cur["id"], progress, cancelled)
+
+    def apply_timeline(res: dict) -> None:
+        """All records of the patient in the viewer; the window stays where the person was looking (in the open record)."""
+        old = backend.vm
+        vm2 = res["vm"]
+        vm2.inherit_view(old)
+        seg = res["timeline"].segment(cur["id"])
+        vp = old.vp(0)
+        if seg is not None:
+            span = min(vp.span, 600.0, seg.duration)
+            vm2.jump_to(seg.offset + (vp.t0 + vp.t1) / 2, span=span)
+            vm2.cursor = None if old.cursor is None else seg.offset + old.cursor
+        backend.rebind(vm2, res["steps"], [], None)
+        backend.set_scope("timeline")
+        analysis.rebind()
+
+    def leave_timeline(rid, record_t, mark) -> None:
+        """Back to one record (``rid`` None: the one under the middle of the window), at ``record_t`` seconds into it; ``mark``: select that mark of the record."""
+        vm_t = backend.vm
+        vp = vm_t.vp(0)
+        centre = (vp.t0 + vp.t1) / 2
+        if rid is None:
+            seg = vm_t.timeline.nearest(centre)
+            rid = seg.id
+            record_t = min(max(centre - seg.offset, 0.0), seg.duration)
+        else:
+            seg = vm_t.timeline.segment(rid)
+        span = min(vp.span, 600.0, seg.duration) if seg is not None else None
+        open_record(rid, force=True)
+        projects.set_current(rid)
+        backend.vm.jump_to(record_t, span=span)
+        backend.vm.cursor = record_t if mark else None
+        if mark:
+            labels.jumpToLine(mark) if cur["record"] is not None and mark in {i["id"] for i in labels._snap.get("lines_all", [])} else labels.select(mark)
+        backend.stateChanged.emit()
+        backend.refresh()
+
+    timeline = TimelineBackend(backend, build_timeline, apply_timeline, leave_timeline, lambda: cur["id"])
+    backend.openRecordAt.connect(lambda rid, t, mark: leave_timeline(rid, t, mark))
 
     projects = ProjectBackend(project, open_record, "" if rid0 == PLACEHOLDER else rid0, start_page=1 if single else 0, switch_workspace=switch_workspace)
     importer = ImportBackend(project, operator)
@@ -292,10 +349,10 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
     view = QQuickView()
     view.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
     ctx = view.engine().rootContext()
-    for name, obj in (("backend", backend), ("analysis", analysis), ("prep", prep), ("labels", labels), ("project", projects), ("importer", importer)):
+    for name, obj in (("backend", backend), ("analysis", analysis), ("prep", prep), ("labels", labels), ("project", projects), ("importer", importer), ("timeline", timeline)):
         ctx.setContextProperty(name, obj)
     view.engine().addImageProvider("analysis", analysis.images)
-    view._keep = (backend, analysis, prep, cur, labels, projects, importer)  # the Python objects live as long as the window
+    view._keep = (backend, analysis, prep, cur, labels, projects, importer, timeline)  # the Python objects live as long as the window
     view.setSource(QUrl.fromLocalFile(str(Path(__file__).parent / "qml" / "Main.qml")))
     if view.status() != QQuickView.Status.Ready:
         raise SystemExit("QML errors: " + "; ".join(e.toString() for e in view.errors()))

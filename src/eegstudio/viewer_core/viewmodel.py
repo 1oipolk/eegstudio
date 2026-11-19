@@ -19,6 +19,7 @@ from .display import DisplayFilter, apply_montage, montage_matrix, order_channel
 from .envelope import MAX_STRIP_VERTICES, MinMaxPyramid, strip_vertices
 from .source import NotAvailable, SignalSource
 from .viewport import SplitView, Viewport, classify_wheel
+from .timeline import Timeline
 
 MAX_SAMPLE_SPAN_S = 300.0
 LANES = ["doctor", "model", "manual", "final"]
@@ -67,6 +68,8 @@ class PaneRender:
     v_offset: float = 0.0  # px the rows are scrolled up
     v_total: float = 0.0  # px of all rows together
     v_height: float = 0.0  # px of the plot area
+    ticks: list[dict] = field(default_factory=list)  # ruler: f (fraction of the plot width), label, major
+    bands: list[dict] = field(default_factory=list)  # records and gaps in view: f0, f1, kind, label, whole
 
 
 @dataclass
@@ -79,7 +82,7 @@ class Packet:
 
 class ViewModel:
     def __init__(self, sources: dict[str, SignalSource], names: list[str], duration: float, *, masks_raw=None, masks_final=None, flags_final=None,
-                 labels: list[LabelItem] | None = None, panes: tuple[str, str] | None = None):
+                 labels: list[LabelItem] | None = None, panes: tuple[str, str] | None = None, timeline: Timeline | None = None):
         if not sources:
             raise ValueError("need at least one source")
         for k, s in sources.items():
@@ -89,6 +92,7 @@ class ViewModel:
         self.sources, self.names, self.duration = sources, list(names), float(duration)
         self.masks_raw, self.masks_final, self.flags_final = masks_raw or [], masks_final or [], flags_final or []
         self.labels = labels or []
+        self.timeline = timeline or Timeline.single("", "", float(duration))  # the clock of the axis; a record on its own is a timeline of one
         keys = list(sources)
         self.pane_keys = list(panes) if panes else [keys[0], keys[-1] if len(keys) > 1 else keys[0]]
         self.mode = "split" if len(keys) > 1 else "single"
@@ -131,6 +135,34 @@ class ViewModel:
         self.gain_mode, self.channel_gain, self.montage = other.gain_mode, dict(other.channel_gain), other.montage
         self.order_kind, self.hidden, self.solo = other.order_kind, set(other.hidden), set(other.solo)
         self.show_masks, self.show_flags = other.show_masks, other.show_flags
+
+    def clock_summary(self) -> str:
+        """Time of day of the window and of the cursor (and the record and the time inside it), for the status line."""
+        tl, vp = self.timeline, self.vp(0)
+        a, b = tl.clock_text(vp.t0), tl.clock_text(vp.t1)
+        text = f"时间 {a} → {b[11:] if a[:10] == b[:10] else b}" if len(a) > 10 and len(b) > 10 else f"时间 {a} → {b}"
+        if self.cursor is not None:
+            rec = tl.record_text(self.cursor)
+            text += f"    光标 {tl.clock_text(self.cursor)}" + (f"（{rec}）" if rec and len(tl.segments) > 1 else f"（记录内 {rec.split(' ', 1)[-1]}）" if rec else "")
+        return text
+
+    def jump_clock(self, text: str, span: float | None = None) -> bool:
+        """Centre both panes on a time of day typed by the person; False when no record covers it."""
+        t = self.timeline.find_clock(text)
+        if t is None:
+            return False
+        self.jump_to(t, span=span)
+        self.cursor = t
+        return True
+
+    def jump_record(self, direction: int) -> bool:
+        """Start of the next / previous record on the timeline (from the centre of the window)."""
+        vp = self.vp(0)
+        seg = self.timeline.step_record((vp.t0 + vp.t1) / 2, direction)
+        if seg is None:
+            return False
+        self.jump_to(seg.offset + min(vp.span, seg.duration) / 2, span=min(vp.span, seg.duration))
+        return True
 
     def compare_with_previous(self, key: str, order: list[str]) -> None:
         """A = the step before ``key`` in ``order``, B = ``key`` (the "对比上一步" button)."""
@@ -454,8 +486,11 @@ class ViewModel:
                 sel = ((max(self.selection[0], t0) - t0) / (t1 - t0) * width, (min(self.selection[1], t1) - t0) / (t1 - t0) * width)
             gain = self.split.gain["left" if p == 0 else "right"]
             pxv = [float(row_h * 0.45 / ref[i] * gain * self.channel_gain.get(names[i], 1.0)) for i in vis]
+            span = t1 - t0
+            ticks = [dict(f=(k["t"] - t0) / span, label=k["label"], major=k["major"]) for k in self.timeline.ticks(t0, t1, target=max(3, int(width / 120)))]
+            bands = [dict(f0=(b["t0"] - t0) / span, f1=(b["t1"] - t0) / span, kind=b["kind"], label=b["label"], whole=b["whole"]) for b in self.timeline.bands(t0, t1)]
             panes.append(PaneRender(title, layers, [names[i] for i in vis], centres, rect_masks, self._label_geometry(vp, width), notice, cursor_x, sel, t0, t1, pxv,
-                                    row_h, self.v_offset, total, float(height)))
+                                    row_h, self.v_offset, total, float(height), ticks, bands))
         return Packet(panes, self._overview(), self._status(), needs)
 
 
@@ -479,13 +514,16 @@ class ViewModel:
         vp = self.vp(0)
         blocks = [dict(x0=l.start / self.duration, x1=(l.end if l.end is not None else l.start) / self.duration, color=TRACK_COLORS.get(l.track, "#667789"),
                        lane=LANES.index(l.track) if l.track in LANES else 0, flag=l.end is None) for l in self.labels]
-        return dict(density=dens, bins=bins, labels=blocks, view=(vp.t0 / self.duration, vp.t1 / self.duration),
+        recs = [dict(x0=b["t0"] / self.duration, x1=b["t1"] / self.duration, kind=b["kind"], label=b["label"]) for b in self.timeline.bands(0.0, self.duration)] \
+            if len(self.timeline.segments) > 1 else []
+        return dict(density=dens, bins=bins, labels=blocks, view=(vp.t0 / self.duration, vp.t1 / self.duration), records=recs,
                     cursor=None if self.cursor is None else self.cursor / self.duration)
 
     def _status(self) -> str:
         l, r = self.split.left, self.split.right
         link = " ".join(f"{k}:{'链接' if v else '独立'}" for k, v in (("时间", self.split.link["time"]), ("光标", self.split.link["cursor"]), ("幅值", self.split.link["gain"])))
         parts = [f"{self.mode} · {l.t0:.1f}–{l.t1:.1f} s" + (f" | 右 {r.t0:.1f}–{r.t1:.1f} s" if self.mode in ("split", "diff") else ""), link]
+        parts.append(self.clock_summary())
         if self.montage in ICA_KINDS:
             gone = f"，已去除 {sorted(i + 1 for i in self.ica_removed)}" if self.montage == "ica_clean" else ""
             parts.append(f"ICA{'成分' if self.montage == 'ica' else '去除后'}（回顾性，仅显示，不保存{gone}）")

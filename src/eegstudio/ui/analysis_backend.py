@@ -7,6 +7,7 @@ from PyQt6.QtCore import QObject, QPointF, QRunnable, QSize, QThreadPool, pyqtPr
 from PyQt6.QtGui import QImage
 from PyQt6.QtQuick import QQuickImageProvider
 
+from .viewer_backend import record_only
 from ..viewer_core import analysis as an
 from ..viewer_core import ica as icamod
 from ..viewer_core.analysis_view import Analyzer
@@ -108,6 +109,7 @@ class AnalysisBackend(QObject):
                     span=f"{m.span[0]:.1f}–{m.span[1]:.1f} s", converged=m.converged, montage=self.vm.montage)
 
     @pyqtSlot()
+    @record_only("ICA")
     def fitIca(self):
         if self._ica_busy or self._busy:
             return
@@ -240,6 +242,7 @@ class AnalysisBackend(QObject):
 
     # ------------------------------------------------------------------ actions
     @pyqtSlot()
+    @record_only("频谱分析")
     def run(self):
         if self._busy:
             return
@@ -274,6 +277,7 @@ class AnalysisBackend(QObject):
             self._params = an.SpectrumParams(p.window_s, p.overlap, v, p.line_hz, p.line_halfwidth_hz)
 
     @pyqtSlot()
+    @record_only("全程频谱概览")
     def runOverview(self):
         if self._busy or self._ov_progress >= 0:
             return

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtProperty, pyqtSignal, pyqtSlot
 
+from .viewer_backend import record_only
 from ..detectors import registry
 from ..detectors.scan import load_cached
 from ..labels.store import LabelError, LabelStore
@@ -162,6 +163,8 @@ class LabelBackend(QObject):
                     categoryName=i.get("categoryName", ""), candidate=bool(i.get("candidate")))
 
     def _sync_viewer(self, items: list[dict]) -> None:
+        if self.viewer.scope == "timeline":  # the timeline shows the marks of every record: this record's store does not overwrite them
+            return
         labs = []
         for i in items:
             s, e = i["start"], i["end"]
@@ -323,6 +326,7 @@ class LabelBackend(QObject):
         self._changed()
 
     @pyqtSlot(str)
+    @record_only("选标记")
     def select(self, cid):
         """Select by id (a click on a lane mark, a list row, a queue row): a mark that belongs to a candidate selects the candidate."""
         owner = self.store.candidate_for_line(cid)
@@ -349,6 +353,7 @@ class LabelBackend(QObject):
         self._changed()
 
     @pyqtSlot(str)
+    @record_only("跳到标记")
     def jumpToLine(self, cid):
         """A click on a list row: select, put the cursor on the mark and bring it to the middle of the view (the zoom stays)."""
         row = next((r for r in self._g("lines", []) if r["id"] == cid), None)
@@ -359,6 +364,7 @@ class LabelBackend(QObject):
         self.select(cid)
 
     @pyqtSlot(int)
+    @record_only("跳到标记")
     def nextLine(self, direction):
         rows = self._g("lines", [])
         if not rows:
@@ -373,6 +379,7 @@ class LabelBackend(QObject):
         self.jumpToLine(pool[0]["id"])
 
     @pyqtSlot(int)
+    @record_only("选标记")
     def selectNext(self, direction):
         vm = self.viewer.vm
         cur = self._g("selected", {}).get("time") if self._selected else None
@@ -385,6 +392,7 @@ class LabelBackend(QObject):
         self.select(nxt["id"])
 
     @pyqtSlot(str)
+    @record_only("跳到候选")
     def jumpTo(self, cid):
         row = next((r for r in self._g("queue", []) + self._g("finals", []) + self._g("lines", []) if r["id"] == cid), None)
         if row:
@@ -393,6 +401,7 @@ class LabelBackend(QObject):
 
     # ------------------------------------------------------------------ judging
     @pyqtSlot(str, str, str)
+    @record_only("判读")
     def accept(self, start_text, end_text, note):
         def go():
             sel = self._selected
@@ -404,22 +413,27 @@ class LabelBackend(QObject):
         self._guard(go, "已接受为最终事件")
 
     @pyqtSlot(str)
+    @record_only("判读")
     def reject(self, note):
         self._guard(lambda: self.store.reject(self._selected, note), "已拒绝")
 
     @pyqtSlot(str)
+    @record_only("判读")
     def markUncertain(self, note):
         self._guard(lambda: self.store.mark_uncertain(self._selected, note), "标为不确定")
 
     @pyqtSlot()
+    @record_only("判读")
     def resetSelected(self):
         self._guard(lambda: self.store.reset(self._selected), "已恢复为待判读")
 
     @pyqtSlot(str)
+    @record_only("撤销判读")
     def revoke(self, fid):
         self._guard(lambda: self.store.revoke(fid), "已撤销这条最终事件")
 
     @pyqtSlot(str, str)
+    @record_only("改标签")
     def editSelected(self, start_text, end_text):
         """Set the boundaries of the selected editable item (a manual draft or a final event)."""
         def go():
@@ -433,6 +447,7 @@ class LabelBackend(QObject):
         self._guard(go, "已修改边界")
 
     @pyqtSlot(str)
+    @record_only("改标签边界")
     def setBoundaryToCursor(self, which):
         vm = self.viewer.vm
         if vm.cursor is None:
@@ -451,6 +466,7 @@ class LabelBackend(QObject):
         self.editSelected("" if s is None else str(s), "" if e is None else str(e))
 
     @pyqtSlot(str, float)
+    @record_only("改标签边界")
     def nudge(self, which, delta):
         row = self._g("selected", {})
         if not row or not row.get("editable"):
@@ -465,6 +481,7 @@ class LabelBackend(QObject):
         self.editSelected("" if s is None else str(s), "" if e is None else str(e))
 
     @pyqtSlot(str, float, float, int)
+    @record_only("改标签边界")
     def dragBoundary(self, which, dx_px, width_px, pane):
         """A handle of the selected block was dragged by dx pixels in a pane of the given width."""
         row = self._g("selected", {})
@@ -475,6 +492,7 @@ class LabelBackend(QObject):
 
     # ------------------------------------------------------------------ the person's own annotations
     @pyqtSlot()
+    @record_only("起草标签")
     def draftFromSelection(self):
         sel = self.viewer.vm.selection
         if sel is None or sel[1] - sel[0] < 0.2:
@@ -489,6 +507,7 @@ class LabelBackend(QObject):
         self._guard(go, "已创建人工草稿（在下方接受或继续修改）")
 
     @pyqtSlot(str)
+    @record_only("标记起止点")
     def flagAtCursor(self, role):
         """S / E keys: a start flag at the cursor; an end key completes the latest start-only draft or makes an end-only flag."""
         vm = self.viewer.vm
@@ -511,10 +530,12 @@ class LabelBackend(QObject):
         self._guard(go, "已放置标记")
 
     @pyqtSlot()
+    @record_only("删草稿")
     def deleteDraft(self):
         self._guard(lambda: self.store.delete_draft(self._selected), "已删除草稿")
 
     @pyqtSlot()
+    @record_only("配对")
     def pairWithNextEnd(self):
         """Pair the selected start candidate with the nearest following unpaired end candidate."""
         def go():
@@ -527,6 +548,7 @@ class LabelBackend(QObject):
         self._guard(go, "已手动配对")
 
     @pyqtSlot(str)
+    @record_only("解除配对")
     def unpair(self, fid):
         self._guard(lambda: self.store.unpair(fid), "已取消配对（拆成单起点和单终点）")
 
@@ -550,6 +572,7 @@ class LabelBackend(QObject):
         self._guard(go)
 
     @pyqtSlot()
+    @record_only("撤销")
     def undo(self):
         try:
             what = self.store.undo()
@@ -558,6 +581,7 @@ class LabelBackend(QObject):
             self._changed(str(e))
 
     @pyqtSlot()
+    @record_only("重做")
     def redo(self):
         try:
             what = self.store.redo()
@@ -585,6 +609,7 @@ class LabelBackend(QObject):
         self._apply_scan()
 
     @pyqtSlot(str)
+    @record_only("模型扫描")
     def startScan(self, scope):
         """scope: 'all' (the whole record) or 'selection' (the box selection in the viewer, with the detector's own context)."""
         if self._scanning:

@@ -16,6 +16,21 @@ ROW_HEIGHTS = ["自适应", "24", "32", "40", "56", "80", "120"]
 BAD_DISPLAY = {"原样": "as_is", "置零": "zero", "隐藏": "hide"}
 
 
+def record_only(what: str):
+    """For slots of the other backends that decide or analyse something: on the timeline they say so (via the viewer's status line) and do nothing.
+    Put it below ``@pyqtSlot``; the owner needs a ``viewer`` attribute."""
+    import functools
+
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrapper(self, *a, **k):
+            if self.viewer.timeline_blocked(what):
+                return None
+            return fn(self, *a, **k)
+        return wrapper
+    return deco
+
+
 class _Done(QObject):
     done = pyqtSignal()
     failed = pyqtSignal(str)
@@ -41,6 +56,7 @@ class ViewerBackend(QObject):
     badListChanged = pyqtSignal()
     channelsChanged = pyqtSignal()
     stateChanged = pyqtSignal()
+    openRecordAt = pyqtSignal(str, float, str)  # (record id, time inside that record, mark id): the person picked a mark of another record on the timeline
 
     def __init__(self, vm: ViewModel, steps: list[tuple[str, str]], overrides=None, operator: str = "", on_overrides=None):
         super().__init__()
@@ -68,6 +84,7 @@ class ViewerBackend(QObject):
         self._bad = self._bad_rows()
         self._scroll = dict(visible=False, pos=0.0, size=1.0)
         self._vertical = False
+        self._scope = "record"  # "timeline": all records of the patient in one view (look and navigate only; deciding and analysing are done inside one record)
 
     def rebind(self, vm: ViewModel, steps: list[tuple[str, str]], overrides=None, on_overrides=None) -> None:
         """Show another state (e.g. after a new processing run) in the same window."""
@@ -78,6 +95,7 @@ class ViewerBackend(QObject):
         if self.overrides:
             vm.masks_raw = qv.apply_overrides(self.original_masks, self.overrides)
         self.on_overrides = on_overrides
+        self._scope = "record"  # whoever shows a timeline says so after rebinding
         self._pending.clear()
         self._errors.clear()
         self._bad = self._bad_rows()
@@ -136,6 +154,66 @@ class ViewerBackend(QObject):
     @pyqtProperty(str, notify=stateChanged)
     def mode(self):
         return self.vm.mode
+
+    @pyqtProperty(str, notify=stateChanged)
+    def scope(self):
+        return self._scope
+
+    def set_scope(self, scope: str) -> None:
+        self._scope = scope if scope in ("record", "timeline") else "record"
+        self.stateChanged.emit()
+
+    def timeline_blocked(self, what: str = "这个操作") -> bool:
+        """In the timeline nothing is decided or analysed (a decision belongs to one record): say so instead of acting."""
+        if self._scope != "timeline":
+            return False
+        self._status = f"{what}要在单个记录里做：点波形上的标记或“进入此记录”，或切到“当前记录”"
+        self.statusChanged.emit()
+        return True
+
+    @pyqtProperty("QVariantMap", notify=stateChanged)
+    def timelineInfo(self):
+        tl = self.vm.timeline
+        return dict(records=len(tl.segments), overlaps=[dict(a=a, b=b, seconds=sec) for a, b, sec in tl.overlaps],
+                    first=tl.clock_text(0.0) if tl.segments else "", last=tl.clock_text(max(tl.total - 0.1, 0.0)) if tl.segments else "")
+
+    @pyqtSlot(str, result=bool)
+    def jumpClock(self, text):
+        """Go to a time of day typed by the person ("HH:MM[:SS]", or with a date)."""
+        if self.vm.jump_clock(text, span=self.vm.vp(0).span):
+            self.stateChanged.emit()
+            self.refresh()
+            return True
+        self._status = f"没有记录覆盖“{text.strip()}”（格式：时:分[:秒]，也可加日期，如 2025-12-01 10:02:10）"
+        self.statusChanged.emit()
+        return False
+
+    @pyqtSlot(int)
+    def jumpRecord(self, direction):
+        if not self.vm.jump_record(direction):
+            self._status = "已经是最后一个记录" if direction > 0 else "已经是第一个记录"
+            self.statusChanged.emit()
+            return
+        self.stateChanged.emit()
+        self.refresh()
+
+    @pyqtSlot(float)
+    def jumpToTime(self, t):
+        """Centre on a time (timeline seconds) and put the cursor there (a mark of the list)."""
+        self.vm.jump_to(t)
+        self.vm.cursor = t
+        self.refresh()
+
+    @pyqtSlot(str)
+    def pickMark(self, mark_id):
+        """A mark on the timeline: its record is opened at that moment (the record holds the decisions about it)."""
+        lab = next((l for l in self.vm.labels if l.id == mark_id), None)
+        if lab is None or "|" not in mark_id:
+            return
+        rid = mark_id.split("|", 1)[0]
+        seg = self.vm.timeline.segment(rid)
+        if seg is not None:
+            self.openRecordAt.emit(rid, lab.start - seg.offset, mark_id.split("|", 1)[1])
 
     @pyqtProperty(bool, notify=stateChanged)
     def vertical(self):
@@ -213,13 +291,14 @@ class ViewerBackend(QObject):
             info.append(dict(title=pane.title, notice=self._errors.get(pane.layers[0]["key"] if pane.layers else "", "") or pane.notice,
                              rows=[dict(name=n, y=c) for n, c in zip(pane.rows, pane.centres)], masks=masks, labels=pane.labels,
                              cursorX=-1.0 if pane.cursor_x is None else float(pane.cursor_x), sel=[] if pane.selection is None else list(pane.selection),
-                             t0=pane.t0, t1=pane.t1))
+                             t0=pane.t0, t1=pane.t1, ticks=pane.ticks, bands=pane.bands))
         self._pane_info = info
         ov = pk.overview
         d = ov["density"]
         dens = [dict(x=i / ov["bins"], w=1.0 / ov["bins"], a=float(min(1.0, v * 3 + 0.15))) for i, v in enumerate(d) if v > 0]
         self._overview = dict(density=dens, labels=[dict(x=b["x0"], w=max(b["x1"] - b["x0"], 0.002), color=b["color"], lane=b["lane"], flag=b["flag"]) for b in ov["labels"]],
-                              view=dict(x=ov["view"][0], w=ov["view"][1] - ov["view"][0]), cursor=-1.0 if ov["cursor"] is None else ov["cursor"])
+                              view=dict(x=ov["view"][0], w=ov["view"][1] - ov["view"][0]), cursor=-1.0 if ov["cursor"] is None else ov["cursor"],
+                              records=[dict(x=r["x0"], w=max(r["x1"] - r["x0"], 0.001), kind=r["kind"], label=r["label"]) for r in ov.get("records", [])])
         self._status = pk.status
         self.render_ms = (time.perf_counter() - t) * 1000
         for key, a, b in pk.needs:
@@ -467,6 +546,8 @@ class ViewerBackend(QObject):
 
     @pyqtSlot(str, result=bool)
     def dismissBad(self, mask_id):
+        if self.timeline_blocked("改坏段"):
+            return False
         row = next((r for r in self._bad if r["id"] == mask_id), None)
         if row is None or not self._operator.strip():
             self._status = "请先在右侧填写操作者姓名" if row is not None else "没有这条坏段"
@@ -478,6 +559,8 @@ class ViewerBackend(QObject):
 
     @pyqtSlot(str, result=bool)
     def addBadFromSelection(self, channel):
+        if self.timeline_blocked("标坏段"):
+            return False
         sel = self.vm.selection
         if sel is None or not self._operator.strip() or channel not in self.vm.names:
             self._status = "请先框选时间段并填写操作者姓名" if sel is None or not self._operator.strip() else "未知通道"

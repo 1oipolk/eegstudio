@@ -11,6 +11,8 @@ Rectangle {
     property real laneH: 14
     property real titleH: 18
     property real lanesH: laneH * 4
+    property real bandH: backend.timelineInfo.records > 1 ? 13 : 0  // the strip of records and gaps (only when there is more than one record)
+    property real axisH: 22 + bandH  // time ruler (+ record strip) between the title and the label lanes
     property int paneCount: (backend.mode === "single" || backend.mode === "overlay") ? 1 : 2
     property bool vertical: backend.vertical && paneCount === 2
 
@@ -63,8 +65,27 @@ Rectangle {
                 Rectangle { visible: backend.mode === "overlay"; width: 9; height: 9; y: 3; color: "#d9822b" }
                 Text { font.pixelSize: 12; color: "#243746"; text: pane.info ? pane.info.title : "" } } }
 
+        // time axis: clock-time ruler (and, on the timeline, the strip of records and gaps). Drag = pan, wheel = zoom, click = cursor.
+        Item { id: axis; objectName: "timeAxis" + pane.index; x: 54; y: root.titleH; width: parent.width - 54; height: root.axisH; clip: true
+            Rectangle { anchors.fill: parent; color: "#f1f4f7" }
+            Repeater { model: pane.info ? pane.info.bands : []
+                Rectangle { x: modelData.f0 * axis.width; width: Math.max((modelData.f1 - modelData.f0) * axis.width, 1); y: 0; height: root.bandH
+                    color: modelData.kind === "gap" ? "#ecd9b8" : index % 2 ? "#cfe3ea" : "#d9e8d4"; border.color: "#ffffff"; border.width: 1
+                    Text { anchors.verticalCenter: parent.verticalCenter; x: 3; width: parent.width - 6; elide: Text.ElideRight; font.pixelSize: 10; color: "#41546a"; text: modelData.label } } }
+            Repeater { model: pane.info ? pane.info.ticks : []
+                Item { x: modelData.f * axis.width; y: root.bandH; height: 22
+                    Rectangle { width: 1; height: modelData.major ? 9 : 5; y: 22 - height; color: "#7d8fa0" }
+                    Text { x: 3; y: 1; font.pixelSize: 10; color: modelData.major ? "#243746" : "#6b7a89"; text: modelData.label } } }
+            MouseArea { id: axisMouse; anchors.fill: parent; property real lastX: 0; property bool moved: false; hoverEnabled: true
+                ToolTip.visible: containsMouse && !pressed; ToolTip.delay: 700; ToolTip.text: "时间轴：左右拖动平移，滚轮缩放，点击放置光标"
+                onPressed: (m) => { lastX = m.x; moved = false; root.forceActiveFocus() }
+                onPositionChanged: (m) => { if (!pressed) return; if (Math.abs(m.x - lastX) > 0) moved = true; backend.drag(pane.index, m.x - lastX, axis.width); lastX = m.x }
+                onReleased: (m) => { if (!moved) backend.setCursorFraction(pane.index, m.x / axis.width, 0) }
+                onWheel: (w) => backend.wheel(pane.index, w.angleDelta.y, w.angleDelta.x, w.pixelDelta.y, w.pixelDelta.x, true, false, false, Math.max(0, Math.min(1, w.x / axis.width))) }
+        }
+
         // label lanes: doctor / model / manual / final
-        Item { id: lanes; x: 54; y: root.titleH; width: parent.width - 54; height: root.lanesH; clip: true
+        Item { id: lanes; x: 54; y: root.titleH + root.axisH; width: parent.width - 54; height: root.lanesH; clip: true
             Repeater { model: 4
                 Rectangle { y: index * root.laneH; width: lanes.width; height: root.laneH; color: index % 2 ? "#f6f8fa" : "#eef2f5" } }
             Repeater { model: ["医生", "模型", "人工", "最终"]
@@ -81,13 +102,13 @@ Rectangle {
                         elide: Text.ElideRight; font.pixelSize: 10; color: "white"; text: (modelData.badge === "model_auto" ? "⚙ " : "") + modelData.text }
                     Text { visible: modelData.kind === "line" && modelData.room > 26; anchors.verticalCenter: parent.verticalCenter; x: 5; width: Math.min(modelData.room - 8, 170)
                         elide: Text.ElideRight; font.pixelSize: 10; font.bold: modelData.selected; color: modelData.color; text: modelData.text }
-                    MouseArea { anchors.fill: parent; anchors.margins: -2; onClicked: labels.select(modelData.id) }
+                    MouseArea { anchors.fill: parent; anchors.margins: -2; onClicked: backend.scope === "timeline" ? backend.pickMark(modelData.id) : labels.select(modelData.id) }
                 }
             }
         }
 
         // channel names, aligned with the rows of the plot
-        Item { id: names; objectName: "namesColumn"; x: 0; y: root.titleH + root.lanesH; width: 54; height: parent.height - y; clip: true
+        Item { id: names; objectName: "namesColumn"; x: 0; y: root.titleH + root.axisH + root.lanesH; width: 54; height: parent.height - y; clip: true
             Repeater { model: pane.info ? pane.info.rows : []
                 Text { y: modelData.y - height / 2; x: 2; width: 50; elide: Text.ElideRight; font.pixelSize: 10; color: "#41546a"; text: modelData.name }
             }
@@ -100,13 +121,13 @@ Rectangle {
         }
 
         // scroll bar of the rows (only when there are more rows than fit)
-        Rectangle { id: vbar; visible: backend.scroll.visible === true; x: 49; y: root.titleH + root.lanesH; width: 5; height: parent.height - y; color: "#e3e9ee"
+        Rectangle { id: vbar; visible: backend.scroll.visible === true; x: 49; y: root.titleH + root.axisH + root.lanesH; width: 5; height: parent.height - y; color: "#e3e9ee"
             Rectangle { id: thumb; width: parent.width; radius: 2; color: "#7d8fa0"; height: Math.max(20, parent.height * backend.scroll.size); y: parent.height * backend.scroll.pos }
             MouseArea { anchors.fill: parent; anchors.margins: -4
                 onPressed: (m) => backend.setScrollFraction((m.y - thumb.height / 2) / Math.max(1, vbar.height - thumb.height))
                 onPositionChanged: (m) => { if (pressed) backend.setScrollFraction((m.y - thumb.height / 2) / Math.max(1, vbar.height - thumb.height)) } } }
 
-        Item { id: plot; x: 54; y: root.titleH + root.lanesH; width: parent.width - 54; height: parent.height - y; clip: true
+        Item { id: plot; x: 54; y: root.titleH + root.axisH + root.lanesH; width: parent.width - 54; height: parent.height - y; clip: true
             // quality masks (below the traces)
             Repeater { model: pane.info ? pane.info.masks : []
                 Rectangle { x: modelData.x; y: modelData.y; width: modelData.w; height: modelData.h; color: modelData.color
@@ -194,7 +215,7 @@ Rectangle {
         spacing: 0
 
         Rectangle { Layout.fillWidth: true; height: 24; color: "#243746"
-            Text { anchors.verticalCenter: parent.verticalCenter; x: 8; font.pixelSize: 12; color: "white"; text: backend.status } }
+            Text { anchors.verticalCenter: parent.verticalCenter; x: 8; width: parent.width - 16; elide: Text.ElideRight; font.pixelSize: 12; color: "white"; text: backend.status } }
 
         // layout of the view: one window, two windows (side by side / stacked), both stages in one window, or their difference
         Flow { Layout.fillWidth: true; Layout.margins: 3; spacing: 4
@@ -209,6 +230,22 @@ Rectangle {
             CK { visible: root.paneCount === 2; text: "光标联动"; checked: backend.links.cursor; onToggled: backend.setLink("cursor", checked) }
             CK { visible: root.paneCount === 2; text: "幅值联动"; checked: backend.links.gain; onToggled: backend.setLink("gain", checked) }
         }
+        // the time axis: one record or the whole timeline of the patient (all records in time order), jumping by clock time
+        Flow { Layout.fillWidth: true; Layout.margins: 3; spacing: 4
+            CL { text: "时间轴"; color: "#41546a" }
+            Chip { objectName: "scopeRecord"; text: "当前记录"; checked: backend.scope === "record"; onClicked: { if (backend.scope === "timeline") timeline.leaveToRecord(); else checked = true } }
+            Chip { objectName: "scopeTimeline"; text: timeline.busy ? "载入中…" : "时间线（患者全部记录）"; checked: backend.scope === "timeline"; enabled: !timeline.busy
+                onClicked: { if (backend.scope !== "timeline") timeline.enter(); else checked = true } }
+            CB { objectName: "prevRecord"; visible: backend.scope === "timeline"; text: "◀ 上一记录"; onClicked: backend.jumpRecord(-1) }
+            CB { objectName: "nextRecord"; visible: backend.scope === "timeline"; text: "下一记录 ▶"; onClicked: backend.jumpRecord(1) }
+            CL { text: "跳到"; color: "#41546a" }
+            CT { id: clockField; objectName: "clockField"; implicitWidth: 170; placeholderText: "时:分:秒，或 月-日 时:分"; selectByMouse: true; onAccepted: backend.jumpClock(text) }
+            CB { objectName: "clockGo"; text: "跳转"; onClicked: backend.jumpClock(clockField.text) }
+            CB { text: "取消"; visible: timeline.busy; onClicked: timeline.cancel() }
+            CL { visible: timeline.busy; text: Math.round(timeline.progress * 100) + " %  " + timeline.progressLabel; color: "#8a5a00" }
+            CL { visible: !timeline.busy && backend.scope === "timeline"; text: backend.timelineInfo.records + " 个记录 · " + backend.timelineInfo.first + " → " + backend.timelineInfo.last; color: "#286579" }
+        }
+        Text { visible: timeline.message !== "" && !timeline.busy; Layout.fillWidth: true; Layout.leftMargin: 6; Layout.rightMargin: 6; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#8a5a00"; text: timeline.message }
         // the stage strip: which stage of the processing is shown (A; and B when two stages are compared)
         Flow { Layout.fillWidth: true; Layout.leftMargin: 3; Layout.rightMargin: 3; spacing: 4
             CL { text: backend.mode === "single" ? "显示阶段" : "A 阶段"; color: "#286579"; font.bold: true }
@@ -252,12 +289,13 @@ Rectangle {
             Rectangle { objectName: "drawer"; Layout.fillHeight: true; Layout.preferredWidth: 340; Layout.maximumWidth: 340; clip: true; color: "#f7f9fb"
                 ColumnLayout { anchors.fill: parent; spacing: 0
                     TabBar { id: tabs; objectName: "tabs"; Layout.fillWidth: true
-                        TabButton { text: "坏道"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 56 }
-                        TabButton { text: "通道"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 56 }
-                        TabButton { text: "分析"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 56 }
-                        TabButton { objectName: "judgeTab"; text: "判读"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 56 }
-                        TabButton { objectName: "doctorTab"; text: "医生"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 56 }
-                        TabButton { objectName: "tuneTab"; text: "调参"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 56 }
+                        TabButton { text: "坏道"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 44 }
+                        TabButton { text: "通道"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 44 }
+                        TabButton { text: "分析"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 44 }
+                        TabButton { objectName: "judgeTab"; text: "判读"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 44 }
+                        TabButton { objectName: "doctorTab"; text: "医生"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 44 }
+                        TabButton { objectName: "tuneTab"; text: "调参"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 44 }
+                        TabButton { objectName: "timelineTab"; text: "时间线"; font.pixelSize: 12; implicitHeight: 26; implicitWidth: 56 }
                     }
                     StackLayout { Layout.fillWidth: true; Layout.fillHeight: true; currentIndex: tabs.currentIndex
                         // bad stretches
@@ -523,6 +561,31 @@ Rectangle {
                             ScrollBar.vertical: ScrollBar { }
                             StepWorkbench { id: tune; x: 8; y: 8; width: tuneFlick.width - 22; compact: true; showChecks: false }
                         }
+                        // the timeline: every record of the patient, and the marks of all of them with their real times
+                        ColumnLayout { objectName: "timelinePage"; spacing: 2
+                            Text { visible: backend.scope !== "timeline"; Layout.fillWidth: true; Layout.margins: 6; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#6b7a89"
+                                text: "切到上面的“时间线”后，这里列出这位患者所有记录，以及所有记录里医生的标记和最终事件（带真实时间）。点一条跳过去；“进入此记录”到那个记录里判读。时间线里只看、不改——判读、分析、标坏段都在单个记录里做。" }
+                            Text { visible: backend.scope === "timeline"; Layout.margins: 4; font.pixelSize: 11; font.bold: true; color: "#243746"; text: "记录（点一行跳到它的开头）" }
+                            ListView { id: recView; objectName: "recordsView"; visible: backend.scope === "timeline"; Layout.fillWidth: true; Layout.preferredHeight: Math.min(timeline.records.length, 5) * 22 + 2; clip: true; model: timeline.records
+                                delegate: Rectangle { width: recView.width; height: 22; color: index % 2 ? "#f7f9fb" : "#eef2f5"
+                                    Row { x: 6; anchors.verticalCenter: parent.verticalCenter; spacing: 8
+                                        Text { width: 76; font.pixelSize: 11; font.bold: true; color: "#243746"; text: modelData.id }
+                                        Text { width: 120; font.pixelSize: 11; color: "#41546a"; text: modelData.clock }
+                                        Text { font.pixelSize: 11; color: "#6b7a89"; text: modelData.minutes + " 分钟" } }
+                                    MouseArea { anchors.fill: parent; onClicked: backend.jumpToTime(modelData.offset) } } }
+                            RowLayout { visible: backend.scope === "timeline"; Layout.margins: 4
+                                CT { objectName: "markSearch"; Layout.fillWidth: true; implicitWidth: 80; placeholderText: "搜索标记（文字/记录/时间）"; text: timeline.search; onTextEdited: timeline.setSearch(text) }
+                                CK { text: "只看重要"; checked: timeline.onlyImportant; onToggled: timeline.setOnlyImportant(checked) } }
+                            Text { visible: backend.scope === "timeline"; Layout.leftMargin: 6; font.pixelSize: 10; color: "#6b7a89"; text: "共 " + timeline.markTotal + " 个标记" + (timeline.marks.length < timeline.markTotal ? "，列出 " + timeline.marks.length : "") }
+                            ListView { id: markView; objectName: "markView"; visible: backend.scope === "timeline"; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; model: timeline.marks
+                                ScrollBar.vertical: ScrollBar { }
+                                delegate: Rectangle { objectName: "mark_" + modelData.id; width: markView.width; height: 40; color: index % 2 ? "#f7f9fb" : "#eef2f5"
+                                    Rectangle { width: 5; height: parent.height; color: modelData.color }
+                                    Text { x: 10; y: 2; width: parent.width - 100; elide: Text.ElideRight; font.pixelSize: 11; color: "#243746"; text: modelData.timeText + "  " + modelData.text }
+                                    Text { x: 10; y: 21; width: parent.width - 100; elide: Text.ElideRight; font.pixelSize: 10; color: "#6b7a89"; text: modelData.record + " · " + modelData.categoryName + (modelData.uncertain ? " · 疑似" : "") }
+                                    CB { anchors.right: parent.right; anchors.rightMargin: 4; anchors.verticalCenter: parent.verticalCenter; text: "进入此记录"; implicitHeight: 22; font.pixelSize: 11; onClicked: timeline.openMark(modelData.id) }
+                                    MouseArea { anchors.fill: parent; anchors.rightMargin: 96; onClicked: timeline.jumpMark(modelData.id) } } }
+                        }
                     }
                 }
             }
@@ -536,6 +599,9 @@ Rectangle {
             Rectangle { anchors.fill: parent; color: "#eef2f5" }
             Repeater { model: backend.overview.density ? backend.overview.density : []
                 Rectangle { x: modelData.x * overview.width; width: Math.max(modelData.w * overview.width, 1); y: 0; height: 18; color: "#d0364a"; opacity: modelData.a } }
+            Repeater { model: backend.overview.records ? backend.overview.records : []
+                Rectangle { x: modelData.x * overview.width; width: Math.max(modelData.w * overview.width, 1); y: 39; height: 5
+                    color: modelData.kind === "gap" ? "#e0a020" : index % 2 ? "#7fb0c2" : "#8cc08a" } }
             Repeater { model: backend.overview.labels ? backend.overview.labels : []
                 Rectangle { x: modelData.x * overview.width; width: Math.max(modelData.flag ? 2 : modelData.w * overview.width, 2); y: 20 + modelData.lane * 5; height: 5; color: modelData.color } }
             Rectangle { visible: backend.overview.view !== undefined; x: backend.overview.view ? backend.overview.view.x * overview.width : 0

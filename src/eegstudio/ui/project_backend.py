@@ -173,6 +173,11 @@ class ProjectBackend(QObject):
         self.changed.emit()
 
     # ------------------------------------------------------------------ open
+    def set_current(self, rid: str) -> None:
+        """The open record changed without the page being asked (back from the timeline): mark it in the table, stay on the page."""
+        self._current = rid
+        self.refresh()
+
     @pyqtSlot(str)
     def openRecord(self, rid):
         try:
