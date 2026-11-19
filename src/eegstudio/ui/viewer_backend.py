@@ -11,6 +11,8 @@ from ..viewer_core.viewmodel import MODES, TRACK_NAMES, ViewModel
 FILTER_PRESETS = {"无": {}, "0.5–40 Hz": dict(highpass=0.5, lowpass=40.0), "1–70 Hz": dict(highpass=1.0, lowpass=70.0),
                   "0.5–40 Hz + 50 Hz 陷波": dict(highpass=0.5, lowpass=40.0, notch=50.0, harmonics=True), "仅 50 Hz 陷波": dict(notch=50.0, harmonics=True)}
 MONTAGES = {"原样": "as_recorded", "平均参考": "average", "双极（双香蕉）": "bipolar", "ICA 成分（回顾性）": "ica", "ICA 去除后（回顾性）": "ica_clean"}
+SHORT_NAMES = {"S0": "原始", "S1": "质量掩码", "S2": "修复", "S3": "高通+陷波", "S4": "去伪迹", "S5": "重参考", "S6": "低通+降采样", "S7": "最终"}
+ROW_HEIGHTS = ["自适应", "24", "32", "40", "56", "80", "120"]
 BAD_DISPLAY = {"原样": "as_is", "置零": "zero", "隐藏": "hide"}
 
 
@@ -64,6 +66,8 @@ class ViewerBackend(QObject):
         self._errors: dict[str, str] = {}
         self.render_ms = 0.0
         self._bad = self._bad_rows()
+        self._scroll = dict(visible=False, pos=0.0, size=1.0)
+        self._vertical = False
 
     def rebind(self, vm: ViewModel, steps: list[tuple[str, str]], overrides=None, on_overrides=None) -> None:
         """Show another state (e.g. after a new processing run) in the same window."""
@@ -101,13 +105,25 @@ class ViewerBackend(QObject):
     def status(self):
         return self._status
 
+    @pyqtProperty("QVariantMap", notify=paneInfoChanged)
+    def scroll(self):
+        return self._scroll
+
+    @pyqtProperty(str, notify=stateChanged)
+    def rowHeightLabel(self):
+        return "自适应" if self.vm.row_px is None else f"{self.vm.row_px:g}"
+
+    @pyqtProperty("QStringList", constant=True)
+    def rowHeightChoices(self):
+        return list(ROW_HEIGHTS)
+
     @pyqtProperty("QVariantMap", notify=overviewChanged)
     def overview(self):
         return self._overview
 
     @pyqtProperty("QVariantList", notify=stateChanged)
     def steps(self):
-        return [dict(key=k, label=f"{k} {lab}") for k, lab in self._steps]
+        return [dict(key=k, label=f"{k} {lab}", short=f"{k} {SHORT_NAMES.get(k, lab)}") for k, lab in self._steps]
 
     @pyqtProperty("QVariantList", notify=badListChanged)
     def badList(self):
@@ -120,6 +136,17 @@ class ViewerBackend(QObject):
     @pyqtProperty(str, notify=stateChanged)
     def mode(self):
         return self.vm.mode
+
+    @pyqtProperty(bool, notify=stateChanged)
+    def vertical(self):
+        return self._vertical
+
+    @pyqtSlot(bool)
+    def setVertical(self, on):
+        """Two windows stacked (True) or side by side (False)."""
+        self._vertical = bool(on)
+        self.stateChanged.emit()
+        self.refresh()
 
     @pyqtProperty(str, notify=stateChanged)
     def tool(self):
@@ -172,15 +199,16 @@ class ViewerBackend(QObject):
         t = time.perf_counter()
         pk = self.vm.render(w, h)
         info = []
+        self._scroll = dict(visible=pk.panes[0].v_total > pk.panes[0].v_height + 0.5, pos=pk.panes[0].v_offset / max(pk.panes[0].v_total, 1.0), size=min(1.0, pk.panes[0].v_height / max(pk.panes[0].v_total, 1.0)))
         for p, pane in enumerate(pk.panes):
-            row_h = h / max(len(pane.rows), 1)
+            row_h = pane.row_h
             layers = self.items[p] if p < len(self.items) else []
             for li, it in enumerate(layers):
                 if li < len(pane.layers):
                     it.set_vertices(pane.layers[li]["vertices"], [pane.layers[li]["color"]])
                 else:
                     it.set_vertices(np.zeros((0, 0, 2), np.float32))
-            masks = [dict(x=m["x0"] * w, w=max((m["x1"] - m["x0"]) * w, 1.0), y=m["row"] * row_h, h=row_h, color=qv.STATUS_COLORS.get(m["status"], "#667789"),
+            masks = [dict(x=m["x0"] * w, w=max((m["x1"] - m["x0"]) * w, 1.0), y=m["row"] * row_h - pane.v_offset, h=row_h, color=qv.STATUS_COLORS.get(m["status"], "#667789"),
                           status=m["status"]) for m in pane.masks]
             info.append(dict(title=pane.title, notice=self._errors.get(pane.layers[0]["key"] if pane.layers else "", "") or pane.notice,
                              rows=[dict(name=n, y=c) for n, c in zip(pane.rows, pane.centres)], masks=masks, labels=pane.labels,
@@ -315,6 +343,34 @@ class ViewerBackend(QObject):
     @pyqtSlot(str)
     def setOrder(self, kind):
         self.vm.set_order(kind)
+        self.refresh()
+
+    @pyqtSlot(str)
+    def setRowHeight(self, label):
+        """'自适应' fits every row in the window (rows never thinner than 18 px); a number fixes the row height in px and the rows scroll."""
+        try:
+            self.vm.set_row_height(None if label == "自适应" else float(label))
+        except ValueError as e:
+            self._status = str(e)
+            self.statusChanged.emit()
+        self.stateChanged.emit()
+        self.refresh()
+
+    @pyqtSlot(float)
+    def scrollRows(self, dpx):
+        self.vm.scroll_rows(dpx)
+        self.refresh()
+
+    @pyqtSlot(float)
+    def setScrollFraction(self, f):
+        self.vm.set_v_fraction(f)
+        self.refresh()
+
+    @pyqtSlot(int)
+    def scrollPage(self, direction):
+        """PageUp / PageDown: one screen of rows."""
+        page = self._size()[1] * 0.9 if self.vm._v_range > 0 else 0.0
+        self.vm.scroll_rows(direction * page)
         self.refresh()
 
     @pyqtSlot(str)

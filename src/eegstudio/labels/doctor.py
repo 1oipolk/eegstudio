@@ -59,7 +59,23 @@ def classify(text: str, categories: list[dict]) -> str:
     return "other"
 
 
-def doctor_lines(log: list[dict], rules: dict | None = None) -> list[DoctorLine]:
+def cmt_marks(cmt: dict | None, start_local: str) -> list[dict]:
+    """The doctor's comments (CMT sidecar) as marks in record time. A comment carries the time of day; the record start turns it into seconds from the start
+    (a recording that passes midnight is handled). NUL padding is removed; comments without a time are left out."""
+    if not cmt or not cmt.get("comments") or not start_local:
+        return []
+    from datetime import datetime
+    st = datetime.fromisoformat(start_local)
+    tod0 = st.hour * 3600 + st.minute * 60 + st.second
+    out = []
+    for c in cmt["comments"]:
+        text = str(c.get("text", "")).replace("\x00", "").strip()
+        if text and c.get("time_seconds") is not None:
+            out.append(dict(text=text, time_seconds=float((c["time_seconds"] - tod0) % 86400), source="cmt"))
+    return out
+
+
+def doctor_lines(log: list[dict], rules: dict | None = None, cmt: list[dict] | None = None) -> list[DoctorLine]:
     """Every LOG line as a mark, in time order. The ids of onset / end lines equal the ids of ``rules.markers_from_log`` (so they are the candidates' markers)."""
     rules = rules or default_rules()
     cats = categories_of(rules)
@@ -70,6 +86,12 @@ def doctor_lines(log: list[dict], rules: dict | None = None) -> list[DoctorLine]
         cat = classify(text, cats)
         role = "start" if cat == "onset" else "end" if cat == "end" else cat
         out.append(DoctorLine(marker_id(role, t, text), t, text, cat, bool(unc.search(text))))
+    # comments: category "clinical" whatever they say (they are descriptions, not seizure-word candidates); the device's P_COMMENT line of the same moment is dropped
+    cmt = cmt or []
+    drop = {i for i, d in enumerate(out) if d.text.upper().startswith("P_COMMENT") and any(abs(d.time - c["time_seconds"]) <= 3.0 for c in cmt)}
+    out = [d for i, d in enumerate(out) if i not in drop]
+    for c in cmt:
+        out.append(DoctorLine(marker_id("clinical", c["time_seconds"], c["text"]), c["time_seconds"], c["text"], "clinical", bool(unc.search(c["text"]))))
     return sorted(out, key=lambda d: (d.time, d.text))
 
 

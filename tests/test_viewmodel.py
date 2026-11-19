@@ -37,7 +37,7 @@ def hi_from(layer, pane, row):
 
 def test_split_render_shapes_and_row_layout(vm):
     pk = vm.render(700, 570)
-    assert len(pk.panes) == 2 and [p.title for p in pk.panes] == ["原始", "最终"] and pk.needs == []
+    assert len(pk.panes) == 2 and [p.title for p in pk.panes] == ["S0 原始", "S7 最终"] and pk.needs == []
     for p in pk.panes:
         assert p.notice == "" and len(p.layers) == 1 and p.rows == CH
         assert p.layers[0]["vertices"].shape == (19, 2 * 700 + 2, 2)
@@ -53,7 +53,7 @@ def test_modes_single_overlay_and_diff(vm):
     assert len(pk.panes) == 1 and [l["key"] for l in pk.panes[0].layers] == ["S0", "S7"] and "+" in pk.panes[0].title
     vm.set_mode("diff")
     pk = vm.render(400, 380)
-    assert [p.title for p in pk.panes] == ["原始", "原始 − 最终"]
+    assert [p.title for p in pk.panes] == ["S0 原始", "差值：S0 原始 − S7 最终"]
     raw_hi = hi_from(pk.panes[0].layers[0], pk.panes[0], 2)
     diff_hi = hi_from(pk.panes[1].layers[0], pk.panes[1], 2)
     # B = 0.5 * A, so A - B = 0.5 * A and the plotted envelope of the difference is half of A's
@@ -76,7 +76,7 @@ def test_hide_solo_gain_and_order(vm):
     vm.toggle_hidden("F3")
     pk = vm.render(300, 170)
     assert "Cz" not in pk.panes[0].rows and "F3" not in pk.panes[0].rows and len(pk.panes[0].rows) == 17
-    assert pk.panes[0].centres[1] == pytest.approx(1.5 * 10)  # the freed space is shared: rows are now 10 px high
+    assert pk.panes[0].centres[1] == pytest.approx(1.5 * 18)  # rows never get thinner than MIN_ROW_PX (18): 17 rows of 18 px, the rows scroll in the 170 px window
     vm.toggle_solo("T3")
     vm.toggle_solo("Pz")
     assert vm.render(300, 100).panes[0].rows == ["T3", "Pz"]  # solo wins over the remaining visible set, in file order
@@ -185,7 +185,7 @@ def test_traces_are_clipped_inside_their_own_row():
     m.jump_to(30.0, span=20.0)
     pk = m.render(400, 190)
     y = pk.panes[0].layers[0]["vertices"][2][:, 1]
-    row_h = 10.0
+    row_h = 18.0  # MIN_ROW_PX: 19 rows do not fit 190 px, so the rows are 18 px and scroll
     assert np.all(np.abs(y - pk.panes[0].centres[2]) <= 0.45 * row_h + 1e-3)
 
 
@@ -300,3 +300,36 @@ def test_dense_doctor_marks_cross_the_waveform_only_when_important(vm):
     vm.labels += [LabelItem("doctor", 40.0 + i * 0.1, None, "x", "info", id=f"u{i}", kind="line", category="other") for i in range(70)]
     geo = {g["id"]: g for g in vm.render(700, 570).panes[0].labels}
     assert geo["t3"]["through"] is True and geo["t4"]["through"] is False  # a selected mark always crosses
+
+
+def test_rows_scroll_when_they_do_not_fit_and_the_plain_wheel_scrolls_them(vm):
+    pk = vm.render(400, 190)  # 19 rows in 190 px: not thinner than 18 px
+    p = pk.panes[0]
+    assert p.row_h == 18.0 and p.v_total == 19 * 18 and p.v_height == 190 and p.v_offset == 0.0 and p.centres[0] == 9.0
+    assert vm.wheel(0, angle_dy=-120) == "scroll_vertical"  # the wheel rolled towards the user: rows move up (the view goes down)
+    pk = vm.render(400, 190)
+    assert pk.panes[0].v_offset == pytest.approx(45.0) and pk.panes[0].centres[0] == pytest.approx(9.0 - 45.0)
+    vm.scroll_rows(10_000)
+    pk = vm.render(400, 190)
+    assert pk.panes[0].v_offset == pytest.approx(19 * 18 - 190) and pk.panes[0].centres[-1] == pytest.approx(190 - 9.0)  # clamped: the last row is at the bottom edge
+    vm.set_v_fraction(0.5)
+    assert vm.render(400, 190).panes[0].v_offset == pytest.approx((19 * 18 - 190) / 2)
+    vm.wheel(0, angle_dy=120)
+    assert vm.render(400, 190).panes[0].v_offset < (19 * 18 - 190) / 2
+    big = vm.render(400, 19 * 40)  # a tall window: everything fits, nothing to scroll
+    assert big.panes[0].v_offset == 0.0 and big.panes[0].row_h == 40.0 and big.panes[0].v_total == big.panes[0].v_height
+
+
+def test_fixed_row_height(vm):
+    vm.set_row_height(60.0)
+    p = vm.render(400, 570).panes[0]
+    assert p.row_h == 60.0 and p.v_total == 19 * 60 and p.v_height == 570 and len(p.rows) == 19
+    vm.scroll_rows(100.0)
+    assert vm.render(400, 570).panes[0].v_offset == pytest.approx(100.0) and vm.render(400, 570).panes[0].centres[0] == pytest.approx(30.0 - 100.0)
+    vm.set_row_height(None)
+    assert vm.render(400, 570).panes[0].v_offset == 0.0 and vm.render(400, 570).panes[0].row_h == 30.0
+    with pytest.raises(ValueError):
+        vm.set_row_height(5.0)
+    vm.set_row_height(60.0)
+    pk = vm.render(400, 570)
+    assert len(pk.panes[0].masks) >= 0 and all(m["row"] < 19 for m in pk.panes[0].masks)  # masks keep their row index; the backend places them with the scroll offset

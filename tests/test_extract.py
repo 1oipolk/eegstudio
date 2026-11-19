@@ -179,3 +179,17 @@ def test_incomplete_record_cannot_be_opened(tmp_path):
     (tmp_path / "x").mkdir()
     with pytest.raises(ValueError, match="completed"):
         ScalpRecord(tmp_path / "x")
+
+
+def test_extracted_record_keeps_no_folder_path(root, tmp_path):
+    r, _ = root
+    plan = survey(r)
+    confirm_all_defaults(plan, by="tester")
+    res = ex.extract_batch(plan, tmp_path / "out", verify=False)
+    assert res["SCALPSEEG"] == "done"
+    for rid in ("EEGREC", "SCALPSEEG"):
+        folder = tmp_path / "out" / rid
+        text = (folder / "meta.json").read_text(encoding="utf-8") + (folder / "seeg_registry.json").read_text(encoding="utf-8")
+        assert str(r) not in text and "pytest" not in text and "sub" not in json.loads((folder / "meta.json").read_text(encoding="utf-8"))["source"].get("name", "")
+        src = json.loads((folder / "meta.json").read_text(encoding="utf-8"))["source"]
+        assert src["name"] == f"{rid}.EEG" and len(src["root_id"]) == 10 and "path" not in src  # only the file name; the plan (local) maps it back

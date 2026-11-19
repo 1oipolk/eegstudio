@@ -28,6 +28,7 @@ LAYER_COLORS = ["#286579", "#d9822b"]
 CLIP_ROWS = 0.9  # a trace is cut at this fraction of its own row height, centred on the row (0.45 row each way)
 MODES = ("single", "split", "overlay", "diff")
 ICA_KINDS = ("ica", "ica_clean")
+MIN_ROW_PX = 18.0  # rows never get thinner than this: with more channels than fit, the rows scroll (plain wheel / scroll bar / PageUp-PageDown)
 MAX_THROUGH_MARKS = 60
 IMPORTANT_MARKS = ("onset", "end", "start")
 
@@ -62,6 +63,10 @@ class PaneRender:
     t0: float = 0.0
     t1: float = 0.0
     px_per_uv: list[float] = field(default_factory=list)
+    row_h: float = 0.0
+    v_offset: float = 0.0  # px the rows are scrolled up
+    v_total: float = 0.0  # px of all rows together
+    v_height: float = 0.0  # px of the plot area
 
 
 @dataclass
@@ -91,6 +96,8 @@ class ViewModel:
         self.split = SplitView(Viewport(self.duration, fs), Viewport(self.duration, fs))
         self.order_kind, self.hidden, self.solo, self.channel_gain = "file", set(), set(), {}
         self.gain_mode, self.montage, self.filter, self.bad_display = "auto", "as_recorded", DisplayFilter(), "as_is"
+        self.row_px: float | None = None  # None: fit all rows into the window (not thinner than MIN_ROW_PX); a number: fixed row height, the rows scroll
+        self.v_offset = 0.0
         self.ica = None  # IcaModel fitted on a selection (memory only, never saved); montages "ica" (components) and "ica_clean" (components removed)
         self.ica_removed: set[int] = set()
         self.show_masks, self.show_flags = True, False
@@ -205,7 +212,24 @@ class ViewModel:
             self.split.pan("left" if pane == 0 else "right", act.amount * vp.span)
         elif act.kind == "gain":
             self.split.scale_gain("left" if pane == 0 else "right", act.amount)
+        elif act.kind == "scroll_vertical":
+            self.scroll_rows(act.amount * 3.0)
         return act.kind
+
+    def set_row_height(self, px: float | None) -> None:
+        if px is not None and not (MIN_ROW_PX <= px <= 400):
+            raise ValueError(f"row height must be between {MIN_ROW_PX:g} and 400 px")
+        self.row_px = px
+        self.v_offset = 0.0 if px is None else self.v_offset
+
+    def scroll_rows(self, dpx: float) -> None:
+        self.v_offset = max(0.0, self.v_offset + dpx)  # clamped to the real range at the next render
+
+    def set_v_fraction(self, f: float) -> None:
+        """Scroll bar: 0 = top, 1 = bottom."""
+        self.v_offset = max(0.0, min(float(f), 1.0)) * self._v_range
+
+    _v_range = 0.0
 
     # ------------------------------------------------------------------ helpers
     def _rows(self) -> tuple[list[str], np.ndarray | None]:
@@ -325,15 +349,18 @@ class ViewModel:
         return out
 
     # ------------------------------------------------------------------ rendering
+    def _name(self, key: str) -> str:
+        return f"{key} {self.sources[key].label}"
+
     def _pane_specs(self) -> list[tuple[str, list[str]]]:
         a, b = self.pane_keys
         if self.mode == "single":
-            return [(a, [a])]
+            return [(self._name(a), [a])]
         if self.mode == "overlay":
-            return [(f"{self.sources[a].label} + {self.sources[b].label}", [a, b])]
+            return [(f"{self._name(a)}  +  {self._name(b)}", [a, b])]
         if self.mode == "diff":
-            return [(self.sources[a].label, [a]), (f"{self.sources[a].label} − {self.sources[b].label}", ["diff"])]
-        return [(self.sources[a].label, [a]), (self.sources[b].label, [b])]
+            return [(self._name(a), [a]), (f"差值：{self._name(a)} − {self._name(b)}", ["diff"])]
+        return [(self._name(a), [a]), (self._name(b), [b])]
 
     def _decide_path(self, srcs: list[SignalSource], diff: bool, t0: float, t1: float) -> tuple[bool, str]:
         """(use real samples?, notice). Step snapshots and differences need samples; filters and montages need them too but can fall
@@ -351,8 +378,13 @@ class ViewModel:
     def render(self, width: int, height: float) -> Packet:
         names, matrix = self._rows()
         vis = self._visible(names)
-        row_h = height / max(len(vis), 1)
-        centres = [(k + 0.5) * row_h for k in range(len(vis))]
+        n_rows = max(len(vis), 1)
+        row_h = self.row_px if self.row_px else max(height / n_rows, MIN_ROW_PX)
+        total = row_h * n_rows
+        self._v_range = max(0.0, total - height)
+        self.v_offset = min(max(self.v_offset, 0.0), self._v_range)
+        self._row_h = row_h
+        centres = [(k + 0.5) * row_h - self.v_offset for k in range(len(vis))]
         ref = self._amp_reference(names, matrix)
         px = max(int(width), 1)
         panes, needs = [], []
@@ -399,12 +431,13 @@ class ViewModel:
                 sel = ((max(self.selection[0], t0) - t0) / (t1 - t0) * width, (min(self.selection[1], t1) - t0) / (t1 - t0) * width)
             gain = self.split.gain["left" if p == 0 else "right"]
             pxv = [float(row_h * 0.45 / ref[i] * gain * self.channel_gain.get(names[i], 1.0)) for i in vis]
-            panes.append(PaneRender(title, layers, [names[i] for i in vis], centres, rect_masks, self._label_geometry(vp, width), notice, cursor_x, sel, t0, t1, pxv))
+            panes.append(PaneRender(title, layers, [names[i] for i in vis], centres, rect_masks, self._label_geometry(vp, width), notice, cursor_x, sel, t0, t1, pxv,
+                                    row_h, self.v_offset, total, float(height)))
         return Packet(panes, self._overview(), self._status(), needs)
 
 
     def _layer(self, lo, hi, vis, width, height, ref, pane, key, color, centres, rect_masks, names, baseline=None):
-        row_h = height / max(len(vis), 1)
+        row_h = self._row_h
         gain = self.split.gain["left" if pane == 0 else "right"]
         px_per_uv = np.array([row_h * 0.45 / ref[i] * gain * self.channel_gain.get(names[i], 1.0) for i in vis], np.float32)
         lo_v, hi_v = lo[vis], hi[vis]

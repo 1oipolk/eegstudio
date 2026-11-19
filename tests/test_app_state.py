@@ -48,7 +48,7 @@ def test_sources_follow_the_enabled_steps(state):
 def test_the_assembled_viewer_renders_raw_vs_final_and_a_step_on_demand(state):
     vm, _, _, _ = state
     pk = vm.render(500, 380)
-    assert [p.title for p in pk.panes] == ["原始", "残余复检（最终）"] and all(p.notice == "" and len(p.layers) == 1 for p in pk.panes)
+    assert [p.title for p in pk.panes] == ["S0 原始", "S7 残余复检（最终）"] and all(p.notice == "" and len(p.layers) == 1 for p in pk.panes)
     vm.set_step(1, "S3")
     vm.jump_to(60.0, span=20.0)
     pk = vm.render(500, 380)
@@ -63,4 +63,4 @@ def test_the_assembled_viewer_renders_raw_vs_final_and_a_step_on_demand(state):
     for k in ("S2", "S3"):
         vm.sources[k].prepare(*vm._margin_span(vm.vp(0).t0, vm.vp(0).t1))
     pk = vm.render(500, 380)
-    assert [p.title for p in pk.panes] == ["坏道置零/插值", "坏道置零/插值 − 高通 + 陷波"] and len(pk.panes[1].layers) == 1
+    assert [p.title for p in pk.panes] == ["S2 坏道置零/插值", "差值：S2 坏道置零/插值 − S3 高通 + 陷波"] and len(pk.panes[1].layers) == 1

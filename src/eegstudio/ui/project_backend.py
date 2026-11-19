@@ -81,6 +81,10 @@ class ProjectBackend(QObject):
     def current(self):
         return self._current
 
+    @pyqtProperty(bool, notify=changed)
+    def hasRecord(self):
+        return bool(self._current)
+
     @pyqtProperty(str, notify=changed)
     def summary(self):
         return self._summary

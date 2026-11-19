@@ -12,6 +12,7 @@ Rectangle {
     property real titleH: 18
     property real lanesH: laneH * 4
     property int paneCount: (backend.mode === "single" || backend.mode === "overlay") ? 1 : 2
+    property bool vertical: backend.vertical && paneCount === 2
 
     Keys.onPressed: (e) => {
         if (e.key === Qt.Key_Left) backend.panFraction(0, -0.1)
@@ -19,6 +20,8 @@ Rectangle {
         else if (e.key === Qt.Key_Plus || e.key === Qt.Key_Equal) backend.zoomCentre(0, 1.25)
         else if (e.key === Qt.Key_Minus) backend.zoomCentre(0, 0.8)
         else if (e.key === Qt.Key_Home) backend.fitAll()
+        else if (e.key === Qt.Key_PageUp) backend.scrollPage(-1)
+        else if (e.key === Qt.Key_PageDown) backend.scrollPage(1)
         else if (e.key === Qt.Key_BraceLeft) backend.nextBad(-1)
         else if (e.key === Qt.Key_BraceRight) backend.nextBad(1)
         else if (e.key === Qt.Key_Comma) labels.nextLine(-1)
@@ -38,17 +41,24 @@ Rectangle {
     component CK: CheckBox { font.pixelSize: 12; implicitHeight: 24; topPadding: 0; bottomPadding: 0; spacing: 4 }
     component CC: ComboBox { font.pixelSize: 12; implicitHeight: 24; topPadding: 0; bottomPadding: 0 }
     component CL: Label { font.pixelSize: 12 }
+    component Chip: Button { id: chip; property color accent: "#286579"; checkable: true; font.pixelSize: 11; implicitHeight: 24; topPadding: 1; bottomPadding: 1; leftPadding: 8; rightPadding: 8
+        implicitWidth: implicitContentWidth + leftPadding + rightPadding
+        contentItem: Text { text: chip.text; font: chip.font; color: chip.checked ? "white" : "#243746"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+        background: Rectangle { radius: 3; color: chip.checked ? chip.accent : chip.hovered ? "#dfe8ee" : "#eef2f5"; border.color: chip.checked ? chip.accent : "#c9d3db" } }
     component CT: TextField { font.pixelSize: 12; implicitHeight: 24; topPadding: 2; bottomPadding: 2 }
 
     component Pane: Item {
         id: pane
         property int index: 0
         property var info: backend.panes.length > index ? backend.panes[index] : null
-        width: parent ? parent.width / root.paneCount : 0
-        height: parent ? parent.height : 0
+        width: parent ? (root.vertical ? parent.width : parent.width / root.paneCount) : 0
+        height: parent ? (root.vertical ? parent.height / root.paneCount : parent.height) : 0
 
         Rectangle { id: titleBar; width: parent.width; height: root.titleH; color: index === 0 ? "#dfe8ee" : "#e9e2f0"
-            Text { anchors.verticalCenter: parent.verticalCenter; x: 6; font.pixelSize: 12; color: "#243746"; text: pane.info ? pane.info.title : "" } }
+            Row { x: 6; spacing: 4; anchors.verticalCenter: parent.verticalCenter
+                Rectangle { visible: backend.mode === "overlay"; width: 9; height: 9; y: 3; color: "#286579" }
+                Rectangle { visible: backend.mode === "overlay"; width: 9; height: 9; y: 3; color: "#d9822b" }
+                Text { font.pixelSize: 12; color: "#243746"; text: pane.info ? pane.info.title : "" } } }
 
         // label lanes: doctor / model / manual / final
         Item { id: lanes; x: 54; y: root.titleH; width: parent.width - 54; height: root.lanesH; clip: true
@@ -79,6 +89,13 @@ Rectangle {
                 Text { y: modelData.y - height / 2; x: 2; width: 50; elide: Text.ElideRight; font.pixelSize: 10; color: "#41546a"; text: modelData.name }
             }
         }
+
+        // scroll bar of the rows (only when there are more rows than fit)
+        Rectangle { id: vbar; visible: backend.scroll.visible === true; x: 49; y: root.titleH + root.lanesH; width: 5; height: parent.height - y; color: "#e3e9ee"
+            Rectangle { id: thumb; width: parent.width; radius: 2; color: "#7d8fa0"; height: Math.max(20, parent.height * backend.scroll.size); y: parent.height * backend.scroll.pos }
+            MouseArea { anchors.fill: parent; anchors.margins: -4
+                onPressed: (m) => backend.setScrollFraction((m.y - thumb.height / 2) / Math.max(1, vbar.height - thumb.height))
+                onPositionChanged: (m) => { if (pressed) backend.setScrollFraction((m.y - thumb.height / 2) / Math.max(1, vbar.height - thumb.height)) } } }
 
         Item { id: plot; x: 54; y: root.titleH + root.lanesH; width: parent.width - 54; height: parent.height - y; clip: true
             // quality masks (below the traces)
@@ -170,20 +187,31 @@ Rectangle {
         Rectangle { Layout.fillWidth: true; height: 24; color: "#243746"
             Text { anchors.verticalCenter: parent.verticalCenter; x: 8; font.pixelSize: 12; color: "white"; text: backend.status } }
 
-        // controls
+        // layout of the view: one window, two windows (side by side / stacked), both stages in one window, or their difference
         Flow { Layout.fillWidth: true; Layout.margins: 3; spacing: 4
-            Repeater { model: [["single", "单窗"], ["split", "左右分屏"], ["overlay", "叠加"], ["diff", "差值"]]
-                CB { text: modelData[1]; checkable: true; checked: backend.mode === modelData[0]; onClicked: backend.setMode(modelData[0]) } }
-            CL { text: "A" }
-            CC { id: stepA; implicitWidth: 150; model: backend.steps; textRole: "label"
-                currentIndex: Math.max(0, backend.steps.findIndex(s => s.key === backend.paneKeys[0])); onActivated: backend.setStep(0, backend.steps[currentIndex].key) }
-            CL { text: "B" }
-            CC { id: stepB; implicitWidth: 150; model: backend.steps; textRole: "label"
-                currentIndex: Math.max(0, backend.steps.findIndex(s => s.key === backend.paneKeys[1])); onActivated: backend.setStep(1, backend.steps[currentIndex].key) }
+            CL { text: "布局"; color: "#41546a" }
+            CB { objectName: "modeSingle"; text: "单窗"; checkable: true; checked: backend.mode === "single"; onClicked: backend.setMode("single") }
+            CB { objectName: "modeSplitH"; text: "左右分屏"; checkable: true; checked: backend.mode === "split" && !backend.vertical; onClicked: { backend.setVertical(false); backend.setMode("split") } }
+            CB { objectName: "modeSplitV"; text: "上下分屏"; checkable: true; checked: backend.mode === "split" && backend.vertical; onClicked: { backend.setVertical(true); backend.setMode("split") } }
+            CB { objectName: "modeOverlay"; text: "叠加"; checkable: true; checked: backend.mode === "overlay"; onClicked: backend.setMode("overlay") }
+            CB { objectName: "modeDiff"; text: "差值 A−B"; checkable: true; checked: backend.mode === "diff"; onClicked: backend.setMode("diff") }
             CB { text: "对比上一步"; onClicked: backend.compareWithPrevious(backend.paneKeys[1]) }
-            CK { text: "时间联动"; checked: backend.links.time; onToggled: backend.setLink("time", checked) }
-            CK { text: "光标联动"; checked: backend.links.cursor; onToggled: backend.setLink("cursor", checked) }
-            CK { text: "幅值联动"; checked: backend.links.gain; onToggled: backend.setLink("gain", checked) }
+            CK { visible: root.paneCount === 2; text: "时间联动"; checked: backend.links.time; onToggled: backend.setLink("time", checked) }
+            CK { visible: root.paneCount === 2; text: "光标联动"; checked: backend.links.cursor; onToggled: backend.setLink("cursor", checked) }
+            CK { visible: root.paneCount === 2; text: "幅值联动"; checked: backend.links.gain; onToggled: backend.setLink("gain", checked) }
+        }
+        // the stage strip: which stage of the processing is shown (A; and B when two stages are compared)
+        Flow { Layout.fillWidth: true; Layout.leftMargin: 3; Layout.rightMargin: 3; spacing: 4
+            CL { text: backend.mode === "single" ? "显示阶段" : "A 阶段"; color: "#286579"; font.bold: true }
+            Repeater { model: backend.steps
+                Chip { objectName: "stageA_" + modelData.key; text: modelData.short; accent: "#286579"; checked: backend.paneKeys[0] === modelData.key
+                    onClicked: backend.setStep(0, modelData.key) } }
+        }
+        Flow { Layout.fillWidth: true; Layout.leftMargin: 3; Layout.rightMargin: 3; spacing: 4; visible: backend.mode !== "single"
+            CL { text: "B 阶段"; color: "#d9822b"; font.bold: true }
+            Repeater { model: backend.steps
+                Chip { objectName: "stageB_" + modelData.key; text: modelData.short; accent: "#d9822b"; checked: backend.paneKeys[1] === modelData.key
+                    onClicked: backend.setStep(1, modelData.key) } }
         }
         Flow { Layout.fillWidth: true; Layout.margins: 3; spacing: 4
             CL { text: "导联" }
@@ -194,6 +222,8 @@ Rectangle {
             CC { implicitWidth: 80; model: backend.badDisplayNames; onActivated: backend.setBadDisplay(currentText) }
             CK { text: "显示掩码"; checked: true; onToggled: backend.setShowMasks(checked) }
             CB { text: "自动增益"; checkable: true; checked: true; onClicked: backend.setGainMode(checked ? "auto" : "fixed") }
+            CL { text: "行高" }
+            CC { objectName: "rowHeightBox"; implicitWidth: 86; model: backend.rowHeightChoices; currentIndex: Math.max(0, backend.rowHeightChoices.indexOf(backend.rowHeightLabel)); onActivated: backend.setRowHeight(currentText) }
             Repeater { model: [["browse", "浏览"], ["annotate", "标注"], ["analysis", "分析/框选"]]
                 CB { text: modelData[1]; checkable: true; checked: backend.tool === modelData[0]; onClicked: backend.setTool(modelData[0]) } }
             CB { text: "全程"; onClicked: backend.fitAll() }
@@ -201,9 +231,9 @@ Rectangle {
 
         RowLayout { Layout.fillWidth: true; Layout.fillHeight: true; spacing: 0
             Item { id: panes; Layout.fillWidth: true; Layout.fillHeight: true
-                Row { anchors.fill: parent
+                Grid { anchors.fill: parent; columns: root.vertical ? 1 : 3
                     Pane { index: 0 }
-                    Rectangle { width: root.paneCount === 2 ? 1 : 0; height: parent.height; color: "#9fb0bf" }
+                    Rectangle { width: root.paneCount === 2 ? (root.vertical ? parent.width : 1) : 0; height: root.paneCount === 2 ? (root.vertical ? 1 : parent.height) : 0; color: "#9fb0bf" }
                     Pane { index: 1; visible: root.paneCount === 2 }
                 }
             }

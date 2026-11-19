@@ -100,15 +100,15 @@ def extract_record(record: RecordInfo, plan: IngestPlan, out_dir: str | Path, *,
     cmt = read_cmt(src.with_suffix(".CMT")) if src.with_suffix(".CMT").exists() else None
     meta = dict(schema=1, kind=KIND, id=record.id, fs=record.fs, samples=record.samples, start_local=record.start_local, model=record.model,
                 patient_key=record.patient_key, record_type=record.record_type, channels=channels,
-                source=dict(path=str(src), size=st.st_size, mtime_ns=st.st_mtime_ns, layout=record.layout,
-                            source_channels=len(record.channels)),
+                source=dict(name=src.name, root_id=hashlib.sha1(str(plan.root).encode("utf-8")).hexdigest()[:10], size=st.st_size, mtime_ns=st.st_mtime_ns,
+                            layout=record.layout, source_channels=len(record.channels)),  # (no folder path: it may contain a patient's name; the import plan keeps the mapping locally)
                 decision=dict(overrides=decision.overrides, include_aux=decision.include_aux, confirmed_by=decision.confirmed_by,
                               confirmed_at=decision.confirmed_at),
                 extraction=dict(verified=bool(verify), created=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                                 signal_sha256=_sha256_file(sig_path), skipped=[c.name for c in cp.skipped]))
     (part / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
-    (part / "seeg_registry.json").write_text(json.dumps(dict(source=str(src), fs=record.fs, samples=record.samples, contacts=seeg_rows,
-                                                             note="sEEG signals are not copied; read them from the source file"),
+    (part / "seeg_registry.json").write_text(json.dumps(dict(source=src.name, fs=record.fs, samples=record.samples, contacts=seeg_rows,
+                                                             note="sEEG signals are not copied; read them from the source file (the import plan maps the file name to its location)"),
                                                         ensure_ascii=False, indent=1), encoding="utf-8")
     (part / "doctor_events.json").write_text(json.dumps(dict(log=log, cmt=cmt), ensure_ascii=False, indent=1), encoding="utf-8")
     prog_path.unlink(missing_ok=True)

@@ -57,8 +57,9 @@ def build_state(record: ScalpRecord, processed: str | Path, cache_dir: str | Pat
 def make_store(record, folder):
     """The label store of a record: coverage is the whole record, the doctor's LOG is the source of the doctor track."""
     from ..labels.store import LabelStore
-    log = record.doctor_events["log"] if hasattr(record, "doctor_events") else []
-    return LabelStore(folder, record.samples / record.fs, log, grid=1.0 / float(record.fs))
+    from ..labels.doctor import cmt_marks
+    ev = record.doctor_events if hasattr(record, "doctor_events") else {}
+    return LabelStore(folder, record.samples / record.fs, ev.get("log", []), grid=1.0 / float(record.fs), doctor_comments=cmt_marks(ev.get("cmt"), getattr(record, "start_local", "")))
 
 
 def build_raw_state(record, cache_dir: str | Path, labels: list[LabelItem] | None = None):
@@ -110,7 +111,28 @@ def open_viewer(record_dir: str, processed_dir: str, cache_dir: str | None = Non
     return app, view, backend
 
 
-def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = ""):  # pragma: no cover - needs a display
+PLACEHOLDER = "__none__"
+
+
+def make_placeholder(work_root: Path) -> Path:
+    """A minute of zeros (19 scalp channels) that stands in while no record is open, so every page has something to bind to; the pages cover it with a hint."""
+    import json
+
+    from ..ingest.channels import CORE_19
+    d = Path(work_root) / ".placeholder"
+    if not (d / "done.json").exists():
+        d.mkdir(parents=True, exist_ok=True)
+        np.save(d / "signal.npy", np.zeros((len(CORE_19), 250 * 60), np.int16))
+        meta = dict(schema=1, kind="eegstudio_scalp_v1", id=PLACEHOLDER, fs=250, samples=250 * 60, start_local="2000-01-01T00:00:00", record_type="eeg_only", patient_key="",
+                    channels=[dict(name=n, uv_per_count=0.09765625) for n in CORE_19])
+        (d / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        (d / "doctor_events.json").write_text(json.dumps(dict(log=[], cmt=None)), encoding="utf-8")
+        (d / "seeg_registry.json").write_text(json.dumps(dict(contacts=[])), encoding="utf-8")
+        (d / "done.json").write_text('{"done": true}', encoding="utf-8")
+    return d
+
+
+def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", import_folder: str = ""):  # pragma: no cover - needs a display
     """The window: ① records (a folder of extracted records, EEG and sEEG-file scalp records together, batch processing), ② preprocessing, ③ the viewer with analysis, labelling
     and the doctor's marks. ``path`` is either one record folder (single-record use; ``work_dir`` is that record's work folder) or a folder of records
     (``work_dir`` is the project's work root with one sub-folder per record)."""
@@ -127,6 +149,7 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = ""):  #
     from .analysis_backend import AnalysisBackend
     from .label_backend import LabelBackend
     from .prep_backend import PrepBackend
+    from .import_backend import ImportBackend
     from .project_backend import ProjectBackend
     from .viewer_backend import ViewerBackend
 
@@ -139,12 +162,17 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = ""):  #
     else:
         project = Project(path, work_dir)
         first = next((e for e in project.entries() if e.record_type in ("eeg_only", "seeg_with_scalp")), None)
-        if first is None:
-            raise SystemExit(f"no processable record (EEG or sEEG with scalp leads) below {path}")
-        rid0 = first.id
+        rid0 = first.id if first is not None else PLACEHOLDER  # an empty project starts with the placeholder and the import page
     cur: dict = {}
 
     def load(rid: str) -> None:
+        if rid == PLACEHOLDER:
+            from ..pipeline.session import PrepSession
+            ph = make_placeholder(project.work_root)
+            rec = ScalpRecord(ph)
+            work = project.work_root / ".placeholder_work"
+            cur.update(id=rid, record=rec, session=PrepSession(rec, work), work=work, cache=work / "viewer_cache", path=str(ph))
+            return
         e = project.entry(rid)
         rec = ScalpRecord(e.path)
         session = project.open_session(rid, rec)
@@ -171,7 +199,7 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = ""):  #
 
     def open_record(rid: str) -> None:
         """Hand another record to every page (the previous one is simply left; everything of it is on disk)."""
-        if rid == cur["id"]:
+        if rid == cur["id"] and rid != PLACEHOLDER:
             return
         load(rid)
         vm2, steps2, ov2, saver2 = state()
@@ -181,7 +209,12 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = ""):  #
         prep.rebind(cur["session"])
         labels.rebind(make_store(cur["record"], cur["work"] / "labels"), cur["path"], masks_path(), cur["work"] / "detections")
 
-    projects = ProjectBackend(project, open_record, rid0, start_page=1 if single else 0)
+    projects = ProjectBackend(project, open_record, "" if rid0 == PLACEHOLDER else rid0, start_page=1 if single else 0)
+    importer = ImportBackend(project, operator)
+    if import_folder:
+        importer.setFolder(import_folder)
+    importer.imported.connect(projects.refresh)
+    prep.operatorChanged.connect(lambda: setattr(importer, "operatorName", prep.operatorName))
 
     def reload():
         try:  # an exception inside a Qt slot would terminate the process: report it on the page instead
@@ -201,10 +234,10 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = ""):  #
     view = QQuickView()
     view.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
     ctx = view.engine().rootContext()
-    for name, obj in (("backend", backend), ("analysis", analysis), ("prep", prep), ("labels", labels), ("project", projects)):
+    for name, obj in (("backend", backend), ("analysis", analysis), ("prep", prep), ("labels", labels), ("project", projects), ("importer", importer)):
         ctx.setContextProperty(name, obj)
     view.engine().addImageProvider("analysis", analysis.images)
-    view._keep = (backend, analysis, prep, cur, labels, projects)  # the Python objects live as long as the window
+    view._keep = (backend, analysis, prep, cur, labels, projects, importer)  # the Python objects live as long as the window
     view.setSource(QUrl.fromLocalFile(str(Path(__file__).parent / "qml" / "Main.qml")))
     if view.status() != QQuickView.Status.Ready:
         raise SystemExit("QML errors: " + "; ".join(e.toString() for e in view.errors()))

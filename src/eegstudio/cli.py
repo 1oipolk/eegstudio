@@ -180,7 +180,9 @@ def _cmd_app(a) -> int:  # pragma: no cover - needs a display
     import os
 
     from .ui.app import open_app
-    app, view, *_ = open_app(a.record, a.work, size=a.size, operator=a.operator)
+    from pathlib import Path as _P
+    records = a.record or str(_P(a.work) / "records")  # without a folder: an empty project whose records come from "import NKT folder"
+    app, view, *_ = open_app(records, a.work, size=a.size, operator=a.operator, import_folder=a.import_folder or "")
     ms = os.environ.get("EEGSTUDIO_AUTOCLOSE_MS")  # for launcher self-tests: close the window by itself
     if ms:
         from PyQt6.QtCore import QTimer
@@ -254,9 +256,10 @@ def main(argv=None) -> int:
     bt.add_argument("--jobs", type=int, default=1, help="records processed in parallel (processes)")
     bt.set_defaults(fn=_cmd_batch)
     ap = sub.add_parser("app", help="open the application window: one record folder, or a folder of records (project)")
-    ap.add_argument("record", help="a record folder, or a folder that contains many records")
+    ap.add_argument("record", nargs="?", help="a record folder, or a folder that contains many records (default: <work>/records, filled by importing an NKT folder in the window)")
     ap.add_argument("--work", required=True, help="work folder for parameters, results and confirmations")
     ap.add_argument("--operator", default="", help="name recorded with every decision (can also be typed in the window)")
+    ap.add_argument("--import-folder", help="NKT folder to put into the import field of the records page (it is only filled in, nothing is scanned)")
     ap.add_argument("--size", type=parse_size, default=(1280, 800), help="window size, e.g. 1280x800")
     ap.set_defaults(fn=_cmd_app)
     args = p.parse_args(argv)

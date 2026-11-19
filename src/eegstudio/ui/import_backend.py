@@ -1,0 +1,409 @@
+"""Qt side of "import an NKT folder" (page ①): survey the folder, show and edit the channel classification per layout, confirm it by name, extract the scalp channels.
+
+Every step is the one the command line has (``ingest-survey`` / ``ingest-confirm`` / ``ingest-extract``): nothing is extracted before a named person confirmed the layout;
+sEEG-only files are listed but only registered; the source folder is only read. The plan (which contains the source paths, so it stays local) is saved in the work folder
+and survives a restart; confirmations made for an identical channel table are carried over to a new scan.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict
+from pathlib import Path
+
+from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtProperty, pyqtSignal, pyqtSlot
+
+from ..ingest.channels import AUX, SCALP, SEEG, UNKNOWN
+from ..ingest.extract import extract_batch
+from ..ingest.plan import IngestPlan, LayoutDecision, confirm_layout, resolve_channels, survey
+from ..project import TYPE_NAMES, Project
+
+KIND_NAMES = {SCALP: "头皮", SEEG: "sEEG 触点", AUX: "辅助（EKG 等）", UNKNOWN: "未识别"}
+KINDS = [SCALP, SEEG, AUX, UNKNOWN]
+
+
+def missing_21e(plan: IngestPlan) -> set[str]:
+    """Records whose electrode-name file (.21E) is not next to the .EEG: the channel names then come from the NK default table, which may not be what was recorded."""
+    return {r.id for r in plan.records if not Path(r.path).with_suffix(".21E").exists()}
+
+
+class _Signals(QObject):
+    progress = pyqtSignal(float, str)
+    scanned = pyqtSignal(object)
+    extracted = pyqtSignal(object)
+    failed = pyqtSignal(str)
+
+
+class _Job(QRunnable):
+    def __init__(self, fn, signals):
+        super().__init__()
+        self.fn, self.signals = fn, signals
+
+    def run(self):
+        try:
+            self.fn()
+        except Exception as e:
+            self.signals.failed.emit(f"{type(e).__name__}: {e}")
+
+
+class ImportBackend(QObject):
+    changed = pyqtSignal()
+    imported = pyqtSignal()  # records were extracted: the record table should refresh
+
+    def __init__(self, project: Project, operator: str = ""):
+        super().__init__()
+        self.project = project
+        self.operator = operator
+        self.dir = project.work_root / "import"
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.plan_path = self.dir / "plan.json"
+        self.plan: IngestPlan | None = IngestPlan.load(self.plan_path) if self.plan_path.exists() else None
+        self._folder = self.plan.root if self.plan else ""
+        self._no21e: set[str] = missing_21e(self.plan) if self.plan else set()
+        self._edits: dict[str, dict] = {}  # layout -> {"overrides": {str(index): {"kind", "name"}}, "aux": [names]} edited but not yet confirmed
+        self._selected = ""
+        self._busy, self._progress, self._label, self._message = "", 0.0, "", ""
+        self._verify = True
+        self._chan_filter = "头皮+辅助+未识别"
+        self._flag = {"cancel": False}
+        self._pool = QThreadPool(self)
+        self._pool.setMaxThreadCount(1)
+        self._sig = _Signals()
+        self._sig.progress.connect(self._on_progress)
+        self._sig.scanned.connect(self._on_scanned)
+        self._sig.extracted.connect(self._on_extracted)
+        self._sig.failed.connect(self._on_failed)
+        self._snap: dict = {}
+        self._refresh()
+
+    # ------------------------------------------------------------------ the displayed picture (rebuilt after every change; getters only read it)
+    def _decision(self, fp: str) -> LayoutDecision:
+        """The decision as it would be if the person confirmed now: stored decision + edits that are not confirmed yet."""
+        d = self.plan.decision(fp)
+        e = self._edits.get(fp)
+        if not e:
+            return d
+        return LayoutDecision(overrides={**d.overrides, **e["overrides"]}, include_aux=list(e["aux"]) if "aux" in e else list(d.include_aux), confirmed=False)
+
+    def _extracted(self, rid: str) -> bool:
+        return (self.project.records_dir / rid / "done.json").exists()
+
+    def _refresh(self) -> None:
+        try:
+            plan = self.plan
+            if plan is None:
+                self._snap = dict(layouts=[], channels=[], summary="还没有扫描任何文件夹", todo=0, ready=0)
+                return
+            layouts = []
+            for fp, recs in plan.layouts().items():
+                rep = recs[0]
+                dec = self._decision(fp)
+                stored = plan.decision(fp)
+                err = ""
+                try:
+                    cp = resolve_channels(rep, dec)
+                    counts = dict(scalp=len(cp.scalp), seeg=len(cp.seeg), aux=len(cp.aux), skipped=len(cp.skipped))
+                except ValueError as e:
+                    counts, err = dict(scalp=0, seeg=0, aux=0, skipped=0), str(e)
+                edited = fp in self._edits
+                status = "已修改，需重新确认" if edited and stored.confirmed else "已确认" if stored.confirmed else "待确认"
+                layouts.append(dict(fp=fp, short=fp[:8], files=len(recs), type=rep.record_type, typeName=TYPE_NAMES.get(rep.record_type, rep.record_type), fs=f"{rep.fs:g} Hz",
+                                    channels=len(rep.channels), counts=counts, status=status, confirmed=stored.confirmed and not edited, by=stored.confirmed_by if stored.confirmed else "",
+                                    at=stored.confirmed_at[:16].replace("T", " ") if stored.confirmed else "", error=err, selected=fp == self._selected,
+                                    example=rep.id, extractable=rep.record_type != "seeg_only",
+                                    warn=(f"{sum(1 for x in recs if x.id in self._no21e)} 个文件缺少 .21E（电极名文件）：通道名来自默认表，可能不对" if any(x.id in self._no21e for x in recs) else "")))
+            channels = []
+            if self._selected in plan.layouts():
+                rep = plan.layouts()[self._selected][0]
+                dec = self._decision(self._selected)
+                aux_on = set(dec.include_aux)
+                for c in rep.channels:
+                    o = dec.overrides.get(str(c["index"]), {})
+                    kind, name = o.get("kind", c["kind"]), o.get("name", c["name"])
+                    if not self._shown(kind):
+                        continue
+                    channels.append(dict(index=c["index"], original=c["original"], name=name, kind=kind, kindIndex=KINDS.index(kind), kindName=KIND_NAMES[kind], evidence=c["evidence"],
+                                         edited=bool(o), aux=kind == AUX, auxOn=name in aux_on))
+            ready = [r for r in plan.records if plan.decision(r.layout).confirmed and r.layout not in self._edits and r.record_type != "seeg_only"]
+            todo = [r for r in ready if not self._extracted(r.id)]
+            types: dict[str, int] = {}
+            for r in plan.records:
+                types[TYPE_NAMES.get(r.record_type, r.record_type)] = types.get(TYPE_NAMES.get(r.record_type, r.record_type), 0) + 1
+            self._snap = dict(layouts=layouts, channels=channels, todo=len(todo), ready=len(ready), already=len(ready) - len(todo),
+                              summary=f"{len(plan.records)} 个文件（" + "，".join(f"{k} {v}" for k, v in types.items()) + f"），{len(layouts)} 种通道布局，已确认 {sum(1 for l in layouts if l['confirmed'])} 种")
+        except Exception as e:  # pragma: no cover - defensive
+            self._message = f"刷新失败：{type(e).__name__}: {e}"
+
+    def _changed(self, message: str = "") -> None:
+        if message:
+            self._message = message
+        self._refresh()
+        self.changed.emit()
+
+    def _save(self) -> None:
+        if self.plan is not None:
+            self.plan.save(self.plan_path)
+
+    # ------------------------------------------------------------------ properties
+    def _g(self, k, d):
+        return self._snap.get(k, d)
+
+    @pyqtProperty(str, notify=changed)
+    def folder(self):
+        return self._folder
+
+    @pyqtProperty("QVariantList", notify=changed)
+    def layouts(self):
+        return self._g("layouts", [])
+
+    @pyqtProperty("QVariantList", notify=changed)
+    def channels(self):
+        return self._g("channels", [])
+
+    @pyqtProperty(str, notify=changed)
+    def summary(self):
+        return self._g("summary", "")
+
+    @pyqtProperty(str, notify=changed)
+    def extractInfo(self):
+        return f"可提取 {self._g('todo', 0)} 个文件（已确认布局且尚未提取）；已提取 {self._g('already', 0)} 个" if self.plan else ""
+
+    @pyqtProperty(int, notify=changed)
+    def todo(self):
+        return self._g("todo", 0)
+
+    @pyqtProperty(str, notify=changed)
+    def busy(self):
+        return self._busy
+
+    @pyqtProperty(float, notify=changed)
+    def progress(self):
+        return self._progress
+
+    @pyqtProperty(str, notify=changed)
+    def progressLabel(self):
+        return self._label
+
+    @pyqtProperty(str, notify=changed)
+    def message(self):
+        return self._message
+
+    @pyqtProperty(bool, notify=changed)
+    def verify(self):
+        return self._verify
+
+    @pyqtProperty(str, notify=changed)
+    def selectedLayout(self):
+        return self._selected
+
+    @pyqtProperty(str, notify=changed)
+    def recordsFolder(self):
+        return str(self.project.records_dir)
+
+    @pyqtProperty(str, notify=changed)
+    def operatorName(self):
+        return self.operator
+
+    @operatorName.setter
+    def operatorName(self, v):
+        self.operator = v
+        self.changed.emit()
+
+    # ------------------------------------------------------------------ folder and scan
+    @pyqtSlot(str)
+    def setFolder(self, text):
+        self._folder = text.strip().strip('"')
+        self.changed.emit()
+
+    @pyqtSlot(str)
+    def setFolderUrl(self, url):
+        """From the folder dialog (a file:/// url)."""
+        from PyQt6.QtCore import QUrl
+        self.setFolder(QUrl(url).toLocalFile() or url)
+
+    CHANNEL_FILTERS = {"头皮+辅助+未识别": (SCALP, AUX, UNKNOWN), "全部": (SCALP, SEEG, AUX, UNKNOWN), "只看头皮": (SCALP,), "只看 sEEG 触点": (SEEG,), "只看辅助": (AUX,), "只看未识别": (UNKNOWN,)}
+
+    def _shown(self, kind: str) -> bool:
+        return kind in self.CHANNEL_FILTERS[self._chan_filter]
+
+    @pyqtProperty("QStringList", constant=True)
+    def channelFilters(self):
+        return list(self.CHANNEL_FILTERS)
+
+    @pyqtProperty(str, notify=changed)
+    def channelFilter(self):
+        return self._chan_filter
+
+    @pyqtSlot(str)
+    def setChannelFilter(self, name):
+        if name in self.CHANNEL_FILTERS:
+            self._chan_filter = name
+            self._changed()
+
+    @pyqtSlot(bool)
+    def setVerify(self, on):
+        self._verify = bool(on)
+        self.changed.emit()
+
+    @pyqtSlot()
+    def scan(self):
+        if self._busy:
+            return
+        root = Path(self._folder)
+        if not self._folder or not root.is_dir():
+            self._changed("请输入存在的 NKT 文件夹路径（里面有 .EEG/.PNT/.LOG 文件）")
+            return
+        self._busy, self._progress, self._label, self._message = "scan", 0.0, "扫描文件头…", ""
+        self._flag["cancel"] = False
+        self.changed.emit()
+
+        def work():
+            plan = survey(root, progress=lambda f, name: self._sig.progress.emit(float(f), name))
+            plan.missing_21e = missing_21e(plan)  # (looked up here, on the worker thread: a network folder can be slow)
+            self._sig.scanned.emit(plan)
+
+        self._pool.start(_Job(work, self._sig))
+
+    def _on_progress(self, f, label):
+        self._progress, self._label = f, label
+        self.changed.emit()
+
+    def _on_scanned(self, plan: IngestPlan):
+        old = self.plan
+        carried = 0
+        if old is not None:
+            for fp in plan.layouts():  # a layout confirmed before (identical channel table) stays confirmed, with its edits
+                d = old.decisions.get(fp)
+                if d is not None and d.confirmed:
+                    plan.decisions[fp] = d
+                    carried += 1
+        self.plan, self._edits, self._busy = plan, {}, ""
+        self._no21e = set(getattr(plan, "missing_21e", set()))
+        self._selected = next((fp for fp, recs in plan.layouts().items() if recs[0].record_type != "seeg_only"), next(iter(plan.layouts()), ""))
+        self._save()
+        n = len(plan.records)
+        warn = f"；注意：{len(self._no21e)} 个文件旁边没有 .21E 电极名文件，通道名按 NK 默认表推断，请仔细核对分类" if self._no21e else ""
+        self._changed(f"扫描完成：{n} 个文件" + (f"；{carried} 种布局沿用了以前的确认" if carried else "") + "。请检查每种布局的通道分类并确认。" + warn if n else "这个文件夹里没有 .EEG 文件")
+
+    # ------------------------------------------------------------------ layouts and channels
+    @pyqtSlot(str)
+    def selectLayout(self, fp):
+        self._selected = fp
+        self._changed()
+
+    def _edit(self, fp: str) -> dict:
+        d = self.plan.decision(fp)
+        return self._edits.setdefault(fp, dict(overrides=dict(d.overrides), aux=list(d.include_aux)))
+
+    @pyqtSlot(int, int)
+    def setChannelKind(self, index, kind_index):
+        if self.plan is None or self._selected not in self.plan.layouts():
+            return
+        rep = self.plan.layouts()[self._selected][0]
+        c = next((x for x in rep.channels if x["index"] == index), None)
+        if c is None or not 0 <= kind_index < len(KINDS):
+            return
+        e = self._edit(self._selected)
+        o = dict(e["overrides"].get(str(index), {}))
+        o["kind"] = KINDS[kind_index]
+        e["overrides"][str(index)] = o
+        self._changed()
+
+    @pyqtSlot(int, str)
+    def setChannelName(self, index, name):
+        if self.plan is None or self._selected not in self.plan.layouts() or not name.strip():
+            return
+        e = self._edit(self._selected)
+        o = dict(e["overrides"].get(str(index), {}))
+        o["name"] = name.strip()
+        e["overrides"][str(index)] = o
+        self._changed()
+
+    @pyqtSlot(int, bool)
+    def setAuxOn(self, index, on):
+        if self.plan is None or self._selected not in self.plan.layouts():
+            return
+        row = next((c for c in self._g("channels", []) if c["index"] == index), None)
+        if row is None:
+            return
+        e = self._edit(self._selected)
+        aux = set(e["aux"])
+        (aux.add if on else aux.discard)(row["name"])
+        e["aux"] = sorted(aux)
+        self._changed()
+
+    def _confirm(self, fp: str) -> None:
+        e = self._edits.get(fp)
+        resolve_channels(self.plan.layouts()[fp][0], self._decision(fp))  # raises for duplicate names
+        confirm_layout(self.plan, fp, by=self.operator, overrides=(e or {}).get("overrides") or None, include_aux=(e or {}).get("aux"))
+        self._edits.pop(fp, None)
+
+    @pyqtSlot()
+    def confirmSelected(self):
+        if self.plan is None or not self._selected:
+            return
+        try:
+            self._confirm(self._selected)
+        except (ValueError, KeyError) as e:
+            self._changed("不能确认：" + ("请先在窗口右上角填写操作者姓名" if "name of the person" in str(e) else str(e)))
+            return
+        self._save()
+        self._changed(f"已由 {self.operator} 确认布局 {self._selected[:8]}")
+
+    @pyqtSlot()
+    def confirmAll(self):
+        """Explicit bulk confirmation of the automatic proposal (plus the edits made) for every layout that is not confirmed: the person says they looked."""
+        if self.plan is None:
+            return
+        n = 0
+        try:
+            for fp in self.plan.layouts():
+                if not self.plan.decision(fp).confirmed or fp in self._edits:
+                    self._confirm(fp)
+                    n += 1
+        except (ValueError, KeyError) as e:
+            self._changed("不能确认：" + ("请先在窗口右上角填写操作者姓名" if "name of the person" in str(e) else str(e)))
+            return
+        self._save()
+        self._changed(f"已由 {self.operator} 确认 {n} 种布局（接受自动建议）")
+
+    # ------------------------------------------------------------------ extraction
+    @pyqtSlot()
+    def extract(self):
+        if self._busy or self.plan is None:
+            return
+        todo = [r.id for r in self.plan.records if self.plan.decision(r.layout).confirmed and r.layout not in self._edits and r.record_type != "seeg_only" and not self._extracted(r.id)]
+        if not todo:
+            self._changed("没有可提取的文件：先确认布局（已提取过的文件不会重复提取）")
+            return
+        self._busy, self._progress, self._label, self._message = "extract", 0.0, "开始提取…", ""
+        self._flag["cancel"] = False
+        self.changed.emit()
+        plan, out, verify = self.plan, self.project.records_dir, self._verify
+
+        def work():
+            res = extract_batch(plan, out, only=todo, verify=verify, progress=lambda f, name: self._sig.progress.emit(float(f), f"{name}（{int(f * 100)} %）"), cancelled=lambda: self._flag["cancel"])
+            self._sig.extracted.emit(res)
+
+        self._pool.start(_Job(work, self._sig))
+
+    @pyqtSlot()
+    def cancel(self):
+        self._flag["cancel"] = True
+        self._label = "正在取消…（已提取的部分保留，下次从断点继续）"
+        self.changed.emit()
+
+    def _on_extracted(self, res: dict):
+        self._busy = ""
+        done = sum(1 for v in res.values() if v == "done")
+        failed = {k: v for k, v in res.items() if v.startswith("failed")}
+        cancelled = any(v == "cancelled" for v in res.values())
+        self.project.entries(refresh=True)
+        msg = f"提取完成：{done} 个成功" + (f"，{len(failed)} 个失败（{next(iter(failed.values()))[:80]}）" if failed else "") + ("；已取消" if cancelled else "") + "。到“记录列表”里处理和打开。"
+        self._changed(msg)
+        self.imported.emit()
+
+    def _on_failed(self, msg: str):
+        self._busy = ""
+        self._changed("失败：" + msg)
+
+    def wait_idle(self, timeout_ms: int = 3600000) -> bool:
+        return self._pool.waitForDone(timeout_ms)

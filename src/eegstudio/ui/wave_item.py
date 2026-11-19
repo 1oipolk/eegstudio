@@ -48,7 +48,18 @@ class WaveItem(QQuickItem):
     def updatePaintNode(self, old, data):
         channels, per = self.verts.shape[0], self.verts.shape[1] if self.verts.ndim == 3 else 0
         if channels == 0 or per == 0:
-            return None  # an absent node is fine; an empty one is never drawn again
+            if old is None:
+                return None  # an absent node is fine; an empty one is never drawn again
+            # Returning None here does NOT remove the node we made earlier: the old picture stayed on screen (a ghost layer that did not move with the others,
+            # seen when leaving the overlay layout). Keep the nodes and collapse every vertex into one point: degenerate triangles draw nothing.
+            child = old.firstChild()
+            while child is not None:
+                geo = child.geometry()
+                np.frombuffer(geo.vertexDataAsPoint2D(), dtype=np.float32).reshape(-1, 2)[:] = 0
+                geo.markVertexDataDirty()
+                child.markDirty(QSGNode.DirtyStateBit.DirtyGeometry)
+                child = child.nextSibling()
+            return old
         root = old
         if root is None or root.childCount() != channels:
             root = self._build()

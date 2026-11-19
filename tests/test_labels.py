@@ -356,3 +356,21 @@ def test_lines_follow_candidate_status_and_hidden_categories_persist(tmp_path):
     with pytest.raises(LabelError):
         s.set_category_shown("nope", True)
     assert [c["count"] for c in s.categories() if c["id"] == "iid"] == [1]
+
+
+def test_cmt_comments_become_clinical_marks_in_record_time(tmp_path):
+    from eegstudio.labels.doctor import cmt_marks
+    cmt = dict(comments=[dict(text="右上肢阵挛\x00\x00", slot=0, time_seconds=18 * 3600 + 41 * 60 + 24 + 100),
+                         dict(text="昏睡", slot=1, time_seconds=2 * 60),  # after midnight: the recording started at 18:38:24 the evening before
+                         dict(text="", slot=2, time_seconds=5), dict(text="没有时间", slot=3, time_seconds=None)])
+    marks = cmt_marks(cmt, "2025-11-28T18:38:24")
+    assert [(m["text"], m["time_seconds"]) for m in marks] == [("右上肢阵挛", 3 * 60 + 100.0), ("昏睡", (2 * 60 - (18 * 3600 + 38 * 60 + 24)) % 86400)]
+    assert cmt_marks(None, "2025-11-28T18:38:24") == [] and cmt_marks(cmt, "") == []
+    log_ = [dict(text="Sezure--on", time_seconds=100.0), dict(text="P_COMMENT", time_seconds=280.0), dict(text="P_COMMENT", time_seconds=9000.0)]
+    lines = doctor_lines(log_, None, marks)
+    assert [(d.text, d.category) for d in lines if d.category == "clinical"] == [("右上肢阵挛", "clinical"), ("昏睡", "clinical")]
+    assert [d.time for d in lines if d.text == "P_COMMENT"] == [9000.0]  # the device line next to a comment is dropped (the comment says more)
+    s = LabelStore(tmp_path / "c", 20000.0, log_, doctor_comments=marks)
+    s.operator = "t"
+    assert {c.id for c in s.doctor_candidates()} == {m.id for m in markers_from_log(log_)}  # comments are never seizure-word candidates
+    assert [c["count"] for c in s.categories() if c["id"] == "clinical"] == [2]

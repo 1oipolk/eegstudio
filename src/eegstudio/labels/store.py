@@ -35,7 +35,8 @@ def _now() -> str:
 
 
 class LabelStore:
-    def __init__(self, folder: str | Path, duration: float, doctor_log: list[dict] | None = None, coverage=None, rules: dict | None = None, grid: float = 0.0):
+    def __init__(self, folder: str | Path, duration: float, doctor_log: list[dict] | None = None, coverage=None, rules: dict | None = None, grid: float = 0.0,
+                 doctor_comments: list[dict] | None = None):
         self.dir = Path(folder)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.duration = float(duration)
@@ -43,6 +44,7 @@ class LabelStore:
         self.grid = grid  # seconds; times are snapped to it (0 = off)
         self.operator = ""
         self._log = list(doctor_log or [])
+        self._comments = list(doctor_comments or [])  # CMT comments as marks (see doctor.cmt_marks)
         self.model_candidates: list[Candidate] = []
         self.model_run: dict = {}
         path = self.dir / "labels.json"
@@ -148,7 +150,7 @@ class LabelStore:
     # ------------------------------------------------------------------ the doctor's marks (lines)
     def doctor_lines(self) -> list[DoctorLine]:
         if self._lines_cache is None:
-            self._lines_cache = doctor_lines(self._log, self.rules)
+            self._lines_cache = doctor_lines(self._log, self.rules, self._comments)
         return self._lines_cache
 
     def categories(self) -> list[dict]:
