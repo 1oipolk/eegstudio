@@ -138,7 +138,7 @@ def main():
     be.vm.set_selection(None)
     be.refresh()
     pump(app, 1.0)
-    for idx, tool in ((0, "browse"), (1, "browse"), (2, "analysis"), (3, "browse"), (4, "browse")):  # (the switches of pages 0 and 3 start off)
+    for idx, tool in ((0, "browse"), (1, "browse"), (2, "browse"), (3, "browse"), (4, "browse")):  # (the switches of pages 0, 2 and 3 start off)
         tabs.setProperty("currentIndex", idx)
         pump(app, 0.15)
         check(f"drawer page {idx} -> tool {tool}", be.tool == tool, be.toolHint)
@@ -177,6 +177,8 @@ def main():
     be.refresh()
     tabs.setProperty("currentIndex", 2)
     pump(app, 0.3)
+    h.click(view, find(root, "anaBoxArm"))  # the analysis page boxes once its switch is on
+    pump(app, 0.2)
     drag(view, plot_point(root, 0.3), plot_point(root, 0.5))
     ok = pump_until(app, lambda: analysis.data and analysis.data.get("psd") is not None or "psd" in str(analysis.data)[:2000] or (analysis.message and "正在分析" not in analysis.message and be.scope == "timeline" and analysis.data), 60)
     check("analysis page: the box inside ONE record is analysed on the timeline itself (no switching)", be.scope == "timeline" and bool(analysis.data), f"{analysis.message[:80]}")

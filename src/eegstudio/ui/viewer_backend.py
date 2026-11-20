@@ -36,11 +36,11 @@ MASK_STATUSES = ("invalid", "unknown", "suspect", "reconstructed")
 # have a switch the person turns on: "box" (drag a time span: for marking bad / drafting a label) and, when judging, "lines" (a click puts the start line, the next
 # click the end line). The analysis page boxes at once (a drag there only makes sense as a span to analyse). Panning is always possible on the time axis, with
 # Shift+drag, Shift+wheel and the arrow keys.
-TOOL_HINTS = {"browse": "拖动：平移", "badbox": "拖动：框选时间段（标坏段）· Shift+拖动平移", "badlines": "单击：坏段起点，再单击：终点 · 拖动平移", "analysis": "拖动：框选并分析 · Shift+拖动平移",
+TOOL_HINTS = {"browse": "拖动：平移", "badbox": "拖动：框选时间段（标坏段）· Shift+拖动平移", "badlines": "单击：坏段起点，再单击：终点 · 拖动平移", "analysis": "拖动：框选并分析 · Shift+拖动平移", "analysislines": "单击：起点，再单击：终点，然后分析 · 拖动平移",
               "annotate": "拖动：框选一段＝加人工段 · Shift+拖动平移", "lines": "单击：开始线（红 ▶），再单击：结束线（蓝 ◀）＝加人工段 · 拖动平移"}
 TAB_SCENES = {0: "bad", 1: "move", 2: "analysis", 3: "judge", 4: "move"}  # the drawer pages: bad stretches | channels | analysis | judging | labels
 TAB_TOOLS = {0: "badbox", 1: "browse", 2: "analysis", 3: "annotate", 4: "browse"}  # the tool when the page's switch is on (or the page has none)
-ARMABLE = {"bad": ("box", "lines"), "judge": ("box", "lines")}
+ARMABLE = {"bad": ("box", "lines"), "judge": ("box", "lines"), "analysis": ("box", "lines")}
 LANE_H = 14  # px of one label lane (the same number as in Viewer.qml)
 REASON_NAMES = {"flat": "平直", "saturation": "饱和", "nonfinite": "无数据", "recovery_hold": "恢复保持", "manual": "人工标坏", "composite_outlier": "综合离群", "low_std": "幅度过低",
                 "line_noise": "工频", "quality_warmup": "预热"}
@@ -342,7 +342,7 @@ class ViewerBackend(QObject):
     def _apply_tool(self) -> None:
         scene = TAB_SCENES.get(self._tab, "move")
         if scene == "analysis":
-            tool = "analysis"
+            tool = {"box": "analysis", "lines": "analysislines"}.get(self._armed, "browse")
         elif scene == "bad":
             tool = {"box": "badbox", "lines": "badlines"}.get(self._armed, "browse")
         elif scene == "judge":
@@ -362,24 +362,132 @@ class ViewerBackend(QObject):
 
     _bad_start = None
 
-    @pyqtSlot()
-    def badLineClick(self):
-        """The bad page in its start/end mode: the first click (at the cursor) is the start of the stretch, the next one its end; the stretch becomes the
-        selection that "标为坏段" uses."""
+    @pyqtSlot(result=bool)
+    def lineClick(self):
+        """The start/end mode of the bad and analysis pages: the first click (at the cursor) is the start of the span, the next one its end; the span becomes the
+        selection ("标为坏段" / the analysis use it). True when the span is complete."""
         t = self.vm.cursor
         if t is None:
-            return
+            return False
+        done = False
         if self._bad_start is None or t <= self._bad_start:
             self._bad_start = t
             self.vm.set_selection(None)
-            self._status = f"坏段起点 {self._clock(t)}：再单击终点"
+            self._status = f"起点 {self._clock(t)}：再单击终点"
         else:
             self.vm.set_selection(self._bad_start, t)
             self._bad_start = None
-            self._status = f"已选 {self._clock(self.vm.selection[0])}，{self.vm.selection[1] - self.vm.selection[0]:.1f} 秒：选好通道后点“标为坏段”"
+            done = True
+            what = "选好通道后点“标为坏段”" if TAB_SCENES.get(self._tab) == "bad" else "分析这一段"
+            self._status = f"已选 {self._clock(self.vm.selection[0])}，{self.vm.selection[1] - self.vm.selection[0]:.1f} 秒：{what}"
         self.selectionChanged.emit()
         self.statusChanged.emit()
         self.schedule()
+        return done
+
+    @pyqtSlot()
+    def badLineClick(self):  # (the bad page's name for it)
+        self.lineClick()
+
+    # ------------------------------------------------------------------ adjusting a bad stretch that was found (usually when looking at S1): the decision feeds S2 on
+    _edit_group: str = ""
+
+    @pyqtProperty("QVariantMap", notify=selectionChanged)
+    def editingBad(self):
+        """The bad stretch being adjusted: its id, channels, and the selection's start / end as clock times ({} when none)."""
+        g = getattr(self, "_groups", {}).get(self._edit_group)
+        if g is None:
+            return {}
+        sel = self.vm.selection or (g["start"], g["end"])
+        return dict(id=self._edit_group, n=len(g["channels"]), channels="、".join(g["channels"][:8]) + ("…" if len(g["channels"]) > 8 else ""),
+                    startText=self._clock(sel[0]), endText=self._clock(sel[1]), seconds=round(sel[1] - sel[0], 1), changed=abs(sel[0] - g["start"]) > 1e-6 or abs(sel[1] - g["end"]) > 1e-6)
+
+    @pyqtSlot(str)
+    def selectBadGroup(self, gid):
+        """A row of the bad list: show that stretch as the selection (its edges can be dragged or typed), centred in the view."""
+        g = getattr(self, "_groups", {}).get(gid)
+        if g is None:
+            return
+        self._edit_group = gid
+        self.vm.set_selection(g["start"], g["end"])
+        span = max(self.vm.vp(0).span if self.vm.vp(0).span < 600 else 0.0, (g["end"] - g["start"]) * 3, 20.0)
+        self.vm.jump_to((g["start"] + g["end"]) / 2, span=span)
+        self.selectionChanged.emit()
+        self.stateChanged.emit()
+        self.refresh()
+
+    @pyqtSlot()
+    def cancelBadAdjust(self):
+        self._edit_group = ""
+        self.vm.set_selection(None)
+        self.selectionChanged.emit()
+        self.refresh()
+
+    @pyqtSlot(str, float, float, int)
+    def dragSelectionEdge(self, which, dx_px, width_px, pane):
+        """A handle of the selection was dragged by dx pixels (which: "start" | "end")."""
+        sel = self.vm.selection
+        if sel is None or width_px <= 0:
+            return
+        dt = dx_px / width_px * self.vm.vp(pane).span
+        a, b = sel
+        if which == "start":
+            a = min(a + dt, b - 0.05)
+        else:
+            b = max(b + dt, a + 0.05)
+        self.vm.set_selection(max(a, 0.0), min(b, self.vm.duration))
+        self.selectionChanged.emit()
+        self.schedule()
+
+    def _parse_clock(self, text: str, ref: float) -> float | None:
+        text = text.strip()
+        if not text:
+            return None
+        tl = self.vm.timeline
+        if " " not in text and tl.clock(ref) is not None:
+            t = tl.find_clock(f"{tl.clock(ref):%Y-%m-%d} {text}")
+            if t is not None:
+                return t
+        return tl.find_clock(text)
+
+    @pyqtSlot(str, str, result=bool)
+    def setSelectionTimes(self, start_text, end_text):
+        """Typed clock times for the selection's start and end (MM-DD HH:MM:SS.s, or HH:MM:SS.s on the same day)."""
+        sel = self.vm.selection
+        ref = sel[0] if sel else (self.vm.vp(0).t0 + self.vm.vp(0).t1) / 2
+        a, b = self._parse_clock(start_text, ref), self._parse_clock(end_text, ref)
+        if a is None or b is None or b <= a:
+            self._status = "时间不对：用 月-日 时:分:秒.秒（或同一天的 时:分:秒.秒），终点要晚于起点"
+            self.statusChanged.emit()
+            return False
+        self.vm.set_selection(a, b)
+        self.selectionChanged.emit()
+        self.refresh()
+        return True
+
+    @pyqtSlot(result=bool)
+    def applyBadAdjust(self):
+        """Save the adjusted stretch: its masks are taken back and the same channels are marked bad over the new start / end (decisions of the person, kept with
+        the record; the preview and the processing use them from S2 on, the stored results become stale)."""
+        g = getattr(self, "_groups", {}).get(self._edit_group)
+        sel = self.vm.selection
+        if g is None or sel is None:
+            return False
+        if not self._operator.strip():
+            self._status = "请先在右侧填写操作者姓名"
+            self.statusChanged.emit()
+            return False
+        for m in g["members"]:
+            self.overrides.append(qv.QcOverride("dismiss", m["channel"], m["start"], m["end"], by=self._operator, target=qv.mask_id(m), status=m.get("status", "invalid"),
+                                                note="adjusted in the viewer (old extent)"))
+        for ch in g["channels"]:
+            self.overrides.append(qv.QcOverride("add", ch, sel[0], sel[1], by=self._operator, note="adjusted in the viewer (new extent)"))
+        self._edit_group = ""
+        self._overrides_changed()
+        self._status = f"已调整坏段：{self._clock(sel[0])} 起 {sel[1] - sel[0]:.1f} 秒（{len(g['channels'])} 个通道）；从 S2 起的预览和处理用新的范围（需要重新预览或处理）"
+        self.selectionChanged.emit()
+        self.statusChanged.emit()
+        return True
 
     @pyqtProperty(str, notify=stateChanged)
     def armed(self):
@@ -733,7 +841,7 @@ class ViewerBackend(QObject):
     def toolHint(self):
         scene = TAB_SCENES.get(self._tab, "move")
         if self.vm.tool == "browse" and scene in ARMABLE:
-            return "拖动：平移 · " + ("点“框选”或“标起止”选一段时间" if scene == "bad" else "点“框选一段”或“标开始/结束线”加人工段")
+            return "拖动：平移 · " + {"bad": "点“框选”或“标起止”选一段时间", "analysis": "点“框选”或“标起止”选一段来分析"}.get(scene, "点“框选一段”或“标开始/结束线”加人工段")
         return TOOL_HINTS.get(self.vm.tool, "")
 
     @pyqtSlot(str, bool)

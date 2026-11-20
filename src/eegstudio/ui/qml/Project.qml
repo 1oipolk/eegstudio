@@ -16,7 +16,7 @@ Rectangle {
 
     ColumnLayout { anchors.fill: parent; spacing: 0
         // ---- the two folders
-        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 84; color: "#243746"
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 116; color: "#243746"
             Column { anchors.fill: parent; anchors.margins: 8; spacing: 6
                 RowLayout { width: parent.width; spacing: 6
                     Text { Layout.preferredWidth: 96; text: "工作文件夹"; font.pixelSize: 12; color: "white" }
@@ -32,6 +32,15 @@ Rectangle {
                     CB { objectName: "browseButton"; text: "浏览…"; enabled: importer.busy === ""; onClicked: sourceDialog.open() }
                     CB { objectName: "scanButton"; text: importer.busy === "scan" ? "扫描中…" : "扫描并导入"; enabled: importer.busy === ""; onClicked: importer.scan() }
                     CB { objectName: "panelToggle"; text: importer.panelOpen ? "收起导入设置" : "导入设置"; visible: importer.layouts.length > 0; onClicked: importer.setPanelOpen(!importer.panelOpen) }
+                }
+                // the graphics adapter that draws the waveforms (detected at the start; the choice is used from the next start)
+                RowLayout { width: parent.width; spacing: 6
+                    Text { Layout.preferredWidth: 96; text: "显示硬件"; font.pixelSize: 12; color: "white" }
+                    Text { objectName: "gpuCurrent"; text: "现在：" + gpu.current; font.pixelSize: 12; color: "#dfe8ee"; elide: Text.ElideRight; Layout.maximumWidth: 460 }
+                    ComboBox { objectName: "gpuChoice"; implicitWidth: 300; implicitHeight: 26; font.pixelSize: 12; model: gpu.choices; textRole: "text"; currentIndex: gpu.choiceIndex
+                        onActivated: (i) => gpu.setChoice(gpu.choices[i].id) }
+                    Text { visible: gpu.restartNeeded; text: "重启程序后生效"; font.pixelSize: 12; color: "#ffd24d" }
+                    Item { Layout.fillWidth: true }
                 }
             } }
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: importer.busy !== "" || importer.message !== "" ? 24 : 0; visible: Layout.preferredHeight > 0; color: "#fff7e0"

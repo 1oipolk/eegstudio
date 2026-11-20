@@ -15,6 +15,7 @@ Rectangle {
     property real axisH: 22 + bandH  // time ruler (+ record strip) between the title and the label lanes
     property int paneCount: (backend.mode === "single" || backend.mode === "overlay") ? 1 : 2
     property bool vertical: backend.vertical && paneCount === 2
+    property bool moreOpen: false  // the display options row under the toolbar
 
     Component.onCompleted: backend.setTabTool(tabs.currentIndex)
     Connections { target: backend; function onLabelPicked(id) { labels.select(id) } }
@@ -161,6 +162,9 @@ Rectangle {
             // region selection (analysis tool)
             Rectangle { visible: pane.info && pane.info.sel.length === 2; x: visible ? pane.info.sel[0] : 0; width: visible ? pane.info.sel[1] - pane.info.sel[0] : 0
                 height: plot.height; color: "#188c91"; opacity: 0.18; border.color: "#188c91"; border.width: 1 }
+            // the handles of a bad stretch being adjusted (drag them)
+            Rectangle { objectName: "selHandle_start"; visible: backend.editingBad.id !== undefined && pane.info && pane.info.sel.length === 2; z: 21; x: visible ? pane.info.sel[0] - 3 : 0; width: 6; height: plot.height; color: "#8a1c2c"; opacity: 0.45 }
+            Rectangle { objectName: "selHandle_end"; visible: backend.editingBad.id !== undefined && pane.info && pane.info.sel.length === 2; z: 21; x: visible ? pane.info.sel[1] - 3 : 0; width: 6; height: plot.height; color: "#8a1c2c"; opacity: 0.45 }
             // cursor
             Rectangle { visible: pane.info && pane.info.cursorX >= 0; x: visible ? pane.info.cursorX : 0; width: 1; height: plot.height; color: "#167e83" }
             Rectangle { visible: pane.info && pane.info.notice !== ""; anchors.fill: parent; color: "#f4f7f9"; opacity: 0.92
@@ -186,6 +190,12 @@ Rectangle {
                 property bool moved: false
                 property bool panning: false
                 property string edge: ""
+                function selEdgeAt(x) {  // a handle of the bad stretch being adjusted (the selection) within 6 px of x
+                    if (backend.editingBad.id === undefined || !pane.info || pane.info.sel.length !== 2) return ""
+                    if (Math.abs(x - pane.info.sel[0]) <= 6) return "selstart"
+                    if (Math.abs(x - pane.info.sel[1]) <= 6) return "selend"
+                    return ""
+                }
                 function edgeAt(x) {  // the selected editable block's edge within 6 px of x
                     var labs = pane.info ? pane.info.labels : []
                     for (var i = 0; i < labs.length; i++) {
@@ -197,9 +207,13 @@ Rectangle {
                     }
                     return ""
                 }
-                onPressed: (m) => { lastX = m.x; pressX = m.x; moved = false; panning = backend.tool === "browse" || backend.tool === "lines" || backend.tool === "badlines" || (m.modifiers & Qt.ShiftModifier) !== 0
-                    edge = (backend.tool === "browse" || backend.tool === "annotate" || backend.tool === "lines") ? edgeAt(m.x) : ""; root.forceActiveFocus() }
+                onPressed: (m) => { lastX = m.x; pressX = m.x; moved = false; panning = backend.tool === "browse" || backend.tool === "lines" || backend.tool === "badlines" || backend.tool === "analysislines" || (m.modifiers & Qt.ShiftModifier) !== 0
+                    edge = selEdgeAt(m.x)
+                    if (edge === "") edge = (backend.tool === "browse" || backend.tool === "annotate" || backend.tool === "lines") ? edgeAt(m.x) : ""
+                    if (edge !== "") panning = false
+                    root.forceActiveFocus() }
                 onPositionChanged: (m) => {
+                    if (pressed && (edge === "selstart" || edge === "selend")) { backend.dragSelectionEdge(edge === "selstart" ? "start" : "end", m.x - lastX, plot.width, pane.index); lastX = m.x; moved = true; return }
                     if (pressed && edge !== "") { labels.dragBoundary(edge, m.x - lastX, plot.width, pane.index); lastX = m.x; moved = true; return }
                     if (!pressed) return
                     if (Math.abs(m.x - pressX) > 3) moved = true
@@ -207,7 +221,7 @@ Rectangle {
                     else backend.setSelectionFraction(pane.index, Math.max(0, Math.min(pressX, m.x)) / plot.width, Math.min(plot.width, Math.max(pressX, m.x)) / plot.width)
                 }
                 onReleased: (m) => { if (edge !== "") { edge = ""; return }
-                    if (!moved) { backend.setCursorFraction(pane.index, m.x / plot.width, 0); if (backend.tool === "lines") labels.markLine(); else if (backend.tool === "badlines") backend.badLineClick() }
+                    if (!moved) { backend.setCursorFraction(pane.index, m.x / plot.width, 0); if (backend.tool === "lines") labels.markLine(); else if (backend.tool === "badlines") backend.lineClick(); else if (backend.tool === "analysislines") { if (backend.lineClick()) analysis.run() } }
                     else if (panning) return
                     else if (backend.tool === "analysis") analysis.run()
                     else if (backend.tool === "annotate") labels.draftFromSelection() }
@@ -249,7 +263,7 @@ Rectangle {
                 ToolTip.text: "通道行变矮（Ctrl+↓；在通道名上下拖动也行；双击通道名或 Ctrl+0 自适应）"; onClicked: backend.resizeRows(1 / 1.2) }
             CB { objectName: "rowsTallerBar"; text: "行＋"; implicitWidth: 34; leftPadding: 3; rightPadding: 3; ToolTip.visible: hovered; ToolTip.delay: 500
                 ToolTip.text: "通道行变高（Ctrl+↑）"; onClicked: backend.resizeRows(1.2) }
-            CB { objectName: "moreButton"; text: "更多 ▾"; onClicked: moreMenu.open() }
+            CB { objectName: "moreButton"; text: root.moreOpen ? "收起 ▴" : "更多 ▾"; onClicked: root.moreOpen = !root.moreOpen }
             CB { text: "取消"; visible: timeline.busy; onClicked: timeline.cancel() }
             CL { visible: timeline.busy; text: Math.round(timeline.progress * 100) + " %  " + timeline.progressLabel; color: "#8a5a00" }
             // a detector scan of every record runs in the background: its progress is visible from every page
@@ -257,6 +271,37 @@ Rectangle {
                 Rectangle { width: parent.width * labels.scanProgress; height: parent.height; color: "#cfe0f2"; radius: 2 }
                 Text { x: 4; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 8; elide: Text.ElideRight; font.pixelSize: 10; color: "#243746"; text: "自动判别 " + Math.round(labels.scanProgress * 100) + " %" } }
         }
+        // ---- less used: display options, unfolded right under the toolbar (not a floating page)
+        Rectangle { id: moreMenu; objectName: "moreMenu"; visible: root.moreOpen; Layout.fillWidth: true; Layout.preferredHeight: visible ? moreFlow.height + 8 : 0; color: "#eef3f7"
+            border.color: "#c9d3db"
+            Flow { id: moreFlow; x: 6; y: 4; width: parent.width - 12; spacing: 10
+                Row { spacing: 4
+                    CL { text: "导联"; color: "#41546a"; anchors.verticalCenter: parent.verticalCenter }
+                    CC { implicitWidth: 140; model: backend.montageNames; currentIndex: backend.montageIndex; onActivated: backend.setMontage(currentText) } }
+                Row { spacing: 4
+                    CL { text: "显示滤波"; color: "#41546a"; anchors.verticalCenter: parent.verticalCenter }
+                    CC { implicitWidth: 150; model: backend.filterNames; onActivated: backend.setFilterPreset(currentText) } }
+                Row { spacing: 4
+                    CL { text: "坏段"; color: "#41546a"; anchors.verticalCenter: parent.verticalCenter }
+                    CC { implicitWidth: 76; model: backend.badDisplayNames; onActivated: backend.setBadDisplay(currentText) }
+                    CK { text: "显示掩码"; checked: true; onToggled: backend.setShowMasks(checked) }
+                    CK { text: "自动增益"; checked: true; onToggled: backend.setGainMode(checked ? "auto" : "fixed") } }
+                Row { spacing: 4
+                    CL { text: "行高"; color: "#41546a"; anchors.verticalCenter: parent.verticalCenter }
+                    CB { objectName: "rowsThinner"; text: "−"; implicitWidth: 26; leftPadding: 2; rightPadding: 2; onClicked: backend.resizeRows(1 / 1.2) }
+                    CC { objectName: "rowHeightBox"; implicitWidth: 86; model: backend.rowHeightChoices; currentIndex: Math.max(0, backend.rowHeightChoices.indexOf(backend.rowHeightLabel)); displayText: backend.rowHeightLabel; onActivated: backend.setRowHeight(currentText) }
+                    CB { objectName: "rowsTaller"; text: "＋"; implicitWidth: 26; leftPadding: 2; rightPadding: 2; onClicked: backend.resizeRows(1.2) } }
+                Row { spacing: 4
+                    CL { text: "标签色带"; color: "#41546a"; anchors.verticalCenter: parent.verticalCenter }
+                    Repeater { model: backend.laneChoices
+                        CK { objectName: "lane_" + modelData.id; text: modelData.name; checked: modelData.shown
+                            onToggled: { backend.setLaneShown(modelData.id, checked); checked = Qt.binding(function() { return modelData.shown }) } } } }
+                Row { spacing: 4; visible: root.paneCount === 2
+                    CL { text: "两窗联动"; color: "#41546a"; anchors.verticalCenter: parent.verticalCenter }
+                    CK { text: "时间"; checked: backend.links.time; onToggled: backend.setLink("time", checked) }
+                    CK { text: "光标"; checked: backend.links.cursor; onToggled: backend.setLink("cursor", checked) }
+                    CK { text: "幅值"; checked: backend.links.gain; onToggled: backend.setLink("gain", checked) } }
+            } }
         Text { visible: timeline.message !== "" && !timeline.busy; Layout.fillWidth: true; Layout.leftMargin: 6; Layout.rightMargin: 6; elide: Text.ElideRight; font.pixelSize: 10; color: "#6b7a89"; text: timeline.message }
         // the stages of the processing: A (and B when two are compared); a stage that has not been worked out yet is locked
         Flow { Layout.fillWidth: true; Layout.leftMargin: 3; Layout.rightMargin: 3; spacing: 4
@@ -276,40 +321,6 @@ Rectangle {
                     onClicked: backend.setStep(1, modelData.key) } }
             CB { text: "对比上一步"; onClicked: backend.compareWithPrevious(backend.paneKeys[1]) }
         }
-
-        // ---- less used: display options
-        Popup { id: moreMenu; objectName: "moreMenu"; parent: Overlay.overlay; x: Math.max(4, root.width - 380); y: 70; width: 370; padding: 10; modal: false; focus: true
-            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-            background: Rectangle { color: "#fbfcfd"; border.color: "#9fb0bf"; radius: 4 }
-            contentItem: Column { spacing: 6
-                Text { text: "显示选项"; font.pixelSize: 13; font.bold: true; color: "#243746" }
-                Flow { width: parent.width; spacing: 6
-                    CL { text: "导联"; color: "#41546a" }
-                    CC { implicitWidth: 150; model: backend.montageNames; currentIndex: backend.montageIndex; onActivated: backend.setMontage(currentText) }
-                    CL { text: "显示滤波"; color: "#41546a" }
-                    CC { implicitWidth: 150; model: backend.filterNames; onActivated: backend.setFilterPreset(currentText) } }
-                Flow { width: parent.width; spacing: 6
-                    CL { text: "坏段"; color: "#41546a" }
-                    CC { implicitWidth: 80; model: backend.badDisplayNames; onActivated: backend.setBadDisplay(currentText) }
-                    CK { text: "显示掩码"; checked: true; onToggled: backend.setShowMasks(checked) }
-                    CK { text: "自动增益"; checked: true; onToggled: backend.setGainMode(checked ? "auto" : "fixed") } }
-                Flow { width: parent.width; spacing: 6
-                    CL { text: "行高"; color: "#41546a" }
-                    CB { objectName: "rowsThinner"; text: "−"; implicitWidth: 26; leftPadding: 2; rightPadding: 2; onClicked: backend.resizeRows(1 / 1.2) }
-                    CC { objectName: "rowHeightBox"; implicitWidth: 86; model: backend.rowHeightChoices; currentIndex: Math.max(0, backend.rowHeightChoices.indexOf(backend.rowHeightLabel)); displayText: backend.rowHeightLabel; onActivated: backend.setRowHeight(currentText) }
-                    CB { objectName: "rowsTaller"; text: "＋"; implicitWidth: 26; leftPadding: 2; rightPadding: 2; onClicked: backend.resizeRows(1.2) }
-                    Text { text: "（通道名上下拖动、Ctrl+↑/↓ 也行）"; font.pixelSize: 10; color: "#6b7a89"; anchors.verticalCenter: parent.verticalCenter } }
-                Flow { width: parent.width; spacing: 6
-                    CL { text: "标签色带"; color: "#41546a" }
-                    Repeater { model: backend.laneChoices
-                        CK { objectName: "lane_" + modelData.id; text: modelData.name; checked: modelData.shown
-                            onToggled: { backend.setLaneShown(modelData.id, checked); checked = Qt.binding(function() { return modelData.shown }) } } } }
-                Flow { width: parent.width; spacing: 8; visible: root.paneCount === 2
-                    CL { text: "两个窗口联动"; color: "#41546a" }
-                    CK { text: "时间"; checked: backend.links.time; onToggled: backend.setLink("time", checked) }
-                    CK { text: "光标"; checked: backend.links.cursor; onToggled: backend.setLink("cursor", checked) }
-                    CK { text: "幅值"; checked: backend.links.gain; onToggled: backend.setLink("gain", checked) } }
-            } }
 
         RowLayout { Layout.fillWidth: true; Layout.fillHeight: true; spacing: 0
             Item { id: panes; Layout.fillWidth: true; Layout.fillHeight: true
@@ -380,6 +391,23 @@ Rectangle {
                                         Text { width: 190; elide: Text.ElideRight; font.pixelSize: 11; color: "#243746"; text: modelData.what + " · " + modelData.channel }
                                         Text { width: 190; elide: Text.ElideRight; font.pixelSize: 10; color: "#6b7a89"; text: modelData.clock + " · " + modelData.by } }
                                     CB { anchors.right: parent.right; anchors.rightMargin: 4; anchors.verticalCenter: parent.verticalCenter; text: "撤销"; implicitWidth: 50; onClicked: backend.undoOverride(modelData.index) } } }
+                            // adjusting a stretch that was found: drag its two handles on the waveform, or type the times; saving makes it a decision (used from S2 on)
+                            Rectangle { objectName: "badEditor"; visible: backend.editingBad.id !== undefined; Layout.fillWidth: true; Layout.margins: 4; Layout.preferredHeight: visible ? badEdCol.height + 10 : 0
+                                color: "#fbeef0"; border.color: "#d9a3ab"; radius: 3
+                                Column { id: badEdCol; x: 6; y: 5; width: parent.width - 12; spacing: 4
+                                    property string key: backend.editingBad.id + "|" + backend.editingBad.startText + "|" + backend.editingBad.endText
+                                    onKeyChanged: { badStart.text = backend.editingBad.startText ? backend.editingBad.startText : ""; badEnd.text = backend.editingBad.endText ? backend.editingBad.endText : "" }
+                                    Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; font.bold: true; color: "#8a1c2c"
+                                        text: "调整坏段（" + backend.editingBad.n + " 个通道：" + backend.editingBad.channels + "）· " + backend.editingBad.seconds + " s" }
+                                    Row { spacing: 4
+                                        CL { text: "起"; anchors.verticalCenter: parent.verticalCenter }
+                                        CT { id: badStart; objectName: "badStartField"; width: 128; selectByMouse: true; onAccepted: backend.setSelectionTimes(badStart.text, badEnd.text) }
+                                        CL { text: "止"; anchors.verticalCenter: parent.verticalCenter }
+                                        CT { id: badEnd; objectName: "badEndField"; width: 128; selectByMouse: true; onAccepted: backend.setSelectionTimes(badStart.text, badEnd.text) } }
+                                    Row { spacing: 4
+                                        CB { objectName: "saveBadAdjust"; text: "保存调整"; onClicked: { if (badStart.text !== backend.editingBad.startText || badEnd.text !== backend.editingBad.endText) backend.setSelectionTimes(badStart.text, badEnd.text); backend.applyBadAdjust() } }
+                                        CB { text: "取消"; onClicked: backend.cancelBadAdjust() } }
+                                    Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: "在波形上拖动这段两端的深红把手，或输入起止。通常在看 S1 时调整；保存后从 S2 起的预览和处理按新范围（要重新预览或处理）。" } } }
                             RowLayout { Layout.margins: 4
                                 CL { text: "坏段 " + backend.badGroups.length + " 段（各通道合在一起）"; font.bold: true }
                                 Item { Layout.fillWidth: true }
@@ -394,9 +422,9 @@ Rectangle {
                                             text: (modelData.clock.length > 14 ? modelData.clock.substring(6, 14) : modelData.clock) + " · " + modelData.seconds + " s · " + modelData.n + " 通道" }
                                         Text { width: badView.width - 136; elide: Text.ElideRight; font.pixelSize: 10; color: "#6b7a89"
                                             text: (modelData.record ? modelData.record + " · " : "") + modelData.channels + (modelData.reason ? " · " + modelData.reason : "") } }
-                                    MouseArea { anchors.fill: parent; anchors.rightMargin: 126; onClicked: backend.jumpTo((modelData.start + modelData.end) / 2) }
+                                    MouseArea { anchors.fill: parent; anchors.rightMargin: 126; onClicked: backend.selectBadGroup(modelData.id) }
                                     Row { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; spacing: 3; rightPadding: 4
-                                        CB { text: "跳转"; implicitWidth: 44; onClicked: backend.jumpTo((modelData.start + modelData.end) / 2) }
+                                        CB { objectName: "adjustBad_" + index; text: "调整"; implicitWidth: 44; onClicked: backend.selectBadGroup(modelData.id) }
                                         CB { objectName: "notBad_" + index; text: "不是坏段"; implicitWidth: 72; leftPadding: 4; rightPadding: 4; onClicked: backend.dismissBadGroup(modelData.id) } } } }
                         }
                         // channels
@@ -424,6 +452,12 @@ Rectangle {
                         Flickable { id: anaFlick; objectName: "analysisTab"; clip: true; contentWidth: width; contentHeight: anaCol.height + 8
                             ScrollBar.vertical: ScrollBar { }
                             Column { id: anaCol; x: 6; y: 4; width: anaFlick.width - 16; spacing: 4
+                                Row { spacing: 4
+                                    CL { text: "选一段"; font.bold: true; anchors.verticalCenter: parent.verticalCenter }
+                                    Chip { objectName: "anaBoxArm"; text: "框选"; checked: backend.armed === "box"; onClicked: backend.setArmed("box") }
+                                    Chip { objectName: "anaLinesArm"; text: "标起止"; checked: backend.armed === "lines"; accent: "#d0364a"; onClicked: backend.setArmed("lines") }
+                                    Text { anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 10; color: "#6b7a89"
+                                        text: backend.armed === "box" ? "拖出一段就分析" : backend.armed === "lines" ? "单击起点、再单击终点就分析" : "不选：分析当前视图" } }
                                 Flow { width: parent.width; spacing: 4
                                     CB { text: analysis.busy ? "分析中…" : "分析选区/视图"; enabled: !analysis.busy; onClicked: analysis.run() }
                                     CC { implicitWidth: 128; model: analysis.channelNames; onActivated: { analysis.setChannel(currentText); analysis.run() } }

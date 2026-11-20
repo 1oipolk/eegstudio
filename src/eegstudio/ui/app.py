@@ -177,7 +177,7 @@ def make_placeholder(work_root: Path) -> Path:
 
 
 
-def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", import_folder: str = ""):  # pragma: no cover - needs a display
+def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", import_folder: str = "", gpu: str | None = None):  # pragma: no cover - needs a display
     """The window: ① records (a folder of extracted records, EEG and sEEG-file scalp records together), ② preprocessing (all records together), ③ the viewer with
     analysis, labelling and the doctor's marks. ``path`` is either one record folder (single-record use; ``work_dir`` is that record's work folder) or a folder
     of records (``work_dir`` is the project's work root with one sub-folder per record).
@@ -204,6 +204,8 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
     from .timeline_state import StateCache, build_timeline_state
     from .viewer_backend import ViewerBackend
 
+    from . import gpu as gpu_mod
+    gpu_info = gpu_mod.apply(gpu)  # which graphics adapter draws the window: before the first window exists (the discrete GPU unless the person chose otherwise)
     app = QGuiApplication.instance() or QGuiApplication(sys.argv)
     path = Path(path)
     single = (path / "done.json").exists()
@@ -366,6 +368,7 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
         nonlocal project
         project = Project.for_workspace(folder)
         importer.rebind(project)
+        exporter.rebind(project)
         open_record(PLACEHOLDER)  # nothing is open in a freshly opened workspace
         projects.set_current("")
         refresh_workspace()
@@ -419,6 +422,8 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
     projects = ProjectBackend(project, open_record, "" if rid0 == PLACEHOLDER else rid0, start_page=1 if single else 0, switch_workspace=switch_workspace)
     projects.viewRequested.connect(view_record)
     importer = ImportBackend(project, operator)
+    from .export_backend import ExportBackend
+    exporter = ExportBackend(project, make_store, operator)
     if import_folder:
         importer.setFolder(import_folder)
     importer.imported.connect(lambda: refresh_workspace())
@@ -481,13 +486,16 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
     prep.scanRequested.connect(scan_now)
     prep.operatorChanged.connect(lambda: setattr(backend, "operatorName", prep.operatorName))
     prep.operatorChanged.connect(lambda: setattr(labels, "operatorName", prep.operatorName))
+    prep.operatorChanged.connect(lambda: setattr(exporter, "operator", prep.operatorName))
     view = QQuickView()
     view.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
     ctx = view.engine().rootContext()
-    for name, obj in (("backend", backend), ("analysis", analysis), ("prep", prep), ("labels", labels), ("project", projects), ("importer", importer), ("timeline", timeline)):
+    gpu_be = gpu_mod.backend(gpu_info)
+    for name, obj in (("backend", backend), ("analysis", analysis), ("prep", prep), ("labels", labels), ("project", projects), ("importer", importer), ("timeline", timeline),
+                      ("gpu", gpu_be), ("exporter", exporter)):
         ctx.setContextProperty(name, obj)
     view.engine().addImageProvider("analysis", analysis.images)
-    view._keep = (backend, analysis, prep, cur, labels, projects, importer, timeline, grp)  # the Python objects live as long as the window
+    view._keep = (backend, analysis, prep, cur, labels, projects, importer, timeline, grp, gpu_be, exporter)  # the Python objects live as long as the window
     view.setSource(QUrl.fromLocalFile(str(Path(__file__).parent / "qml" / "Main.qml")))
     if view.status() != QQuickView.Status.Ready:
         raise SystemExit("QML errors: " + "; ".join(e.toString() for e in view.errors()))

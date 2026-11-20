@@ -201,7 +201,7 @@ def _cmd_app(a) -> int:  # pragma: no cover - needs a display
     from .ui.app import open_app
     from pathlib import Path as _P
     records = a.record or str(_P(a.work) / "records")  # without a folder: an empty project whose records come from "import NKT folder"
-    app, view, *_ = open_app(records, a.work, size=a.size, operator=a.operator, import_folder=a.import_folder or "")
+    app, view, *_ = open_app(records, a.work, size=a.size, operator=a.operator, import_folder=a.import_folder or "", gpu=a.gpu)
     ms = os.environ.get("EEGSTUDIO_AUTOCLOSE_MS")  # for launcher self-tests: close the window by itself
     if ms:
         from PyQt6.QtCore import QTimer
@@ -209,6 +209,22 @@ def _cmd_app(a) -> int:  # pragma: no cover - needs a display
     code = app.exec()
     view._keep[5].wait_idle(5000)
     return code
+
+
+def _cmd_export(a) -> int:
+    from .export import export_records
+    from .project import Project
+    project = Project(a.records, a.work)
+    ids = a.ids or [e.id for e in project.entries() if e.record_type in ("eeg_only", "seeg_with_scalp") and project.open_session(e.id).has_result()]
+    s = export_records(project, ids, a.out, a.format, doctor=not a.no_doctor, model=not a.no_model, masks=not a.no_masks, operator=a.by,
+                       progress=lambda f, m: print(f"\r{f * 100:5.1f} %  {m}", end="", flush=True))
+    print()
+    for r in s["records"]:
+        print(f"{r['id']}  {', '.join(r['files'])}  {r['bytes'] / 2 ** 20:.0f} MB  {r['seizure_status']}  {r['final_segments']} final segment(s)")
+    for r in s["skipped"]:
+        print(f"{r['id']}  skipped: {r['reason']}")
+    print(f"labels.csv and export.json in {a.out}")
+    return 0
 
 
 def main(argv=None) -> int:
@@ -287,7 +303,19 @@ def main(argv=None) -> int:
     ap.add_argument("--operator", default="", help="name recorded with every decision (can also be typed in the window)")
     ap.add_argument("--import-folder", help="NKT folder to put into the import field of the records page (it is only filled in, nothing is scanned)")
     ap.add_argument("--size", type=parse_size, default=(1280, 800), help="window size, e.g. 1280x800")
+    ap.add_argument("--gpu", default=None, help="graphics adapter: 'auto' (the discrete GPU if any) or its number (see the records page); default: the saved choice")
     ap.set_defaults(fn=_cmd_app)
+    ex = sub.add_parser("export", help="export the final signal of the records (EDF+ or NPZ) with their labels, a labels.csv and an export.json")
+    ex.add_argument("records", help="the folder of extracted records")
+    ex.add_argument("--work", required=True)
+    ex.add_argument("--out", required=True, help="folder to write into")
+    ex.add_argument("--format", choices=("edf", "npz"), default="edf")
+    ex.add_argument("--ids", nargs="*", help="only these records (default: every record that has a result)")
+    ex.add_argument("--no-doctor", action="store_true", help="leave out the doctor's seizure starts / ends")
+    ex.add_argument("--no-model", action="store_true", help="leave out the model's labels")
+    ex.add_argument("--no-masks", action="store_true", help="leave out the quality masks")
+    ex.add_argument("--by", default="", help="name written into export.json")
+    ex.set_defaults(fn=_cmd_export)
     args = p.parse_args(argv)
     return args.fn(args)
 

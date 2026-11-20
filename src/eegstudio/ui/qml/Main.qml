@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// application window: ① records (import, batch)  |  ② preprocessing  |  ③ inspection (viewer, analysis, labelling)
+// application window: ① records (import, batch)  |  ② preprocessing  |  ③ inspection (viewer, analysis, labelling)  |  ④ export
 Rectangle {
     id: main
     color: "#f4f7f9"
@@ -12,7 +12,8 @@ Rectangle {
                 TabButton { objectName: "pageRecords"; text: "① 记录"; font.pixelSize: 13; implicitHeight: 30; implicitWidth: 100 }
                 TabButton { objectName: "pagePrep"; text: "② 预处理"; font.pixelSize: 13; implicitHeight: 30; implicitWidth: 110 }
                 TabButton { objectName: "pageView"; text: "③ 检查（波形）"; font.pixelSize: 13; implicitHeight: 30; implicitWidth: 140 }
-                onCurrentIndexChanged: if (currentIndex === 2) { viewerPage.forceActiveFocus(); backend.refresh() }
+                TabButton { objectName: "pageExport"; text: "④ 导出"; font.pixelSize: 13; implicitHeight: 30; implicitWidth: 100 }
+                onCurrentIndexChanged: { if (currentIndex === 2) { viewerPage.forceActiveFocus(); backend.refresh() } else if (currentIndex === 3) exporter.refresh() }
             }
             // the operator is needed for every confirmation and decision: one field for the whole window
             Rectangle { Layout.preferredWidth: 270; Layout.preferredHeight: 30; color: "#243746"
@@ -29,6 +30,10 @@ Rectangle {
             }
             Item {
                 Viewer { id: viewerPage; objectName: "viewerRoot"; anchors.fill: parent }
+                NoRecord { anchors.fill: parent; visible: !project.hasRecord }
+            }
+            Item {
+                Export { anchors.fill: parent }
                 NoRecord { anchors.fill: parent; visible: !project.hasRecord }
             }
         }

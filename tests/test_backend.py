@@ -164,8 +164,12 @@ def test_what_a_drag_does_follows_the_open_drawer_page_and_boxing_is_a_switch_th
     assert be.tool == "badlines" and be.armed == "lines" and "起点" in be.toolHint
     be.setArmed("lines")
     assert be.tool == "browse" and be.armed == ""
-    be.setTabTool(2)  # analysis: a drag is a span to analyse, at once
+    be.setTabTool(2)  # analysis: the same two switches (a box, or start / end clicks), off at first
+    assert be.tool == "browse"
+    be.setArmed("box")
     assert be.tool == "analysis"
+    be.setArmed("lines")
+    assert be.tool == "analysislines"
     be.setTabTool(3)  # judging: two ways to mark, both off at first
     assert be.tool == "browse" and be.armed == ""
     be.setArmed("box")
@@ -252,3 +256,34 @@ def test_the_label_lanes_are_chosen_and_the_bad_lane_shows_where_any_channel_is_
     be.vm.labels = [LabelItem("model", 5.0, 9.0, "m"), LabelItem("final", 30.0, 40.0, "f")]
     labs = be.vm.render(600, 300).panes[0].labels
     assert [(l["track"], l["lane"]) for l in labs] == [("final", 1)]  # the model's lane is off; a final event is in the person's lane
+
+
+
+def test_a_bad_stretch_that_was_found_is_adjusted_and_saved_as_a_decision():
+    masks = [dict(channel=c, start=10.0, end=20.0, reason="flat", status="invalid") for c in ("F3", "C3")]
+    be = make(masks)
+    gid = be.badGroups[0]["id"]
+    be.selectBadGroup(gid)
+    assert be.vm.selection == (10.0, 20.0) and be.editingBad["n"] == 2 and not be.editingBad["changed"]
+    be.dragSelectionEdge("start", -10.0, 500.0, 0)  # 2 % of the view to the left
+    span = be.vm.vp(0).span
+    assert be.vm.selection[0] == pytest.approx(10.0 - 0.02 * span) and be.editingBad["changed"]
+    assert be.setSelectionTimes("+0:00:08", "+0:00:25") is False  # (a record without a clock: no clock times to type)
+    be.vm.set_selection(8.0, 25.0)
+    assert be.applyBadAdjust() is False and "姓名" in be._status
+    be.operatorName = "tester"
+    saved = []
+    be.on_overrides = lambda o: saved.append(list(o))
+    assert be.applyBadAdjust() is True and be.editingBad == {}
+    assert [(r["start"], r["end"], r["n"]) for r in be.badGroups] == [(8.0, 25.0, 2)]  # the same channels, the new extent
+    assert sorted((o.action, o.channel) for o in saved[-1]) == [("add", "C3"), ("add", "F3"), ("dismiss", "C3"), ("dismiss", "F3")]
+
+
+def test_typed_clock_times_set_the_selection():
+    from eegstudio.viewer_core.timeline import Timeline
+    be = make([dict(channel="F3", start=10.0, end=20.0, reason="flat", status="invalid")])
+    be.vm.timeline = Timeline.single("R", "2025-12-01T10:00:00", 120.0)
+    be.selectBadGroup(be.badGroups[0]["id"])
+    assert be.editingBad["startText"] == "12-01 10:00:10.0"
+    assert be.setSelectionTimes("10:00:05", "12-01 10:00:30.5") is True and be.vm.selection == pytest.approx((5.0, 30.5))
+    assert be.setSelectionTimes("10:00:30", "10:00:05") is False

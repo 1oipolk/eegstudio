@@ -1,0 +1,186 @@
+"""Export the final signal of every record and its labels (Qt-free; used by the export page and ``eegstudio export``).
+
+Per record, one file:
+* **EDF+** (``<id>.edf``): the final (processed) signal in uV, 16 bit with each channel's own range; the labels are EDF+ annotations: the person's final
+  seizure segments (``SEIZURE`` with onset and duration; "model auto" ones say so), optionally the doctor's seizure starts / ends and the model's labels. The
+  quality masks go next to it as ``<id>_masks.tsv`` (EDF has no per-channel bad segments).
+* **NPZ** (``<id>.npz``): ``signal`` (float32, channels x samples, uV), ``channels``, ``fs``, ``start_local``, ``record_id``, ``labels`` (JSON text), and the
+  masks as arrays (``mask_channel``, ``mask_start``, ``mask_end``, ``mask_status``, ``mask_reason``).
+For all records together: ``labels.csv`` (one row per label, clock times and seconds in the record) and ``export.json`` (what was exported, the parameters,
+the review state of every record: **no label does not mean no seizure** -- only a record marked "review complete" without final segments is "none").
+No patient information is written (the files carry the record id only).
+"""
+from __future__ import annotations
+
+import csv
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import numpy as np
+
+from .ingest.scalp_record import ScalpRecord
+from .io_edf import write_edf
+from .pipeline.engine.signal import output_rate
+
+FORMATS = ("edf", "npz")
+STATUS_CODES = {"invalid": 1, "unknown": 2, "suspect": 4, "reconstructed": 8}
+
+
+class ExportCancelled(Exception):
+    pass
+
+
+def _prefilter(cfg: dict) -> str:
+    p = cfg.get("processing", {})
+    parts = []
+    if p.get("highpass_enabled", True):
+        parts.append(f"HP:{p.get('highpass_hz', '')}Hz")
+    if p.get("lowpass_enabled", True):
+        parts.append(f"LP:{p.get('lowpass_pass_hz', '')}Hz")
+    if p.get("notch_enabled", True):
+        parts.append("N:mains" + ("+harmonics" if p.get("notch_harmonics") else ""))
+    return " ".join(parts)
+
+
+def model_labels(store, cache_dir: Path) -> list[dict]:
+    """The model's labels of a record as the labelling page shows them (the last scan, at its threshold); [] when there was no scan."""
+    p = Path(cache_dir) / "last_scan.json"
+    if not p.exists():
+        return []
+    try:
+        from .detectors import registry
+        from .detectors.scan import load_cached
+        d = json.loads(p.read_text(encoding="utf-8"))
+        scan = load_cached(d["folder"])
+        if scan is None:
+            return []
+        det = registry.make_detector(scan.meta["detector"])
+        thr = float(d.get("threshold", 0.44))
+        events = scan.events(det, thr, int(d.get("min_channels", 0)))
+        return [dict(start=e.start, end=e.end, score=e.score, detector=scan.meta["detector"], threshold=thr, channels=list(e.channels)) for e in events]
+    except Exception:  # a damaged scan cache must not stop the export
+        return []
+
+
+def record_labels(record, store, cache_dir: Path, doctor: bool = True, model: bool = True) -> dict:
+    """Everything about one record's labels, in seconds from its start: the final segments (the person's, or model auto), the doctor's seizure starts / ends,
+    the model's labels, and the review state."""
+    finals = []
+    for f in store.finals():
+        finals.append(dict(start=f["start"], end=f["end"], kind=f["kind"], source=f["decision_source"], by=f.get("by", ""), at=f.get("at", ""), note=f.get("note", "")))
+    out = dict(finals=finals, review_complete=store.review_complete, seizure_status=store.seizure_status(), unfinished=len(store.unfinished()))
+    if doctor:
+        cols = {c["id"]: c for c in store.categories()}
+        out["doctor"] = [dict(time=d.time, role=store.role_of(d, cols), text=d.text) for d in store.doctor_lines() if store.role_of(d, cols) in ("start", "end")]
+    if model:
+        out["model"] = model_labels(store, cache_dir)
+    return out
+
+
+def _annotations(lab: dict) -> list[tuple[float, float | None, str]]:
+    out = []
+    for f in lab["finals"]:
+        tag = "SEIZURE" + (" (model auto)" if f["source"] == "model_auto" else "")
+        if f["start"] is not None and f["end"] is not None:
+            out.append((f["start"], f["end"] - f["start"], tag))
+        elif f["start"] is not None:
+            out.append((f["start"], None, tag + " start (no end)"))
+        else:
+            out.append((f["end"], None, tag + " end (no start)"))
+    for d in lab.get("doctor", []):
+        out.append((d["time"], None, f"doctor {'onset' if d['role'] == 'start' else 'end'}: {d['text']}"))
+    for m in lab.get("model", []):
+        out.append((m["start"], max(m["end"] - m["start"], 0.0), f"model {m['detector']} {m['score']:.2f}"))
+    return out
+
+
+def _clock(start: datetime | None, t: float | None) -> str:
+    if t is None:
+        return ""
+    if start is None:
+        return f"{t:.3f}"
+    return (start + timedelta(seconds=t)).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+
+
+def export_records(project, ids: list[str], out_dir: str | Path, fmt: str = "edf", *, doctor: bool = True, model: bool = True, masks: bool = True, operator: str = "",
+                   progress=None, cancelled=None, make_store=None) -> dict:
+    """Export the given records (those that have a result) into ``out_dir``. ``make_store(record, folder)``: the label store of a record (the application's).
+    Returns the summary written as ``export.json``."""
+    if fmt not in FORMATS:
+        raise ValueError(f"format must be one of {FORMATS}")
+    if make_store is None:
+        from .ui.app import make_store  # (Qt-free)
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    rows, done, skipped = [], [], []
+    for k, rid in enumerate(ids):
+        if cancelled and cancelled():
+            raise ExportCancelled()
+        if progress:
+            progress(k / max(len(ids), 1), f"{rid}（{k + 1}/{len(ids)}）")
+        e = project.entry(rid)
+        rec = ScalpRecord(e.path)
+        session = project.open_session(rid, rec)
+        if not session.has_result():
+            skipped.append(dict(id=rid, reason="还没有处理结果"))
+            continue
+        res = session.result_dir
+        fitted = json.loads((res / "fitted.json").read_text(encoding="utf-8"))
+        quality = json.loads((res / "quality.json").read_text(encoding="utf-8")) if (res / "quality.json").exists() else dict(masks=[], flags=[])
+        names = list(fitted["names"])
+        sig = np.load(res / "processed.npy", mmap_mode="r")
+        out_fs = float(output_rate(fitted["config"]["processing"], fitted["fs"]))
+        try:
+            start = datetime.fromisoformat(e.start_local) if e.start_local else None
+        except ValueError:
+            start = None
+        store = make_store(rec, project.work_dir(rid) / "labels")
+        lab = record_labels(rec, store, project.work_dir(rid) / "detections", doctor, model)
+        state = session.state()
+        if fmt == "edf":
+            info = write_edf(out_dir / f"{rid}.edf", sig, names, out_fs, start or datetime(2000, 1, 1), _annotations(lab), prefilter=_prefilter(fitted["config"]))
+            if masks:
+                with open(out_dir / f"{rid}_masks.tsv", "w", encoding="utf-8", newline="") as f:
+                    w = csv.writer(f, delimiter="\t")
+                    w.writerow(["channel", "onset_s", "duration_s", "status", "reason"])
+                    for m in quality.get("masks", []) + quality.get("flags", []):
+                        w.writerow([m["channel"], f"{m['start']:.3f}", f"{m['end'] - m['start']:.3f}", m.get("status", ""), m.get("reason", "")])
+            files = [f"{rid}.edf"] + ([f"{rid}_masks.tsv"] if masks else [])
+            size = info["bytes"]
+            resolution = [round((hi - lo) / 65535, 6) for lo, hi in zip(info["physical_min"], info["physical_max"])]  # uV per step of the 16-bit samples
+        else:
+            ms = quality.get("masks", []) + quality.get("flags", []) if masks else []
+            idx = {n: i for i, n in enumerate(names)}
+            np.savez(out_dir / f"{rid}.npz", signal=np.asarray(sig, np.float32), channels=np.array(names), fs=np.float64(out_fs), start_local=np.array(e.start_local),
+                     record_id=np.array(rid), unit=np.array("uV"), labels=np.array(json.dumps(lab, ensure_ascii=False)),
+                     mask_channel=np.array([idx.get(m["channel"], -1) for m in ms], np.int16), mask_start=np.array([m["start"] for m in ms], np.float64),
+                     mask_end=np.array([m["end"] for m in ms], np.float64), mask_status=np.array([STATUS_CODES.get(m.get("status", ""), 0) for m in ms], np.uint8),
+                     mask_reason=np.array([m.get("reason", "") for m in ms]))
+            files = [f"{rid}.npz"]
+            size = (out_dir / f"{rid}.npz").stat().st_size
+            resolution = None  # (float32: as processed)
+        for f in lab["finals"]:
+            rows.append(dict(record=rid, source="final" if f["source"] == "human" else "final_model_auto", kind=f["kind"], start_clock=_clock(start, f["start"]), end_clock=_clock(start, f["end"]),
+                             start_s=f["start"], end_s=f["end"], text=f["note"], score=""))
+        for d in lab.get("doctor", []):
+            rows.append(dict(record=rid, source="doctor", kind=d["role"], start_clock=_clock(start, d["time"]), end_clock="", start_s=d["time"], end_s="", text=d["text"], score=""))
+        for m in lab.get("model", []):
+            rows.append(dict(record=rid, source="model", kind="span", start_clock=_clock(start, m["start"]), end_clock=_clock(start, m["end"]), start_s=m["start"], end_s=m["end"],
+                             text=m["detector"], score=f"{m['score']:.3f}"))
+        done.append(dict(id=rid, files=files, bytes=size, fs=out_fs, channels=names, resolution_uv=resolution, start_local=e.start_local, seconds=sig.shape[1] / out_fs, result=res.name,
+                         result_state=state, seizure_status=lab["seizure_status"], review_complete=lab["review_complete"], final_segments=len(lab["finals"]),
+                         unfinished_segments=lab["unfinished"], parameters=fitted["config"]))
+    with open(out_dir / "labels.csv", "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.DictWriter(f, ["record", "source", "kind", "start_clock", "end_clock", "start_s", "end_s", "text", "score"])
+        w.writeheader()
+        for r in sorted(rows, key=lambda r: (r["record"], r["start_s"] if r["start_s"] is not None else -1)):
+            w.writerow({k: ("" if v is None else v) for k, v in r.items()})
+    summary = dict(format="eegstudio_export_v1", file_format=fmt, created=datetime.now(timezone.utc).isoformat(timespec="seconds"), operator=operator, records=done,
+                   skipped=skipped, contents=dict(doctor=doctor, model=model, masks=masks),
+                   note="seizure_status: 'seizure' = has final segments; 'none' = review complete without final segments; 'unknown' = not reviewed completely "
+                        "(no label does NOT mean no seizure). Final segments come only from a person (or an explicitly enabled model auto decision, marked so).")
+    (out_dir / "export.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
+    if progress:
+        progress(1.0, "完成")
+    return summary
