@@ -205,7 +205,8 @@ class LabelBackend(QObject):
                 audit=[dict(at=e["at"][5:16].replace("T", " "), who=e["operator"], text=(f"{e['record']} " if total > 1 else "") + (e["summary"] or e["action"]), blind=not e["model_visible"])
                        for e in reversed(st.audit()[-40:])],
                 review=st.review_complete, blind=st.blind, auto=dict(st.model_auto), can_undo=st.can_undo, can_redo=st.can_redo,
-                categories=st.categories(), lines_all=lines_all, auto_all=st.auto_items(), table_all=st.all_items())
+                categories=st.categories(), lines_all=lines_all, auto_all=st.auto_items(), table_all=st.all_items(),
+                manual=[self._row(i) for i in st.manual_items()], unfinished=len(st.unfinished()))
             self._sync_viewer(items)
             self._lines()
         except Exception as e:  # pragma: no cover - defensive: never raise from a getter's data path
@@ -246,6 +247,13 @@ class LabelBackend(QObject):
             table.append(dict(r, time=t, timeText=self._clock(t), sourceName="医生" if r["source"] == "doctor" else "自动", selected=r["id"] in (self._line, self._selected),
                               scoreText="" if r["score"] is None else f"{r['score']:.2f}"))
         self._snap["table"] = table
+        refs = []  # the judging page's left column: every doctor start / end and model label (no filters: it is the reference for judging)
+        for x in self._snap.get("table_all", []):
+            t = x["start"] if x["start"] is not None else x["end"]
+            refs.append(dict(x, time=t, timeText=self._clock(t, True), endText=self._clock(x["end"]) if x["start"] is not None and x["end"] is not None else "",
+                             sourceName="医生" if x["source"] == "doctor" else "模型", scoreText="" if x["score"] is None else f"{x['score']:.2f}",
+                             selected=x["id"] in (self._line, self._selected)))
+        self._snap["refs"] = refs
 
     def _view_moved(self) -> None:
         if self._only_view:
@@ -264,7 +272,8 @@ class LabelBackend(QObject):
                     time=t, timeText=self._clock(t), label=label, status=i["status"], statusText=STATUS_TEXT.get(i["status"], i["status"]),
                     score=-1.0 if i.get("score") is None else float(i["score"]), text=i.get("text", ""), channels=len(i.get("channels", [])), uncertain=bool(i.get("uncertain")),
                     badge=i.get("badge", ""), editable=bool(i.get("editable")), judgeable=i["track"] != "final" and i["status"] != "info", category=i.get("category", ""),
-                    categoryName=i.get("categoryName", ""), candidate=bool(i.get("candidate")), record=i.get("record", ""), onWave=bool(i.get("onWave", True)))
+                    categoryName=i.get("categoryName", ""), candidate=bool(i.get("candidate")), record=i.get("record", ""), onWave=bool(i.get("onWave", True)),
+                    role=i.get("role", ""))
 
     def _sync_viewer(self, items: list[dict]) -> None:
         labs = []
@@ -319,6 +328,20 @@ class LabelBackend(QObject):
     @pyqtProperty("QVariantList", notify=changed)
     def allLabels(self):
         return self._g("table", [])
+
+    @pyqtProperty("QVariantList", notify=changed)
+    def references(self):
+        """The judging page's left column: the doctor's seizure starts / ends and the model's labels (to look at; nothing to do with them)."""
+        return self._g("refs", [])
+
+    @pyqtProperty("QVariantList", notify=changed)
+    def manualSegments(self):
+        """The judging page's right column: the person's segments, which are the final labels (unfinished ones lack an end)."""
+        return [dict(r, selected=r["id"] == self._selected) for r in self._g("manual", [])]
+
+    @pyqtProperty(int, notify=changed)
+    def unfinishedCount(self):
+        return self._g("unfinished", 0)
 
     @pyqtProperty("QStringList", constant=True)
     def allFilterNames(self):
@@ -501,6 +524,15 @@ class LabelBackend(QObject):
         self._changed()
 
     @pyqtSlot(str, str)
+    def setMarkRole(self, mid, role):
+        """A doctor mark is a seizure start, a seizure end, or neither ("start" / "end" / "none"): starts and ends are drawn and listed with the model's labels."""
+        try:
+            self.store.set_mark_role(mid, role)
+        except LabelError as e:
+            self._message = str(e)
+        self._changed()
+
+    @pyqtSlot(str, str)
     def setMarkCategory(self, mid, category):
         """Give a label's line the colour of a category ("" = its own again). Display only (a doctor line made a seizure start / end is drawn on the waveform)."""
         try:
@@ -512,7 +544,7 @@ class LabelBackend(QObject):
     @pyqtSlot(str)
     def jumpToMark(self, mid):
         """A click on a row of the table or of the automatic column: cursor on it, brought to the middle of the view, selected."""
-        row = next((r for r in self._g("table", []) + self._g("auto_col", []) if r["id"] == mid), None)
+        row = next((r for r in self._g("table", []) + self._g("auto_col", []) + self._g("refs", []) if r["id"] == mid), None)
         if row is None:
             return
         t = row.get("time", row["start"] if row.get("start") is not None else row.get("end"))
@@ -568,7 +600,7 @@ class LabelBackend(QObject):
 
     @pyqtSlot(str)
     def jumpTo(self, cid):
-        row = next((r for r in self._g("queue", []) + self._g("finals", []) + self._g("lines", []) if r["id"] == cid), None)
+        row = next((r for r in self._g("queue", []) + self._g("finals", []) + self._g("manual", []) + self._g("lines", []) if r["id"] == cid), None)
         if row:
             self._focus(row["time"])
             self.select(cid)
@@ -604,6 +636,8 @@ class LabelBackend(QObject):
     def _edit(self, sel: str, s: float | None, e: float | None) -> None:
         if self.store.is_final(sel):
             self.store.edit_final(sel, s, e)
+        elif s is not None and e is not None and self.store.is_draft(sel):  # an unfinished segment that now has both ends: final
+            self._selected = self.store.add_manual(s, e, draft=sel)
         else:
             self.store.edit_draft(sel, s, e)
 
@@ -673,17 +707,16 @@ class LabelBackend(QObject):
             return
 
         def go():
-            self._selected = self.store.create_draft(sel[0], sel[1])
+            self._selected = self.store.add_manual(sel[0], sel[1])
             self.viewer.vm.set_selection(None)
             self.viewer.selectionChanged.emit()
 
-        self._guard(go, "已创建人工草稿（在下方接受或继续修改）")
+        self._guard(go, "已加人工段（就是最终标签；可在右栏改起止或删除）")
 
     def _open_start(self, t: float):
         """The latest pending start-only draft before ``t`` in the same record (a click / an E key completes it)."""
         rid = self.store.record_at(t)
-        open_ = [c for c in self.store.draft_candidates() if c.end is None and c.start is not None and c.start < t and self.store.status_of(c.id) == "pending"
-                 and rid is not None and self.store.record_of(c.id) == rid]
+        open_ = [c for c in self.store.unfinished() if c.end is None and c.start is not None and c.start < t and rid is not None and self.store.record_of(c.id) == rid]
         return max(open_, key=lambda c: c.start) if open_ else None
 
     @pyqtSlot(str)
@@ -697,16 +730,18 @@ class LabelBackend(QObject):
 
         def go():
             if role == "start":
-                self._selected = self.store.create_draft(t, None, "S")
+                self._selected = self.store.add_manual(t, None, "S")
+                self._message = "已放开始线：再单击（或按 E）放结束线"
             else:
                 d = self._open_start(t)
                 if d is not None:
-                    self.store.edit_draft(d.id, d.start, t)
-                    self._selected = d.id
+                    self._selected = self.store.add_manual(d.start, t, draft=d.id)
+                    self._message = "已加人工段（就是最终标签；可在右栏改起止或删除）"
                 else:
-                    self._selected = self.store.create_draft(None, t, "E")
+                    self._selected = self.store.add_manual(None, t, "E")
+                    self._message = "已放结束线（这一段还没有起点）"
 
-        self._guard(go, "已放置标记")
+        self._guard(go)
 
     @pyqtSlot()
     def markLine(self):
@@ -717,8 +752,17 @@ class LabelBackend(QObject):
         self.flagAtCursor("end" if self._open_start(vm.cursor) is not None else "start")
 
     @pyqtSlot()
-    def deleteDraft(self):
-        self._guard(lambda: self.store.delete_draft(self._selected), "已删除草稿")
+    def deleteSelected(self):
+        """Delete the selected segment of the person's (final or unfinished); undoable."""
+        def go():
+            self.store.remove_manual(self._selected)
+            self._selected = ""
+
+        self._guard(go, "已删除人工段（可撤销）")
+
+    @pyqtSlot()
+    def deleteDraft(self):  # (the old name)
+        self.deleteSelected()
 
     @pyqtSlot()
     def pairWithNextEnd(self):

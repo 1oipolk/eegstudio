@@ -10,7 +10,7 @@ Rectangle {
     focus: true
     property real laneH: 14
     property real titleH: 18
-    property real lanesH: laneH * 4
+    property real lanesH: laneH * backend.lanes.length  // the label lanes the person chose to show (更多 ▾)
     property real bandH: backend.timelineInfo.records > 1 ? 13 : 0  // the strip of records and gaps (only when there is more than one record)
     property real axisH: 22 + bandH  // time ruler (+ record strip) between the title and the label lanes
     property int paneCount: (backend.mode === "single" || backend.mode === "overlay") ? 1 : 2
@@ -87,14 +87,15 @@ Rectangle {
                 onWheel: (w) => backend.wheel(pane.index, w.angleDelta.y, w.angleDelta.x, w.pixelDelta.y, w.pixelDelta.x, true, false, false, Math.max(0, Math.min(1, w.x / axis.width))) }
         }
 
-        // label lanes: doctor / model / manual / final
+        // label lanes (the person chooses which): bad (where any channel is masked) / doctor / model / the person's (final)
         Item { id: lanes; x: 54; y: root.titleH + root.axisH; width: parent.width - 54; height: root.lanesH; clip: true
-            Repeater { model: 4
+            Repeater { model: backend.lanes
                 Rectangle { y: index * root.laneH; width: lanes.width; height: root.laneH; color: index % 2 ? "#f6f8fa" : "#eef2f5" } }
+            MaskItem { objectName: "badLane_" + pane.index; anchors.fill: parent }  // the bad lane: one scene-graph item
             MaskItem { objectName: "laneRects_" + pane.index; anchors.fill: parent }  // many labels: drawn as rectangles
             MouseArea { anchors.fill: parent; onClicked: (m) => backend.pickLabelAt(pane.index, m.x, m.y) }  // (below the QML items of few labels: those take their own clicks)
-            Repeater { model: ["医生", "模型", "人工", "最终"]
-                Text { y: index * root.laneH + 1; x: 2; font.pixelSize: 10; color: "#8796a5"; text: modelData } }
+            Repeater { model: backend.lanes
+                Text { y: index * root.laneH + 1; x: 2; font.pixelSize: 10; color: "#8796a5"; text: modelData.name } }
             Repeater { model: pane.info ? pane.info.labels : []
                 Rectangle {
                     objectName: "lab_" + modelData.id
@@ -196,7 +197,7 @@ Rectangle {
                     }
                     return ""
                 }
-                onPressed: (m) => { lastX = m.x; pressX = m.x; moved = false; panning = backend.tool === "browse" || backend.tool === "lines" || (m.modifiers & Qt.ShiftModifier) !== 0
+                onPressed: (m) => { lastX = m.x; pressX = m.x; moved = false; panning = backend.tool === "browse" || backend.tool === "lines" || backend.tool === "badlines" || (m.modifiers & Qt.ShiftModifier) !== 0
                     edge = (backend.tool === "browse" || backend.tool === "annotate" || backend.tool === "lines") ? edgeAt(m.x) : ""; root.forceActiveFocus() }
                 onPositionChanged: (m) => {
                     if (pressed && edge !== "") { labels.dragBoundary(edge, m.x - lastX, plot.width, pane.index); lastX = m.x; moved = true; return }
@@ -206,7 +207,7 @@ Rectangle {
                     else backend.setSelectionFraction(pane.index, Math.max(0, Math.min(pressX, m.x)) / plot.width, Math.min(plot.width, Math.max(pressX, m.x)) / plot.width)
                 }
                 onReleased: (m) => { if (edge !== "") { edge = ""; return }
-                    if (!moved) { backend.setCursorFraction(pane.index, m.x / plot.width, 0); if (backend.tool === "lines") labels.markLine() }
+                    if (!moved) { backend.setCursorFraction(pane.index, m.x / plot.width, 0); if (backend.tool === "lines") labels.markLine(); else if (backend.tool === "badlines") backend.badLineClick() }
                     else if (panning) return
                     else if (backend.tool === "analysis") analysis.run()
                     else if (backend.tool === "annotate") labels.draftFromSelection() }
@@ -243,6 +244,11 @@ Rectangle {
             CB { objectName: "clockGo"; text: "跳转"; onClicked: backend.jumpClock(clockField.text) }
             CL { objectName: "toolHint"; text: backend.toolHint; color: "#286579"; font.pixelSize: 11 }
             CB { text: "全程"; onClicked: backend.fitAll() }
+            // the height of the channel rows (also: drag up/down on the channel names, Ctrl+↑/↓, Ctrl+0 = fit)
+            CB { objectName: "rowsThinnerBar"; text: "行−"; implicitWidth: 34; leftPadding: 3; rightPadding: 3; ToolTip.visible: hovered; ToolTip.delay: 500
+                ToolTip.text: "通道行变矮（Ctrl+↓；在通道名上下拖动也行；双击通道名或 Ctrl+0 自适应）"; onClicked: backend.resizeRows(1 / 1.2) }
+            CB { objectName: "rowsTallerBar"; text: "行＋"; implicitWidth: 34; leftPadding: 3; rightPadding: 3; ToolTip.visible: hovered; ToolTip.delay: 500
+                ToolTip.text: "通道行变高（Ctrl+↑）"; onClicked: backend.resizeRows(1.2) }
             CB { objectName: "moreButton"; text: "更多 ▾"; onClicked: moreMenu.open() }
             CB { text: "取消"; visible: timeline.busy; onClicked: timeline.cancel() }
             CL { visible: timeline.busy; text: Math.round(timeline.progress * 100) + " %  " + timeline.progressLabel; color: "#8a5a00" }
@@ -293,6 +299,11 @@ Rectangle {
                     CC { objectName: "rowHeightBox"; implicitWidth: 86; model: backend.rowHeightChoices; currentIndex: Math.max(0, backend.rowHeightChoices.indexOf(backend.rowHeightLabel)); displayText: backend.rowHeightLabel; onActivated: backend.setRowHeight(currentText) }
                     CB { objectName: "rowsTaller"; text: "＋"; implicitWidth: 26; leftPadding: 2; rightPadding: 2; onClicked: backend.resizeRows(1.2) }
                     Text { text: "（通道名上下拖动、Ctrl+↑/↓ 也行）"; font.pixelSize: 10; color: "#6b7a89"; anchors.verticalCenter: parent.verticalCenter } }
+                Flow { width: parent.width; spacing: 6
+                    CL { text: "标签色带"; color: "#41546a" }
+                    Repeater { model: backend.laneChoices
+                        CK { objectName: "lane_" + modelData.id; text: modelData.name; checked: modelData.shown
+                            onToggled: { backend.setLaneShown(modelData.id, checked); checked = Qt.binding(function() { return modelData.shown }) } } } }
                 Flow { width: parent.width; spacing: 8; visible: root.paneCount === 2
                     CL { text: "两个窗口联动"; color: "#41546a" }
                     CK { text: "时间"; checked: backend.links.time; onToggled: backend.setLink("time", checked) }
@@ -319,30 +330,49 @@ Rectangle {
                         TabButton { objectName: "doctorTab"; text: "标签"; font.pixelSize: 12; implicitHeight: 26 }
                     }
                     StackLayout { Layout.fillWidth: true; Layout.fillHeight: true; currentIndex: tabs.currentIndex
-                        // bad stretches
-                        ColumnLayout { id: badTab; property bool showMine: false; spacing: 2
+                        // bad stretches: the time spans of all channels together, manual marking (box or start/end clicks; all or some channels), my decisions
+                        ColumnLayout { id: badTab; objectName: "badTab"; property bool showMine: false; property var picked: []  // channels chosen for marking ([] = all)
+                            spacing: 2
                             RowLayout { Layout.margins: 4
                                 CL { text: "操作者" }
                                 CT { Layout.fillWidth: true; implicitWidth: 60; placeholderText: "姓名（决定会被记录）"; text: backend.operatorName; onTextEdited: backend.operatorName = text }
                             }
-                            RowLayout { Layout.margins: 4
-                                CB { text: "◀ 上一个"; onClicked: backend.nextBad(-1) }
-                                CB { text: "下一个 ▶"; onClicked: backend.nextBad(1) }
-                                CL { text: backend.badList.length + " 段" }
-                            }
-                            // mark a stretch bad by hand: select a time span with the box tool, choose the channel
+                            // what the colours mean
+                            Row { Layout.leftMargin: 6; spacing: 4
+                                Rectangle { width: 10; height: 10; y: 2; color: "#d0364a"; opacity: 0.45 }
+                                Text { font.pixelSize: 10; color: "#41546a"; text: "无效（检出的坏段）" }
+                                Rectangle { width: 10; height: 10; y: 2; color: "#6b7a89"; opacity: 0.45 }
+                                Text { font.pixelSize: 10; color: "#41546a"; text: "未知（滤波器预热/恢复期）" }
+                                Text { font.pixelSize: 10; color: "#286579"; text: " ⓘ"
+                                    MouseArea { id: legendHelp; anchors.fill: parent; hoverEnabled: true }
+                                    ToolTip.visible: legendHelp.containsMouse; ToolTip.text: "S0/S1 显示第一轮质量检测（平直、饱和、恢复保持）；S2 以后显示处理后的掩码：第一轮的＋残余复检（S7）发现的“综合离群”等，后者在处理时已置零/插值。灰色不是坏段，是滤波器刚开始或刚越过一段置零后还没稳定的几秒。下面的清单只列无效段（第一轮＋你标的），“不是坏段”会进入预处理。" } }
+                            // mark a stretch bad by hand
                             Rectangle { Layout.fillWidth: true; Layout.margins: 4; Layout.preferredHeight: manualCol.height + 10; color: "#eef3f7"; radius: 3
                                 Column { id: manualCol; x: 6; y: 5; width: parent.width - 12; spacing: 4
-                                    Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#41546a"
-                                        text: backend.selection.length === 2 ? "选区 " + backend.selectionText + "：" : "手动标坏：点“框选”，在波形上拖出一段时间，再选通道" }
                                     Row { spacing: 4
+                                        CL { text: "手动标坏"; font.bold: true; anchors.verticalCenter: parent.verticalCenter }
                                         Chip { objectName: "boxArm"; text: "框选"; checked: backend.armed === "box"; onClicked: backend.setArmed("box") }
-                                        CC { id: badCh; objectName: "badChannelBox"; implicitWidth: 100; model: ["所有通道"].concat(backend.channels.map(function (c) { return c.name })) }
+                                        Chip { objectName: "badLinesArm"; text: "标起止"; checked: backend.armed === "lines"; accent: "#d0364a"; onClicked: backend.setArmed("lines") } }
+                                    Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#41546a"
+                                        text: backend.selection.length === 2 ? "选区 " + backend.selectionText : backend.armed === "lines" ? "单击波形放起点，再单击放终点" : backend.armed === "box" ? "在波形上拖出一段时间" : "先选“框选”（拖动）或“标起止”（两次单击）定一段时间" }
+                                    Row { spacing: 4
+                                        CB { objectName: "badChannelsButton"; text: (badTab.picked.length === 0 ? "所有通道" : badTab.picked.length + " 个通道") + " ▾"; onClicked: chMenu.open() }
                                         CB { objectName: "markBad"; text: "标为坏段"; enabled: backend.selection.length === 2
-                                            onClicked: backend.addBadFromSelection(badCh.currentIndex === 0 ? "*" : badCh.currentText) } }
-                                    Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: "标了以后，预览和处理都把这段当坏段（置零/插值）；“不是坏段”同理。需要重新预览或处理才生效。" }
+                                            onClicked: backend.addBadFromSelection(badTab.picked.length === 0 ? "*" : badTab.picked.join(",")) } }
                                     Row { spacing: 6
-                                        CB { objectName: "myEdits"; text: (badTab.showMine ? "▾ " : "▸ ") + "我的修改（" + backend.overridesList.length + "）"; onClicked: badTab.showMine = !badTab.showMine } } } }
+                                        CB { objectName: "myEdits"; text: (badTab.showMine ? "▾ " : "▸ ") + "我的修改（" + backend.overridesList.length + "）"; onClicked: badTab.showMine = !badTab.showMine }
+                                        Text { anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 10; color: "#6b7a89"; text: "改了要重新预览或处理才生效" } } } }
+                            Popup { id: chMenu; objectName: "badChannelMenu"; parent: Overlay.overlay; x: Math.max(4, root.width - 330); y: 150; width: 320; padding: 8; focus: true
+                                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+                                background: Rectangle { color: "#fbfcfd"; border.color: "#9fb0bf"; radius: 4 }
+                                contentItem: Column { spacing: 4
+                                    Row { spacing: 4
+                                        CB { text: "所有通道"; onClicked: badTab.picked = [] }
+                                        CL { text: badTab.picked.length === 0 ? "（现在：所有通道）" : "（现在：" + badTab.picked.length + " 个）"; anchors.verticalCenter: parent.verticalCenter } }
+                                    Flow { width: 304; spacing: 2
+                                        Repeater { model: backend.channels
+                                            CK { objectName: "badCh_" + modelData.name; implicitWidth: 74; text: modelData.name; checked: badTab.picked.indexOf(modelData.name) >= 0
+                                                onToggled: { var a = badTab.picked.slice(); var i = a.indexOf(modelData.name); if (checked && i < 0) a.push(modelData.name); if (!checked && i >= 0) a.splice(i, 1); badTab.picked = a } } } } } }
                             ListView { id: mineView; objectName: "mineView"; visible: badTab.showMine; Layout.fillWidth: true; Layout.preferredHeight: badTab.showMine ? Math.min(backend.overridesList.length, 5) * 40 + 2 : 0; clip: true; model: backend.overridesList
                                 delegate: Rectangle { width: mineView.width; height: 40; color: index % 2 ? "#f7f9fb" : "#eef2f5"
                                     Rectangle { width: 4; height: parent.height; color: modelData.add ? "#d0364a" : "#2e9b5b" }
@@ -350,19 +380,24 @@ Rectangle {
                                         Text { width: 190; elide: Text.ElideRight; font.pixelSize: 11; color: "#243746"; text: modelData.what + " · " + modelData.channel }
                                         Text { width: 190; elide: Text.ElideRight; font.pixelSize: 10; color: "#6b7a89"; text: modelData.clock + " · " + modelData.by } }
                                     CB { anchors.right: parent.right; anchors.rightMargin: 4; anchors.verticalCenter: parent.verticalCenter; text: "撤销"; implicitWidth: 50; onClicked: backend.undoOverride(modelData.index) } } }
-                            ListView { id: badView; objectName: "badView"; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; model: backend.badList
-                                delegate: Rectangle { width: badView.width; height: 46; color: index % 2 ? "#f7f9fb" : "#eef2f5"
-                                    Rectangle { width: 4; height: parent.height; color: modelData.color }
+                            RowLayout { Layout.margins: 4
+                                CL { text: "坏段 " + backend.badGroups.length + " 段（各通道合在一起）"; font.bold: true }
+                                Item { Layout.fillWidth: true }
+                                CB { text: "◀"; implicitWidth: 28; onClicked: backend.nextBad(-1) }
+                                CB { text: "▶"; implicitWidth: 28; onClicked: backend.nextBad(1) } }
+                            ListView { id: badView; objectName: "badView"; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; model: backend.badGroups
+                                ScrollBar.vertical: ScrollBar { }
+                                delegate: Rectangle { objectName: "badGroup_" + index; width: badView.width; height: 46; color: index % 2 ? "#f7f9fb" : "#eef2f5"
+                                    Rectangle { width: 4; height: parent.height; color: modelData.manual ? "#8a1c2c" : "#d0364a" }
                                     Column { x: 10; y: 3; spacing: 1
-                                        Text { width: 170; elide: Text.ElideRight; font.pixelSize: 12; color: "#243746"; text: modelData.channel + "  " + (modelData.clock.length > 14 ? modelData.clock.substring(6, 14) : modelData.clock) + " · " + modelData.seconds + " s" }
-                                        Text { width: 170; elide: Text.ElideRight; font.pixelSize: 10; color: "#6b7a89"; text: (modelData.record ? modelData.record + " · " : "") + modelData.statusName + " · " + modelData.reason }
-                                    }
+                                        Text { width: badView.width - 130; elide: Text.ElideRight; font.pixelSize: 12; color: "#243746"
+                                            text: (modelData.clock.length > 14 ? modelData.clock.substring(6, 14) : modelData.clock) + " · " + modelData.seconds + " s · " + modelData.n + " 通道" }
+                                        Text { width: badView.width - 136; elide: Text.ElideRight; font.pixelSize: 10; color: "#6b7a89"
+                                            text: (modelData.record ? modelData.record + " · " : "") + modelData.channels + (modelData.reason ? " · " + modelData.reason : "") } }
+                                    MouseArea { anchors.fill: parent; anchors.rightMargin: 126; onClicked: backend.jumpTo((modelData.start + modelData.end) / 2) }
                                     Row { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; spacing: 3; rightPadding: 4
                                         CB { text: "跳转"; implicitWidth: 44; onClicked: backend.jumpTo((modelData.start + modelData.end) / 2) }
-                                        CB { text: "不是坏段"; implicitWidth: 62; onClicked: backend.dismissBad(modelData.id) }
-                                    }
-                                }
-                            }
+                                        CB { objectName: "notBad_" + index; text: "不是坏段"; implicitWidth: 72; leftPadding: 4; rightPadding: 4; onClicked: backend.dismissBadGroup(modelData.id) } } } }
                         }
                         // channels
                         ColumnLayout { spacing: 2
@@ -465,122 +500,115 @@ Rectangle {
                             }
                         }
 
-                        // labelling and adjudication
+                        // judging: the doctor's and the model's labels are references (look, jump); the person's segments are the final labels (add, edit, delete)
                         Flickable { id: judgeFlick; objectName: "judgeFlick"; clip: true; contentWidth: width; contentHeight: judgeCol.height + 10
                             ScrollBar.vertical: ScrollBar { }
                             Column { id: judgeCol; x: 6; y: 4; width: judgeFlick.width - 16; spacing: 5
-                                // two different ways to mark on the waveform (both off until chosen: a drag then moves the time)
+                                property bool showAuto: false
+                                property bool showAudit: false
+                                // two ways to add a segment (both off until chosen: a drag then moves the time)
                                 Rectangle { width: parent.width; height: markCol.height + 10; color: "#eef3f7"; radius: 3
                                     Column { id: markCol; x: 6; y: 5; width: parent.width - 12; spacing: 4
                                         Row { spacing: 6
-                                            CL { text: "在波形上标注"; anchors.verticalCenter: parent.verticalCenter; font.bold: true; color: "#243746" }
+                                            CL { text: "加人工段"; anchors.verticalCenter: parent.verticalCenter; font.bold: true; color: "#243746" }
                                             Chip { objectName: "armBox"; text: "框选一段"; checked: backend.armed === "box"; onClicked: backend.setArmed("box") }
                                             Chip { objectName: "armLines"; text: "标开始/结束线"; checked: backend.armed === "lines"; accent: "#d0364a"; onClicked: backend.setArmed("lines") } }
                                         Row { spacing: 6; visible: backend.armed === "lines"
                                             Rectangle { width: 10; height: 10; y: 4; color: "#d0364a" }
-                                            CL { text: "开始线 ▶"; font.pixelSize: 11 }
+                                            CL { text: "开始 ▶"; font.pixelSize: 11 }
                                             Rectangle { width: 10; height: 10; y: 4; color: "#1f6fe0" }
-                                            CL { text: "结束线 ◀"; font.pixelSize: 11 }
-                                            CB { objectName: "markStart"; text: "光标处标开始 (S)"; onClicked: labels.flagAtCursor("start") }
-                                            CB { objectName: "markEnd"; text: "标结束 (E)"; onClicked: labels.flagAtCursor("end") } }
+                                            CL { text: "结束 ◀"; font.pixelSize: 11 }
+                                            CB { objectName: "markStart"; text: "光标处开始 (S)"; onClicked: labels.flagAtCursor("start") }
+                                            CB { objectName: "markEnd"; text: "结束 (E)"; onClicked: labels.flagAtCursor("end") } }
                                         Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"
-                                            text: backend.armed === "lines" ? "单击波形：先放开始线，再单击放结束线，两条线成一段草稿；之后可拖线的边缘调整。" : backend.armed === "box" ? "在波形上拖动框出一段，直接成为草稿。" : "两种标法：框选一段（拖动），或标开始线/结束线（单击）。选一种后才会改变拖动的含义。" } } }
-                                Flow { width: parent.width; spacing: 4
-                                    CB { objectName: "undoButton"; text: "↶ 撤销"; enabled: labels.canUndo; onClicked: labels.undo() }
-                                    CB { text: "↷ 重做"; enabled: labels.canRedo; onClicked: labels.redo() }
-                                    CK { objectName: "blindBox"; text: "盲评（隐藏模型）"; checked: labels.blind; onToggled: { labels.setBlind(checked); checked = Qt.binding(function() { return labels.blind }) } }
-                                }
+                                            text: backend.armed === "lines" ? "单击波形：先放开始线，再单击放结束线，成一段。" : backend.armed === "box" ? "在波形上拖出一段，就是一个人工段。" : "人工段就是最终标签。选一种标法后，拖动/单击才会加段。" } } }
+                                // status, review complete, undo
                                 Rectangle { width: parent.width; height: statusText.height + 8; color: labels.status.indexOf("无发作") === 0 ? "#e1f2e7" : labels.status.indexOf("有发作") === 0 ? "#e1ecf8" : "#fff2d6"; radius: 3
                                     Text { id: statusText; objectName: "seizureStatus"; x: 6; y: 4; width: parent.width - 12; wrapMode: Text.WordWrap; font.pixelSize: 12; color: "#243746"
-                                        text: (labels.recordCount > 1 ? "全部 " + labels.recordCount + " 个记录：" : "本记录：") + labels.status + " · 待判读 " + labels.pending + (labels.recordCount > 1 ? " · 已审阅 " + labels.reviewed.done + "/" + labels.reviewed.total : "") } }
-                                CK { objectName: "reviewBox"; text: labels.recordCount > 1 ? "审阅完成（我已看完全部记录）" : "审阅完成（我已看完整条记录）"; checked: labels.reviewComplete; onToggled: { labels.setReviewComplete(checked); checked = Qt.binding(function() { return labels.reviewComplete }) } }
+                                        text: (labels.recordCount > 1 ? "全部 " + labels.recordCount + " 个记录：" : "本记录：") + labels.status + " · 人工段 " + labels.manualSegments.length + (labels.unfinishedCount > 0 ? "（" + labels.unfinishedCount + " 个未完成）" : "") + (labels.recordCount > 1 ? " · 已审阅 " + labels.reviewed.done + "/" + labels.reviewed.total : "") } }
+                                Flow { width: parent.width; spacing: 4
+                                    CK { objectName: "reviewBox"; text: labels.recordCount > 1 ? "审阅完成（看完全部记录）" : "审阅完成（看完整条记录）"; checked: labels.reviewComplete; onToggled: { labels.setReviewComplete(checked); checked = Qt.binding(function() { return labels.reviewComplete }) } }
+                                    CB { objectName: "undoButton"; text: "↶ 撤销"; enabled: labels.canUndo; onClicked: labels.undo() }
+                                    CB { text: "↷ 重做"; enabled: labels.canRedo; onClicked: labels.redo() } }
                                 Text { visible: labels.message !== ""; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#a0522d"; text: labels.message }
-                                // inspector
-                                Rectangle { visible: labels.selected.id !== undefined; width: parent.width; height: inspCol.height + 12; color: "#f7f9fb"; border.color: "#c9d3db"; radius: 3
-                                    Column { id: inspCol; x: 6; y: 6; width: parent.width - 12; spacing: 4
+                                // the two columns: references | the person's segments (final)
+                                Row { width: parent.width; height: 250; spacing: 4
+                                    Column { width: (parent.width - 5) / 2; height: parent.height; spacing: 1
+                                        Text { font.pixelSize: 11; font.bold: true; color: "#243746"; text: "医生 / 模型（参考，" + labels.references.length + "）" }
+                                        ListView { id: refView; objectName: "refView"; width: parent.width; height: parent.height - 18; clip: true; model: labels.references
+                                            ScrollBar.vertical: ScrollBar { }
+                                            delegate: Rectangle { objectName: "ref_" + modelData.id; width: refView.width; height: 34; color: modelData.selected ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "#eef2f5"
+                                                Rectangle { width: 5; height: parent.height; color: modelData.color }
+                                                Text { x: 9; y: 2; width: parent.width - 11; elide: Text.ElideRight; font.pixelSize: 11; color: "#243746"
+                                                    text: (modelData.category === "onset" ? "▶ " : modelData.category === "end" ? "◀ " : "") + modelData.timeText.substring(6, 14) + (modelData.endText ? "–" + modelData.endText.substring(0, 8) : "") + " " + (modelData.source === "auto" ? modelData.scoreText : modelData.text) }
+                                                Text { x: 9; y: 18; width: parent.width - 11; elide: Text.ElideRight; font.pixelSize: 9; color: "#6b7a89"
+                                                    text: modelData.sourceName + (labels.recordCount > 1 ? " · " + modelData.record : "") + " · " + modelData.timeText.substring(0, 5) }
+                                                MouseArea { anchors.fill: parent; onClicked: labels.jumpToMark(modelData.id) } }
+                                            Text { visible: labels.references.length === 0; anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: "没有医生的发作起止标记或模型标签" } } }
+                                    Rectangle { width: 1; height: parent.height; color: "#c9d3db" }
+                                    Column { width: (parent.width - 5) / 2; height: parent.height; spacing: 1
+                                        Text { font.pixelSize: 11; font.bold: true; color: "#1b4f9c"; text: "人工（最终，" + labels.manualSegments.length + "）" }
+                                        ListView { id: manView; objectName: "manualView"; width: parent.width; height: parent.height - 18; clip: true; model: labels.manualSegments
+                                            ScrollBar.vertical: ScrollBar { }
+                                            delegate: Rectangle { objectName: "man_" + modelData.id; width: manView.width; height: 34; color: modelData.selected ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "#eef2f5"
+                                                Rectangle { width: 5; height: parent.height; color: modelData.kind === "span" ? "#1b4f9c" : modelData.kind === "start" ? "#d0364a" : "#1f6fe0" }
+                                                Text { x: 9; y: 2; width: parent.width - 11; elide: Text.ElideRight; font.pixelSize: 11; color: "#243746"; font.bold: modelData.selected
+                                                    text: modelData.kind === "span" ? modelData.startText.substring(6) + " – " + modelData.endText.substring(6) : modelData.kind === "start" ? "▶ " + modelData.startText.substring(6) + " –（未完成）" : "（未完成）– ◀ " + modelData.endText.substring(6) }
+                                                Text { x: 9; y: 18; width: parent.width - 11; elide: Text.ElideRight; font.pixelSize: 9; color: "#6b7a89"
+                                                    text: (modelData.kind === "span" ? ((modelData.endT - modelData.startT).toFixed(1) + " s") : "缺" + (modelData.kind === "start" ? "结束" : "开始")) + (labels.recordCount > 1 ? " · " + modelData.record : "") + " · " + (modelData.kind === "span" ? modelData.startText.substring(0, 5) : "") + (modelData.badge === "model_auto" ? " · ⚙ 模型自动" : "") + (modelData.track === "manual" && modelData.kind === "span" ? " · 旧草稿：选中后“保存起止”记为最终" : "") }
+                                                MouseArea { anchors.fill: parent; onClicked: labels.jumpTo(modelData.id) } }
+                                            Text { visible: labels.manualSegments.length === 0; anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: "还没有人工段：在上面选“框选一段”或“标开始/结束线”" } } } }
+                                // the selected segment: its times, and delete
+                                Rectangle { objectName: "segmentEditor"; visible: labels.selected.editable === true; width: parent.width; height: visible ? editCol.height + 12 : 0; color: "#f7f9fb"; border.color: "#c9d3db"; radius: 3
+                                    Column { id: editCol; x: 6; y: 6; width: parent.width - 12; spacing: 4
                                         property string key: labels.selected.id + "|" + labels.selected.startText + "|" + labels.selected.endText
                                         onKeyChanged: { startField.text = labels.selected.startText ? labels.selected.startText : ""; endField.text = labels.selected.endText ? labels.selected.endText : "" }
-                                        Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 12; font.bold: true; color: "#243746"
-                                            text: (labels.selected.trackName ? labels.selected.trackName : "") + (labels.selected.categoryName ? " · " + labels.selected.categoryName : "") + " · " + (labels.selected.statusText ? labels.selected.statusText : "") + (labels.selected.badge === "model_auto" ? " · ⚙ 模型自动" : "") }
-                                        Text { visible: labels.selected.text !== ""; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#5a6b7c"; text: labels.selected.text ? labels.selected.text : "" }
+                                        Text { font.pixelSize: 12; font.bold: true; color: "#243746"; text: "选中的人工段" + (labels.selected.badge === "model_auto" ? "（⚙ 模型自动）" : "") }
                                         Row { spacing: 4
                                             CL { text: "起"; anchors.verticalCenter: parent.verticalCenter }
                                             CT { id: startField; objectName: "startField"; width: 128; selectByMouse: true; placeholderText: "月-日 时:分:秒" }
                                             CL { text: "止"; anchors.verticalCenter: parent.verticalCenter }
                                             CT { id: endField; objectName: "endField"; width: 128; selectByMouse: true; placeholderText: "月-日 时:分:秒" } }
-                                        CT { id: noteField; objectName: "noteField"; width: parent.width; placeholderText: "备注（可选）"; selectByMouse: true }
                                         Flow { width: parent.width; spacing: 4
-                                            CB { objectName: "acceptButton"; text: "接受为最终"; visible: labels.selected.judgeable === true; enabled: labels.selected.status !== "accepted" && labels.selected.status !== "covered"; onClicked: labels.accept(startField.text, endField.text, noteField.text) }
-                                            CB { objectName: "rejectButton"; text: "拒绝"; visible: labels.selected.judgeable === true; enabled: labels.selected.status !== "accepted"; onClicked: labels.reject(noteField.text) }
-                                            CB { text: "不确定"; visible: labels.selected.judgeable === true; enabled: labels.selected.status !== "accepted"; onClicked: labels.markUncertain(noteField.text) }
-                                            CB { text: "恢复待判读"; visible: labels.selected.judgeable === true && (labels.selected.status === "rejected" || labels.selected.status === "uncertain" || labels.selected.status === "accepted"); onClicked: labels.resetSelected() }
-                                            CB { objectName: "saveBounds"; text: "保存边界"; visible: labels.selected.editable === true; onClicked: labels.editSelected(startField.text, endField.text) }
-                                            CB { text: "起=游标"; visible: labels.selected.editable === true; onClicked: labels.setBoundaryToCursor("start") }
-                                            CB { text: "止=游标"; visible: labels.selected.editable === true; onClicked: labels.setBoundaryToCursor("end") }
-                                            CB { text: "起 −0.5s"; visible: labels.selected.editable === true; onClicked: labels.nudge("start", -0.5) }
-                                            CB { text: "起 +0.5s"; visible: labels.selected.editable === true; onClicked: labels.nudge("start", 0.5) }
-                                            CB { text: "止 −0.5s"; visible: labels.selected.editable === true; onClicked: labels.nudge("end", -0.5) }
-                                            CB { text: "止 +0.5s"; visible: labels.selected.editable === true; onClicked: labels.nudge("end", 0.5) }
-                                            CB { objectName: "pairButton"; text: "与下一个终点配对"; visible: labels.selected.kind === "start" && labels.selected.judgeable === true; onClicked: labels.pairWithNextEnd() }
-                                            CB { text: "删除草稿"; visible: labels.selected.track === "manual"; onClicked: labels.deleteDraft() }
-                                            CB { objectName: "revokeButton"; text: "撤销这条最终事件"; visible: labels.selected.track === "final"; onClicked: labels.revoke(labels.selected.id) }
-                                            CB { text: "取消配对"; visible: labels.selected.track === "final" && labels.selected.kind === "span"; onClicked: labels.unpair(labels.selected.id) }
-                                        } } }
-                                // queue
-                                Flow { width: parent.width; spacing: 4
-                                    CC { objectName: "queueFilter"; implicitWidth: 76; model: labels.filterNames; onActivated: labels.setFilter(currentText) }
-                                    CC { implicitWidth: 86; model: ["按时间", "按分数"]; onActivated: labels.setSort(currentIndex === 1 ? "score" : "time") }
-                                    CB { objectName: "prevPending"; text: "◀ [" ; onClicked: labels.selectNext(-1) }
-                                    CB { objectName: "nextPending"; text: "] ▶"; onClicked: labels.selectNext(1) }
-                                }
-                                Rectangle { width: parent.width; height: 150; color: "white"; border.color: "#c9d3db"
-                                    ListView { id: queueView; objectName: "queueView"; anchors.fill: parent; clip: true; model: labels.queue
-                                        delegate: Rectangle { objectName: "q_" + modelData.id; width: queueView.width; height: 24; color: modelData.id === labels.selected.id ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "white"
-                                            Rectangle { x: 0; width: 4; height: parent.height; color: modelData.color }
-                                            Text { x: 8; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 11; color: "#243746"; width: parent.width - 12; elide: Text.ElideRight
-                                                text: modelData.trackName + " " + modelData.label + (modelData.score >= 0 ? " · " + modelData.score.toFixed(2) : "") + (modelData.status === "uncertain" ? " · 不确定" : "") }
-                                            MouseArea { anchors.fill: parent; onClicked: labels.jumpTo(modelData.id) } } }
-                                    Text { visible: labels.queue.length === 0; anchors.centerIn: parent; font.pixelSize: 11; color: "#6b7a89"; text: "没有待判读的候选" } }
-                                // finals
-                                Text { font.pixelSize: 12; font.bold: true; color: "#243746"; text: "最终事件（" + labels.finals.length + "）" }
-                                Repeater { model: labels.finals
-                                    Rectangle { objectName: "f_" + modelData.id; width: judgeCol.width; height: 24; color: modelData.id === labels.selected.id ? "#dbe9f6" : "#eef2f5"
-                                        Rectangle { width: 4; height: parent.height; color: "#1b4f9c" }
-                                        Text { x: 8; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 11; color: "#243746"; width: parent.width - 12; elide: Text.ElideRight
-                                            text: modelData.label + (modelData.badge === "model_auto" ? "  ⚙ 模型自动" : "") }
-                                        MouseArea { anchors.fill: parent; onClicked: labels.jumpTo(modelData.id) } } }
-                                // model scans
-                                Rectangle { width: parent.width; height: 1; color: "#c9d3db" }
-                                Text { font.pixelSize: 12; font.bold: true; color: "#243746"; text: "自动判别（模型只给候选，不会自动变成最终标签）" }
-                                Flow { width: parent.width; spacing: 4
-                                    CC { objectName: "detectorBox"; implicitWidth: 110; model: labels.detectorNames; currentIndex: Math.max(0, labels.detectorNames.indexOf(labels.detector)); onActivated: labels.setDetector(currentText) }
-                                    CB { objectName: "scanAll"; text: labels.recordCount > 1 ? "全段判别（" + labels.recordCount + " 个记录）" : "全段判别"; enabled: !labels.scanning; onClicked: labels.startScan("all") }
-                                    CB { objectName: "scanSel"; text: "判别选区"; enabled: !labels.scanning; onClicked: labels.startScan("selection") }
-                                    CB { text: "取消"; visible: labels.scanning; onClicked: labels.cancelScan() }
-                                }
-                                Rectangle { visible: labels.scanning; width: parent.width; height: 18; color: "#eef2f5"
-                                    Rectangle { width: parent.width * labels.scanProgress; height: parent.height; color: "#cfe8d8" }
-                                    Text { x: 4; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 10; color: "#243746"; text: Math.round(labels.scanProgress * 100) + " %  " + labels.scanLabel } }
-                                Row { spacing: 6
-                                    CL { text: "阈值"; anchors.verticalCenter: parent.verticalCenter }
-                                    Slider { id: thrSlider; objectName: "thresholdSlider"; width: 120; from: 0.2; to: 0.99; value: labels.threshold; stepSize: 0.01; onMoved: labels.setThreshold(value) }
-                                    CL { text: labels.threshold.toFixed(2); anchors.verticalCenter: parent.verticalCenter }
-                                    CL { text: "最少通道"; anchors.verticalCenter: parent.verticalCenter }
-                                    SpinBox { objectName: "minChannels"; from: 0; to: 22; value: labels.minChannels; implicitWidth: 70; implicitHeight: 24; font.pixelSize: 11; onValueModified: labels.setMinChannels(value) } }
-                                Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: labels.scanInfo }
-                                // automatic decisions (off by default)
-                                Rectangle { width: parent.width; height: autoCol.height + 10; color: "#fff7e6"; border.color: "#e8d3a0"; radius: 3
-                                    Column { id: autoCol; x: 6; y: 5; width: parent.width - 12; spacing: 3
-                                        CK { objectName: "autoBox"; text: "允许模型自动判别（极少数情况，默认关）"; checked: labels.auto.enabled === true; onToggled: { labels.setModelAuto(checked, autoThr.value); checked = Qt.binding(function() { return labels.auto.enabled === true }) } }
-                                        Row { spacing: 6
-                                            CL { text: "置信阈值" ; anchors.verticalCenter: parent.verticalCenter }
-                                            Slider { id: autoThr; width: 110; from: 0.5; to: 1.0; value: labels.auto.threshold ? labels.auto.threshold : 0.9; stepSize: 0.01 }
-                                            CL { text: autoThr.value.toFixed(2); anchors.verticalCenter: parent.verticalCenter } }
-                                        Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#8a5a00"; text: "开启后，分数≥阈值且至少 3 个通道支持的模型事件会被记为最终事件（带“模型自动”徽标，数据集里单独统计），人工随时可以覆盖。" } } }
-                                // audit
-                                Text { font.pixelSize: 12; font.bold: true; color: "#243746"; text: "审计日志（最近 " + labels.audit.length + " 条）" }
-                                Repeater { model: labels.audit
-                                    Text { width: judgeCol.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#41546a"; text: modelData.at + " " + modelData.who + "：" + modelData.text + (modelData.blind ? "（盲评中）" : "") } }
+                                            CB { objectName: "saveBounds"; text: "保存起止"; onClicked: labels.editSelected(startField.text, endField.text) }
+                                            CB { text: "起=光标"; onClicked: labels.setBoundaryToCursor("start") }
+                                            CB { text: "止=光标"; onClicked: labels.setBoundaryToCursor("end") }
+                                            CB { objectName: "deleteSegment"; text: "删除这段"; onClicked: labels.deleteSelected() } }
+                                        Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: "也可以在波形上拖动这段两端的把手改起止；删错了点“撤销”。" } } }
+                                Text { visible: labels.selected.id !== undefined && labels.selected.editable !== true; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#5a6b7c"
+                                    text: (labels.selected.trackName ? labels.selected.trackName + "：" : "") + (labels.selected.text ? labels.selected.text : "") + "（参考，不用处理；要记为发作就在这里加一个人工段）" }
+                                // the model (collapsed)
+                                CB { objectName: "autoToggle"; width: parent.width; text: (judgeCol.showAuto ? "▾ " : "▸ ") + "自动判别（模型）" + (labels.scanning ? " · " + Math.round(labels.scanProgress * 100) + " %" : ""); onClicked: judgeCol.showAuto = !judgeCol.showAuto }
+                                Column { visible: judgeCol.showAuto; width: parent.width; spacing: 4
+                                    Flow { width: parent.width; spacing: 4
+                                        CC { objectName: "detectorBox"; implicitWidth: 110; model: labels.detectorNames; currentIndex: Math.max(0, labels.detectorNames.indexOf(labels.detector)); onActivated: labels.setDetector(currentText) }
+                                        CB { objectName: "scanAll"; text: labels.recordCount > 1 ? "全段判别（" + labels.recordCount + " 个记录）" : "全段判别"; enabled: !labels.scanning; onClicked: labels.startScan("all") }
+                                        CB { objectName: "scanSel"; text: "判别选区"; enabled: !labels.scanning; onClicked: labels.startScan("selection") }
+                                        CB { text: "取消"; visible: labels.scanning; onClicked: labels.cancelScan() } }
+                                    Rectangle { visible: labels.scanning; width: parent.width; height: 18; color: "#eef2f5"
+                                        Rectangle { width: parent.width * labels.scanProgress; height: parent.height; color: "#cfe8d8" }
+                                        Text { x: 4; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 10; color: "#243746"; text: Math.round(labels.scanProgress * 100) + " %  " + labels.scanLabel } }
+                                    Row { spacing: 6
+                                        CL { text: "阈值"; anchors.verticalCenter: parent.verticalCenter }
+                                        Slider { id: thrSlider; objectName: "thresholdSlider"; width: 120; from: 0.2; to: 0.99; value: labels.threshold; stepSize: 0.01; onMoved: labels.setThreshold(value) }
+                                        CL { text: labels.threshold.toFixed(2); anchors.verticalCenter: parent.verticalCenter }
+                                        CL { text: "最少通道"; anchors.verticalCenter: parent.verticalCenter }
+                                        SpinBox { objectName: "minChannels"; from: 0; to: 22; value: labels.minChannels; implicitWidth: 70; implicitHeight: 24; font.pixelSize: 11; onValueModified: labels.setMinChannels(value) } }
+                                    Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: labels.scanInfo + "。模型只给参考标签，不会自己变成最终标签。" }
+                                    CK { objectName: "blindBox"; text: "盲评（隐藏模型的标签）"; checked: labels.blind; onToggled: { labels.setBlind(checked); checked = Qt.binding(function() { return labels.blind }) } }
+                                    Rectangle { width: parent.width; height: autoCol.height + 10; color: "#fff7e6"; border.color: "#e8d3a0"; radius: 3
+                                        Column { id: autoCol; x: 6; y: 5; width: parent.width - 12; spacing: 3
+                                            CK { objectName: "autoBox"; text: "允许模型自动判别（极少数情况，默认关）"; checked: labels.auto.enabled === true; onToggled: { labels.setModelAuto(checked, autoThr.value); checked = Qt.binding(function() { return labels.auto.enabled === true }) } }
+                                            Row { spacing: 6
+                                                CL { text: "置信阈值"; anchors.verticalCenter: parent.verticalCenter }
+                                                Slider { id: autoThr; width: 110; from: 0.5; to: 1.0; value: labels.auto.threshold ? labels.auto.threshold : 0.9; stepSize: 0.01 }
+                                                CL { text: autoThr.value.toFixed(2); anchors.verticalCenter: parent.verticalCenter } }
+                                            Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#8a5a00"; text: "开启后，分数≥阈值且至少 3 个通道支持的模型事件直接成为人工（最终）栏里的一段，带“⚙ 模型自动”，随时可以改或删。" } } } }
+                                // the audit log (collapsed)
+                                CB { objectName: "auditToggle"; width: parent.width; text: (judgeCol.showAudit ? "▾ " : "▸ ") + "审计日志（最近 " + labels.audit.length + " 条）"; onClicked: judgeCol.showAudit = !judgeCol.showAudit }
+                                Column { visible: judgeCol.showAudit; width: parent.width; spacing: 1
+                                    Repeater { model: labels.audit
+                                        Text { width: judgeCol.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#41546a"; text: modelData.at + " " + modelData.who + "：" + modelData.text + (modelData.blind ? "（盲评中）" : "") } } }
                             }
                         }
 
@@ -617,11 +645,19 @@ Rectangle {
                                         Connections { target: labels; function onChanged() { if (labels.doctorLineIndex >= 0) lineView.positionViewAtIndex(labels.doctorLineIndex, ListView.Contain) } }
                                         delegate: Rectangle { objectName: "line_" + modelData.id; width: lineView.width; height: 34; color: modelData.selected ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "#eef2f5"
                                             Rectangle { width: 5; height: parent.height; color: modelData.color }
-                                            Text { x: 9; y: 2; font.pixelSize: 11; color: "#243746"; font.bold: modelData.selected; width: parent.width - 11; elide: Text.ElideRight
-                                                text: (modelData.category === "onset" ? "▶ " : modelData.category === "end" ? "◀ " : "") + modelData.timeText.substring(0, 8) + " " + modelData.text }
-                                            Text { x: 9; y: 18; font.pixelSize: 9; color: "#6b7a89"; width: parent.width - 11; elide: Text.ElideRight
-                                                text: (labels.recordCount > 1 ? modelData.record + " · " : "") + modelData.categoryName + (modelData.candidate ? " · " + modelData.statusText : "") + (modelData.uncertain ? " · 疑似" : "") + (modelData.onWave ? " · 波形上" : "") }
-                                            MouseArea { anchors.fill: parent; onClicked: labels.jumpToLine(modelData.id) } }
+                                            Text { x: 9; y: 2; font.pixelSize: 11; color: "#243746"; font.bold: modelData.selected; width: parent.width - 78; elide: Text.ElideRight
+                                                text: (modelData.role === "start" ? "▶ " : modelData.role === "end" ? "◀ " : "") + modelData.timeText.substring(0, 8) + " " + modelData.text }
+                                            Text { x: 9; y: 18; font.pixelSize: 9; color: "#6b7a89"; width: parent.width - 78; elide: Text.ElideRight
+                                                text: (labels.recordCount > 1 ? modelData.record + " · " : "") + modelData.categoryName + (modelData.uncertain ? " · 疑似" : "") }
+                                            MouseArea { anchors.fill: parent; anchors.rightMargin: 70; onClicked: labels.jumpToLine(modelData.id) }
+                                            // what this mark is: a seizure start, an end, or neither (start / end marks are drawn and listed below with the model's labels)
+                                            Row { anchors.right: parent.right; anchors.rightMargin: 2; anchors.verticalCenter: parent.verticalCenter; spacing: 1
+                                                Repeater { model: [{ r: "start", t: "起", c: "#d0364a" }, { r: "end", t: "止", c: "#1f6fe0" }, { r: "none", t: "无", c: "#667789" }]
+                                                    Chip { objectName: "role_" + modelData.r + "_" + lineRow.mid; text: modelData.t; accent: modelData.c; implicitWidth: 22; leftPadding: 2; rightPadding: 2
+                                                        checked: lineRow.role === modelData.r; onClicked: labels.setMarkRole(lineRow.mid, modelData.r) } } }
+                                            property string mid: modelData.id
+                                            property string role: modelData.role
+                                            id: lineRow }
                                         Text { visible: labels.doctorLines.length === 0; anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: "没有医生标记（或类别被隐藏）" } } }
                                 Rectangle { Layout.fillHeight: true; width: 1; color: "#c9d3db" }
                                 ColumnLayout { Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 1; spacing: 1
@@ -632,14 +668,14 @@ Rectangle {
                                             Text { x: 9; y: 2; font.pixelSize: 11; color: "#243746"; font.bold: modelData.selected; width: parent.width - 11; elide: Text.ElideRight
                                                 text: modelData.timeText.substring(0, 8) + (modelData.score >= 0 ? "  " + modelData.score.toFixed(2) : "") }
                                             Text { x: 9; y: 18; font.pixelSize: 9; color: "#6b7a89"; width: parent.width - 11; elide: Text.ElideRight
-                                                text: (labels.recordCount > 1 ? modelData.record + " · " : "") + modelData.statusText + (modelData.channels > 0 ? " · " + modelData.channels + " 通道" : "") + (modelData.categoryName ? " · " + modelData.categoryName : "") + (modelData.onWave ? "" : " · 不画") }
+                                                text: (labels.recordCount > 1 ? modelData.record + " · " : "") + "模型" + (modelData.channels > 0 ? " · " + modelData.channels + " 通道" : "") + (modelData.onWave ? "" : " · 不画") }
                                             MouseArea { anchors.fill: parent; onClicked: labels.jumpToMark(modelData.id) } }
                                         Text { visible: labels.autoLines.length === 0; anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: "还没有自动判别的标签（判读页“全段判别”，或预处理页“处理完自动全段判别”）" } } }
                             }
                             // all labels
                             Rectangle { Layout.fillWidth: true; height: 1; color: "#c9d3db" }
                             RowLayout { Layout.fillWidth: true; Layout.leftMargin: 4; Layout.rightMargin: 4; Layout.preferredHeight: 26; spacing: 4
-                                Text { font.pixelSize: 11; font.bold: true; color: "#243746"; text: "所有标签（" + labels.allLabels.length + "）" }
+                                Text { font.pixelSize: 11; font.bold: true; color: "#243746"; text: "发作起止与自动判别（" + labels.allLabels.length + "）" }
                                 Repeater { model: labels.allFilterNames
                                     Chip { objectName: "allFilter_" + modelData; text: modelData; checked: labels.allFilter === modelData; onClicked: labels.setAllFilter(modelData) } }
                                 Item { Layout.fillWidth: true }
@@ -648,22 +684,18 @@ Rectangle {
                                 ScrollBar.vertical: ScrollBar { }
                                 delegate: Rectangle { objectName: "all_" + modelData.id; width: allView.width; height: 44; color: modelData.selected ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "#eef2f5"
                                     Rectangle { width: 5; height: parent.height; color: modelData.color }
-                                    Text { x: 9; y: 3; font.pixelSize: 11; color: "#243746"; font.bold: modelData.inTop; width: parent.width - 170; elide: Text.ElideRight
-                                        text: (modelData.category === "onset" ? "▶ " : modelData.category === "end" ? "◀ " : "") + modelData.timeText.substring(0, 8) + " " + modelData.text }
-                                    Text { x: 9; y: 20; font.pixelSize: 10; color: "#6b7a89"; width: parent.width - 170; elide: Text.ElideRight
-                                        text: modelData.sourceName + " · " + modelData.categoryName + (modelData.scoreText ? " · " + modelData.scoreText : "") + (modelData.inTop ? " · 波形上" : "") + (labels.recordCount > 1 ? " · " + modelData.record : "") }
-                                    MouseArea { anchors.fill: parent; anchors.rightMargin: 164; onClicked: labels.jumpToMark(modelData.id) }
-                                    Row { anchors.right: parent.right; anchors.rightMargin: 3; anchors.verticalCenter: parent.verticalCenter; spacing: 3
-                                        // the colour of the line: a category (start of a seizure red ▶, end blue ◀ ...)
-                                        CC { objectName: "color_" + modelData.id; width: 92; implicitHeight: 24; font.pixelSize: 10; model: labels.markCategories; textRole: "name"
-                                            displayText: modelData.categoryName
-                                            currentIndex: { for (var i = 0; i < labels.markCategories.length; i++) if (labels.markCategories[i].id === modelData.category) return i; return -1 }
-                                            onActivated: (i) => labels.setMarkCategory(modelData.id, labels.markCategories[i].id) }
-                                        CB { objectName: "toTop_" + modelData.id; text: modelData.inTop ? "移出" : "加入"; implicitWidth: 52; implicitHeight: 24; font.pixelSize: 11; leftPadding: 4; rightPadding: 4
-                                            onClicked: labels.setMarkShown(modelData.id, !modelData.inTop) } } }
-                                Text { visible: labels.allLabels.length === 0; anchors.centerIn: parent; font.pixelSize: 11; color: "#6b7a89"; text: "没有标签" } }
+                                    Text { x: 9; y: 3; font.pixelSize: 11; color: "#243746"; font.bold: modelData.inTop; width: parent.width - 70; elide: Text.ElideRight
+                                        text: (modelData.category === "onset" ? "▶ " : modelData.category === "end" ? "◀ " : "") + modelData.timeText.substring(0, 8) + " " + (modelData.source === "auto" ? (modelData.scoreText ? "分数 " + modelData.scoreText : modelData.text) : modelData.text) }
+                                    Text { x: 9; y: 20; font.pixelSize: 10; color: "#6b7a89"; width: parent.width - 70; elide: Text.ElideRight
+                                        text: modelData.sourceName + " · " + (modelData.source === "auto" ? "自动判别" : modelData.category === "onset" ? "发作开始" : "发作结束") + (labels.recordCount > 1 ? " · " + modelData.record : "") + (modelData.inTop ? "" : " · 不画") }
+                                    MouseArea { anchors.fill: parent; anchors.rightMargin: 64; onClicked: labels.jumpToMark(modelData.id) }
+                                    CB { objectName: "toTop_" + modelData.id; anchors.right: parent.right; anchors.rightMargin: 3; anchors.verticalCenter: parent.verticalCenter
+                                        text: modelData.inTop ? "不画" : "画上"; implicitWidth: 52; implicitHeight: 24; font.pixelSize: 11; leftPadding: 4; rightPadding: 4
+                                        ToolTip.visible: hovered; ToolTip.delay: 600; ToolTip.text: "画不画在波形上（只影响显示）"
+                                        onClicked: labels.setMarkShown(modelData.id, !modelData.inTop) } }
+                                Text { visible: labels.allLabels.length === 0; anchors.centerIn: parent; font.pixelSize: 11; color: "#6b7a89"; text: "没有发作起止标记或模型标签" } }
                             Text { Layout.fillWidth: true; Layout.margins: 4; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"
-                                text: "加入/移出＝画不画在波形上；下拉＝改类别颜色（改成发作开始/结束会画上去）。只影响显示，不是判读。" }
+                                text: "在医生栏把一条设成“起/止”，它就进到这里（并画在波形上）；“无”就拿出去。只影响显示，不是判读。" }
                         }
                     }
                 }

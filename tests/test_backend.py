@@ -160,7 +160,9 @@ def test_what_a_drag_does_follows_the_open_drawer_page_and_boxing_is_a_switch_th
     assert be.tool == "badbox" and be.armed == "box" and "标坏段" in be.toolHint
     be.setArmed("box")
     assert be.tool == "browse" and be.armed == ""  # the same switch again turns it off
-    be.setArmed("lines")  # not a switch of this page
+    be.setArmed("lines")  # the start / end clicks for a bad stretch
+    assert be.tool == "badlines" and be.armed == "lines" and "起点" in be.toolHint
+    be.setArmed("lines")
     assert be.tool == "browse" and be.armed == ""
     be.setTabTool(2)  # analysis: a drag is a span to analyse, at once
     assert be.tool == "analysis"
@@ -172,7 +174,7 @@ def test_what_a_drag_does_follows_the_open_drawer_page_and_boxing_is_a_switch_th
     assert be.tool == "lines" and "开始线" in be.toolHint and be.armed == "lines"
     be.setTabTool(0)
     assert be.armed == "" and be.tool == "browse"  # another page: the switch is off again
-    for tab in (1, 4, 5, 6):
+    for tab in (1, 4):
         be.setTabTool(tab)
         assert be.tool == "browse" and be.toolHint == TOOL_HINTS["browse"]
     be.setTabTool(3)
@@ -201,3 +203,52 @@ def test_a_start_line_and_an_end_line_differ_in_colour_and_arrow():
     labs = be.vm.render(600, 380).panes[0].labels
     assert [l["glyph"] for l in labs] == ["▶", "◀", "▶", "◀"] and GLYPHS["start"] == "▶"
     assert [l["color"] for l in labs] == [START_COLOR, END_COLOR, START_COLOR, END_COLOR]
+
+
+def test_the_bad_list_is_one_row_per_time_span_of_all_channels_and_a_row_is_taken_back_whole():
+    masks = [dict(channel=c, start=10.0 + i * 0.3, end=12.0, reason="flat", status="invalid") for i, c in enumerate(["Fp1", "F3", "C3"])] + \
+            [dict(channel="P3", start=12.5, end=13.0, reason="saturation", status="invalid"),  # within 1 s of the others: the same span
+             dict(channel="F7", start=50.0, end=52.0, reason="flat", status="invalid"),
+             dict(channel="C3", start=0.0, end=3.0, reason="quality_warmup", status="unknown")]  # (not a bad stretch: not listed)
+    be = make(masks)
+    g = be.badGroups
+    assert [(r["start"], r["end"], r["n"]) for r in g] == [(10.0, 13.0, 4), (50.0, 52.0, 1)] and len(be.badList) == 5
+    assert g[0]["channels"] == "C3、F3、Fp1、P3" and "平直" in g[0]["reason"] and "饱和" in g[0]["reason"]
+    assert be.dismissBadGroup(g[0]["id"]) is False and "姓名" in be._status
+    be.operatorName = "tester"
+    assert be.dismissBadGroup(g[0]["id"]) is True and len(be.overrides) == 4  # one decision per channel, each can be undone
+    assert [(r["start"], r["n"]) for r in be.badGroups] == [(50.0, 1)]
+    assert any(m["status"] == "unknown" for m in be.vm.masks_raw)  # the processing state stays
+    be.undoOverride(0)
+    assert [(r["start"], r["n"]) for r in be.badGroups] == [(10.0, 1), (50.0, 1)]  # (the first decision: Fp1 is bad again)
+
+
+def test_marking_bad_on_some_channels_with_two_clicks():
+    be = make([])
+    be.operatorName = "tester"
+    be.setTabTool(0)
+    be.setArmed("lines")
+    be.vm.set_cursor(30.0)
+    be.badLineClick()
+    assert be.vm.selection is None and "起点" in be._status
+    be.vm.set_cursor(36.0)
+    be.badLineClick()
+    assert be.vm.selection == (30.0, 36.0)
+    assert be.addBadFromSelection("F3,C3") is True and sorted(o.channel for o in be.overrides) == ["C3", "F3"]
+    assert be.badGroups[0]["n"] == 2 and be.badGroups[0]["manual"]
+    assert be.addBadFromSelection("F3,Cz") is False  # a channel this record does not have: nothing is marked
+    assert be.addBadFromSelection("*") is True and len(be.overrides) == 2 + len(CH)
+
+
+def test_the_label_lanes_are_chosen_and_the_bad_lane_shows_where_any_channel_is_masked():
+    be = make([dict(channel="F3", start=10.0, end=20.0, reason="flat", status="invalid"), dict(channel="C3", start=15.0, end=25.0, reason="flat", status="invalid")])
+    assert [l["id"] for l in be.lanes] == ["bad", "doctor", "model", "manual"]
+    pk = be.vm.render(600, 300)
+    assert [(round(a), round(b), st) for a, b, st in pk.panes[0].bad_spans] == [(50, 125, "invalid")]  # 10-25 s of 120 s over 600 px
+    be.setLaneShown("model", False)
+    be.setLaneShown("bad", False)
+    assert [l["id"] for l in be.lanes] == ["doctor", "manual"] and be.vm.render(600, 300).panes[0].bad_spans == []
+    from eegstudio.viewer_core.viewmodel import LabelItem
+    be.vm.labels = [LabelItem("model", 5.0, 9.0, "m"), LabelItem("final", 30.0, 40.0, "f")]
+    labs = be.vm.render(600, 300).panes[0].labels
+    assert [(l["track"], l["lane"]) for l in labs] == [("final", 1)]  # the model's lane is off; a final event is in the person's lane

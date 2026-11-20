@@ -22,10 +22,12 @@ from .viewport import SplitView, Viewport, classify_wheel
 from .timeline import Timeline
 
 MAX_SAMPLE_SPAN_S = 300.0
-LANES = ["doctor", "model", "manual", "final"]
+LANES = ["bad", "doctor", "model", "manual"]  # the label lanes above the traces; "bad": where any channel is masked; final events are the person's (manual) lane
+LANE_OF = {"doctor": "doctor", "model": "model", "manual": "manual", "final": "manual"}
+LANE_NAMES = {"bad": "坏道", "doctor": "医生", "model": "模型", "manual": "人工"}
 START_COLOR, END_COLOR = "#d0364a", "#1f6fe0"  # the start of a seizure (red, ▶) and its end (blue, ◀) must not be mistaken for each other
 TRACK_COLORS = {"doctor": "#d0364a", "model": "#8b4fc4", "manual": "#2e9e5b", "final": "#1b4f9c"}
-TRACK_NAMES = {"doctor": "医生", "model": "模型", "manual": "人工", "final": "最终"}
+TRACK_NAMES = {"doctor": "医生", "model": "模型", "manual": "人工", "final": "人工（最终）"}
 LAYER_COLORS = ["#286579", "#d9822b"]
 CLIP_ROWS = 0.9  # a trace is cut at this fraction of its own row height, centred on the row (0.45 row each way)
 MODES = ("single", "split", "overlay", "diff")
@@ -72,6 +74,7 @@ class PaneRender:
     v_height: float = 0.0  # px of the plot area
     ticks: list[dict] = field(default_factory=list)  # ruler: f (fraction of the plot width), label, major
     bands: list[dict] = field(default_factory=list)  # records and gaps in view: f0, f1, kind, label, whole
+    bad_spans: list[tuple] = field(default_factory=list)  # the "bad" lane: (x0 px, x1 px, status) where any channel is masked
 
 
 @dataclass
@@ -112,6 +115,7 @@ class ViewModel:
         self.tool = "browse"  # browse | annotate | analysis (explicit, so a trackpad drag cannot edit by accident)
         self.exclude_from_average: set[str] = set()
         self._amp_cache: dict[tuple, np.ndarray] = {}
+        self.lanes_shown: list[str] = list(LANES)  # which label lanes are drawn (the person chooses; a hidden lane's labels are not drawn at all)
 
     # ------------------------------------------------------------------ simple state
     def vp(self, pane: int) -> Viewport:
@@ -137,6 +141,7 @@ class ViewModel:
         self.gain_mode, self.channel_gain, self.montage = other.gain_mode, dict(other.channel_gain), other.montage
         self.order_kind, self.hidden, self.solo = other.order_kind, set(other.hidden), set(other.solo)
         self.show_masks, self.show_flags = other.show_masks, other.show_flags
+        self.lanes_shown = list(other.lanes_shown)
 
     def clock_summary(self) -> str:
         """Time of day of the window and of the cursor (and the record and the time inside it), for the status line."""
@@ -396,14 +401,43 @@ class ViewModel:
             c = self._with_flags = (self.masks_final, self.flags_final, self.masks_final + self.flags_final)
         return c[2]
 
+    def set_lanes(self, lanes) -> None:
+        self.lanes_shown = [l for l in LANES if l in set(lanes)]
+
+    def lane_of(self, track: str) -> int:
+        """Row of a track's lane among the shown lanes (-1: hidden)."""
+        name = LANE_OF.get(track, track)
+        return self.lanes_shown.index(name) if name in self.lanes_shown else -1
+
+    def _bad_spans(self, masks: list[dict], vp: Viewport, width: float) -> list[tuple]:
+        """Pixel spans of the "bad" lane: where at least one channel is masked (invalid / unknown), merged across channels; computed once per mask list."""
+        if "bad" not in self.lanes_shown or not masks:
+            return []
+        cache = self.__dict__.setdefault("_union_cache", {})  # one entry per mask list: the two panes of a split view show different ones (S1 | final)
+        c = cache.get(id(masks))
+        if c is None or c[0] is not masks or c[1] != len(masks):
+            if len(cache) > 6:
+                cache.clear()
+            spans = qv.union_spans(masks)
+            c = cache[id(masks)] = (masks, len(masks), np.array([a for a, _, _ in spans]), np.array([b for _, b, _ in spans]), [st for _, _, st in spans])
+        a, b, st = c[2], c[3], c[4]
+        if len(a) == 0:
+            return []
+        keep = np.flatnonzero((b > vp.t0) & (a < vp.t1))
+        sx = width / vp.span
+        return [(float((max(a[i], vp.t0) - vp.t0) * sx), float((min(b[i], vp.t1) - vp.t0) * sx), st[i]) for i in keep]
+
     def _label_geometry(self, vp: Viewport, width: float) -> list[dict]:
         out = []
         for lab in self.labels:
             a, b = lab.start, lab.end if lab.end is not None else lab.start
             if b < vp.t0 or a > vp.t1:
                 continue
+            lane = self.lane_of(lab.track)
+            if lane < 0:  # its lane is switched off: not drawn
+                continue
             x0, x1 = (a - vp.t0) / vp.span * width, (b - vp.t0) / vp.span * width
-            out.append(dict(id=lab.id, track=lab.track, lane=LANES.index(lab.track) if lab.track in LANES else 0, x=x0, w=max(x1 - x0, 0.0), flag=lab.end is None,
+            out.append(dict(id=lab.id, track=lab.track, lane=lane, x=x0, w=max(x1 - x0, 0.0), flag=lab.end is None,
                             color=lab.color or TRACK_COLORS.get(lab.track, "#667789"), text=lab.text, status=lab.status, trackName=TRACK_NAMES.get(lab.track, lab.track),
                             kind=lab.kind or ("span" if lab.end is not None else "start"), glyph=GLYPHS.get(lab.kind or ("" if lab.end is not None else "start"), "") or GLYPHS.get(lab.category, ""), selected=lab.selected, badge=lab.badge, editable=lab.editable, start=lab.start,
                             end=lab.end if lab.end is not None else lab.start, category=lab.category, room=width))
@@ -463,6 +497,7 @@ class ViewModel:
             srcs = [self.sources[self.pane_keys[0]], self.sources[self.pane_keys[1]]] if diff else [self.sources[k] for k in keys]
             use_samples, notice = self._decide_path(srcs, diff, t0, t1)
             layers, rect_masks = [], []
+            bad_spans = self._bad_spans(self._mask_source(srcs[0].key), vp, width)
             if not (notice and (diff or any(not s.pyramid_for(t0, t1) for s in srcs))):
                 key0 = srcs[0].key
                 masks = self._mask_source(key0) if self.show_masks else []
@@ -503,7 +538,7 @@ class ViewModel:
             ticks = [dict(f=(k["t"] - t0) / span, label=k["label"], major=k["major"]) for k in self.timeline.ticks(t0, t1, target=max(3, int(width / 100)), px=width)]
             bands = [dict(f0=(b["t0"] - t0) / span, f1=(b["t1"] - t0) / span, kind=b["kind"], label=b["label"], whole=b["whole"]) for b in self.timeline.bands(t0, t1)]
             panes.append(PaneRender(title, layers, [names[i] for i in vis], centres, rect_masks, self._label_geometry(vp, width), notice, cursor_x, sel, t0, t1, pxv,
-                                    row_h, self.v_offset, total, float(height), ticks, bands))
+                                    row_h, self.v_offset, total, float(height), ticks, bands, bad_spans))
         return Packet(panes, self._overview(), self._status(), needs)
 
 
@@ -530,7 +565,7 @@ class ViewModel:
         dens = self._dens
         vp = self.vp(0)
         blocks = [dict(x0=l.start / self.duration, x1=(l.end if l.end is not None else l.start) / self.duration, color=TRACK_COLORS.get(l.track, "#667789"),
-                       lane=LANES.index(l.track) if l.track in LANES else 0, flag=l.end is None) for l in self.labels]
+                       lane=max(LANES.index(LANE_OF.get(l.track, "manual")) - 1, 0), flag=l.end is None) for l in self.labels if self.lane_of(l.track) >= 0]
         recs = [dict(x0=b["t0"] / self.duration, x1=b["t1"] / self.duration, kind=b["kind"], label=b["label"]) for b in self.timeline.bands(0.0, self.duration)] \
             if len(self.timeline.segments) > 1 else []
         return dict(density=dens, bins=bins, labels=blocks, view=(vp.t0 / self.duration, vp.t1 / self.duration), records=recs,

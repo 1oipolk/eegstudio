@@ -127,6 +127,37 @@ def bad_list(masks: list[dict], statuses=HARD, min_seconds: float = 0.0) -> list
     return sorted(rows, key=lambda r: (r["start"], r["channel"]))
 
 
+def bad_groups(masks: list[dict], statuses=("invalid",), gap: float = 1.0) -> list[dict]:
+    """The bad stretches of ALL channels as one list of time spans: masks of any channel that overlap or lie at most ``gap`` seconds apart are one row
+    (several channels usually go bad together). Each row: ``start``, ``end``, ``duration``, ``channels`` (sorted), ``reasons``, ``members`` (the masks, for
+    taking the whole row back), ``id`` (stable: its first member's id and its length)."""
+    rows = sorted((m for m in masks if m.get("status", "invalid") in statuses and m["end"] > m["start"]), key=lambda m: m["start"])
+    out: list[dict] = []
+    cur = None
+    for m in rows:
+        if cur is not None and m["start"] <= cur["end"] + gap:
+            cur["end"] = max(cur["end"], m["end"])
+            cur["members"].append(m)
+            continue
+        cur = dict(start=m["start"], end=m["end"], members=[m])
+        out.append(cur)
+    for g in out:
+        g["channels"] = sorted({m["channel"] for m in g["members"]})
+        g["reasons"] = sorted({r for m in g["members"] for r in m.get("reason", "").split(";") if r})
+        g["duration"] = g["end"] - g["start"]
+        g["id"] = f"{mask_id(g['members'][0])}+{len(g['members'])}"
+    return out
+
+
+def union_spans(masks: list[dict], statuses=HARD) -> list[tuple[float, float, str]]:
+    """Time spans where at least one channel is masked (any channel), per status: (start, end, status) sorted by start. For the "bad" label lane."""
+    out = []
+    for st in statuses:
+        for g in bad_groups(masks, (st,), gap=0.0):
+            out.append((g["start"], g["end"], st))
+    return sorted(out)
+
+
 def seconds_per_channel(masks: list[dict], statuses=HARD) -> dict[str, float]:
     out: dict[str, float] = {}
     for m in masks:

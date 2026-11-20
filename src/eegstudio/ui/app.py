@@ -498,6 +498,7 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
     backend.set_mask_items([root.findChild(wave_item.MaskItem, f"masks_{p}") for p in (0, 1)],
                            [(root.findChild(wave_item.MaskItem, f"laneRects_{p}"), root.findChild(wave_item.MaskItem, f"lineRects_{p}")) for p in (0, 1)],
                            root.findChild(wave_item.MaskItem, "overviewRects"))
+    backend.set_bad_lane_items([root.findChild(wave_item.MaskItem, f"badLane_{p}") for p in (0, 1)])
     if has_timeline():  # the records of the work folder are one timeline: that is what the viewer shows
         QTimer.singleShot(0, timeline.refresh)
     return app, view, backend, prep, analysis

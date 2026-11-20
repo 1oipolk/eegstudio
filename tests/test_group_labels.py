@@ -79,10 +79,10 @@ def test_undo_follows_the_order_of_the_actions_across_records(group, tmp_path):
 
 def test_review_complete_and_the_seizure_status_cover_every_record(group):
     g, sa, sb, tl = group
+    half = g.add_manual(50.0, None, "S")  # one end only, in A: blocks the review of all records
     with pytest.raises(LabelError, match="A 1 个"):
         g.mark_review_complete()
-    for i in g.queue():
-        g.reject(i["id"])
+    g.remove_manual(half)
     g.mark_review_complete()
     assert g.review_complete and sa.review_complete and sb.review_complete and g.seizure_status() == "none" and g.review_counts() == (2, 2)
     g.clear_review()
@@ -104,3 +104,29 @@ def test_switches_apply_to_every_record_and_model_candidates_per_record(group):
     assert "IIDa" not in [i["text"] for i in g.line_items()]
     audit = g.audit()
     assert {e["record"] for e in audit} == {"A", "B"} and audit == sorted(audit, key=lambda e: (e["at"], e["seq"]))
+
+
+def test_the_persons_segments_are_the_final_labels(group):
+    g, sa, sb, tl = group
+    fid = g.add_manual(200.0, 230.0)  # a box: final at once
+    assert fid.startswith("A|fin-") and [(f["start"], f["end"], f["decision_source"]) for f in sa.finals()] == [(200.0, 230.0, "human")]
+    assert [i["id"] for i in g.manual_items()] == [fid] and sa.unfinished() == []
+    half = g.add_manual(700.0, None, "S")  # a start line in B: unfinished until its end
+    assert half.startswith("B|man-") and len(g.unfinished()) == 1 and [i["kind"] for i in g.manual_items()] == ["span", "start"]
+    done = g.add_manual(700.0, 720.0, draft=half)
+    assert done.startswith("B|fin-") and g.unfinished() == [] and [(f["start"], f["end"]) for f in sb.finals()] == [(70.0, 90.0)]
+    assert "B|" + sb.finals()[0]["sources"][0] not in {i["id"] for i in g.track_items(("manual",))}  # (its draft is not drawn twice)
+    g.remove_manual(done)
+    assert sb.finals() == [] and sb.draft_candidates() == []
+    g.undo()  # one action each
+    assert len(sb.finals()) == 1
+    with pytest.raises(LabelError, match="跨记录"):
+        g.add_manual(590.0, 640.0)
+    line = next(i for i in g.line_items() if i["text"] == "IIDa")
+    g.set_mark_role(line["id"], "start")  # the person makes a doctor mark a seizure start: it joins the starts / ends (and the waveform)
+    assert line["id"] in {r["id"] for r in g.all_items()} and line["id"] in {i["id"] for i in g.track_items(("doctor",))}
+    g.set_mark_role(line["id"], "none")
+    assert line["id"] not in {r["id"] for r in g.all_items()}
+    onset = next(i for i in g.line_items() if i["text"] == "seizure")
+    g.set_mark_role(onset["id"], "none")  # a rule's onset that is not one
+    assert onset["id"] not in {r["id"] for r in g.all_items()} and next(i for i in g.line_items() if i["id"] == onset["id"])["role"] == "none"

@@ -260,6 +260,47 @@ class GroupLabels:
         _, st, cid = self._split(gid)
         st.set_mark_view(cid, show=show, category=category)
 
+    def set_mark_role(self, gid: str, role: str) -> None:
+        _, st, cid = self._split(gid)
+        st.set_mark_role(cid, role)
+
+    # ------------------------------------------------------------------ the judging page: references (doctor / model) and the person's segments (final)
+    def reference_items(self) -> list[dict]:
+        """What the doctor and the model say, to look at (nothing to do with them): the doctor's seizure starts / ends and the model's labels."""
+        return [i for i in self.all_items()]
+
+    def manual_items(self) -> list[dict]:
+        """The person's segments, which ARE the final labels: the final events and the unfinished drafts (one end only)."""
+        out = self.final_items()
+        for seg, st in self.parts:
+            done = st._final_sources()
+            out += [self._item(seg, st._item(c, None, editable=True)) for c in st.draft_candidates() if c.id not in done]
+        return sorted(out, key=self._t)
+
+    def unfinished(self) -> list[Candidate]:
+        out = []
+        for seg, st in self.parts:
+            out += [self._cand(seg, c) for c in st.unfinished()]
+        return out
+
+    def add_manual(self, start: float | None, end: float | None, text: str = "", draft: str | None = None) -> str:
+        """A segment of the person's at timeline times (``draft``: the unfinished one this completes); final at once when both ends are given."""
+        if draft is not None:
+            seg, st, cid = self._split(draft)
+            if not (seg.offset <= (start if start is not None else end) <= seg.offset + seg.duration) or (end is not None and not (seg.offset <= end <= seg.offset + seg.duration)):
+                raise LabelError("一段标签不能跨记录边界（起点和终点在不同的记录里）")
+        else:
+            seg, st = self._span(start, end)
+            cid = None
+        out = st.add_manual(self._local(seg, start), self._local(seg, end), text, draft=cid)
+        self._did(seg.id)
+        return self._gid(seg, out)
+
+    def remove_manual(self, gid: str) -> None:
+        seg, st, cid = self._split(gid)
+        st.remove_manual(cid)
+        self._did(seg.id)
+
     # ------------------------------------------------------------------ actions (each goes to the record it belongs to)
     def create_draft(self, start: float | None, end: float | None = None, text: str = "") -> str:
         seg, st = self._span(start, end)
@@ -349,14 +390,14 @@ class GroupLabels:
         return made
 
     def mark_review_complete(self, note: str = "") -> None:
-        """Every record is marked reviewed (refused, with the number left, while any record still has doctor / manual candidates to judge)."""
+        """Every record is marked reviewed (refused, with the number left, while any record still has a segment of the person's with one end only)."""
         left = []
         for seg, st in self.parts:
-            pend = [c for c in st.doctor_candidates() + st.draft_candidates() if st.status_of(c.id) == "pending" and st.covered_by(c) is None]
+            pend = st.unfinished()
             if pend:
                 left.append(f"{seg.id} {len(pend)} 个")
         if left:
-            raise LabelError("还有医生/人工候选待判读，不能标记审阅完成：" + "，".join(left[:6]) + ("…" if len(left) > 6 else ""))
+            raise LabelError("还有只有起点或终点的人工段，不能标记审阅完成：" + "，".join(left[:6]) + ("…" if len(left) > 6 else ""))
         for seg, st in self.parts:
             if not st.review_complete:
                 st.mark_review_complete(note)

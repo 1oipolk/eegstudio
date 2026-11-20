@@ -214,9 +214,10 @@ def test_review_complete_is_the_only_way_to_none(tmp_path):
     s = LabelStore(tmp_path / "r", 3000.0, log(("seizure", 100), ("epc", 140)))
     s.operator = "t"
     assert s.seizure_status() == "unknown"  # no final label does not mean no seizure
-    with pytest.raises(LabelError, match="待判读"):
+    half = s.add_manual(50.0, None, "S")  # a segment of the person's with its start only blocks the review (the doctor's labels are references: they do not)
+    with pytest.raises(LabelError, match="只有起点或终点"):
         s.mark_review_complete()
-    s.reject(s.doctor_candidates()[0].id, "movement artefact")
+    s.remove_manual(half)
     s.mark_review_complete("looked at the whole record")
     assert s.review_complete and s.seizure_status() == "none"
     s2 = LabelStore(tmp_path / "r2", 3000.0, log(("seizure", 100)))
@@ -389,7 +390,7 @@ def test_marks_page_columns_all_labels_table_and_the_colour_of_a_line(tmp_path):
     assert [i["id"] for i in st.auto_items()] == ["m0", "m1", "m2"]
     cols = {c["id"]: c["color"] for c in st.categories()}
     allrows = st.all_items()
-    assert [r["source"] for r in allrows].count("auto") == 3 and [r["source"] for r in allrows].count("doctor") == len(st.doctor_lines())
+    assert [r["source"] for r in allrows].count("auto") == 3 and [r["source"] for r in allrows].count("doctor") == sum(1 for d in st.doctor_lines() if d.category in ("onset", "end"))
     assert [r["start"] for r in allrows] == sorted(r["start"] for r in allrows)
     # take one auto label off the waveform: it stays in its column (marked), in the table (not drawn) and in the judging queue
     st.set_mark_view("m1", show=False)
@@ -423,3 +424,21 @@ def test_marks_page_columns_all_labels_table_and_the_colour_of_a_line(tmp_path):
     again = LabelStore(tmp_path / "labels", 600.0, LOG, grid=0.004)
     again.set_model_candidates(cands, {})
     assert next(i for i in again.track_items() if i["id"] == "m0")["category"] == "onset"
+
+
+def test_a_manual_segment_is_final_at_once_and_deleted_by_either_id(tmp_path):
+    s = LabelStore(tmp_path / "m", 600.0, [])
+    s.operator = "t"
+    fid = s.add_manual(10.0, 20.0)
+    assert fid.startswith("fin-") and s.seizure_status() == "seizure" and s.unfinished() == []
+    draft = s.finals()[0]["sources"][0]
+    s.remove_manual(draft)  # (the id of its draft is enough)
+    assert s.finals() == [] and s.draft_candidates() == []
+    s.undo()
+    assert len(s.finals()) == 1 and len(s.draft_candidates()) == 1
+    half = s.add_manual(None, 50.0, "E")
+    assert half.startswith("man-") and [c.id for c in s.unfinished()] == [half]
+    with pytest.raises(LabelError):
+        s.add_manual(40.0, 30.0, draft=half)  # an end before the start
+    s.add_manual(30.0, 50.0, draft=half)
+    assert s.unfinished() == [] and len(s.finals()) == 2

@@ -200,6 +200,31 @@ class LabelStore:
             self._marks().pop(mid, None)
         self._save()
 
+    def set_mark_role(self, mid: str, role: str) -> None:
+        """The person says what a doctor mark is: "start" (a seizure start), "end" (a seizure end) or "none" (neither). Start and end marks are drawn on the
+        waveform and listed with the model's labels; the rules' guess is only the default. Display only: not a decision, not audited."""
+        if role not in ("start", "end", "none"):
+            raise LabelError("只能设为开始、结束或无")
+        line = next((d for d in self.doctor_lines() if d.id == mid), None)
+        if line is None:
+            raise LabelError("没有这个医生标记")
+        row = self._marks().setdefault(mid, {})
+        row.pop("show", None)
+        want = {"start": "onset", "end": "end"}.get(role)
+        if want is None:
+            want = "other" if line.category in WAVE_CATEGORIES else None
+        if want is None or want == line.category:
+            row.pop("category", None)
+        else:
+            row["category"] = want
+        if not row:
+            self._marks().pop(mid, None)
+        self._save()
+
+    def role_of(self, d: DoctorLine, cols: dict | None = None) -> str:
+        cat = self._category_of(d, cols if cols is not None else {c["id"]: c for c in self.categories()})
+        return "start" if cat == "onset" else "end" if cat == "end" else "none"
+
     def _category_of(self, d: DoctorLine, cols: dict) -> str:
         """The category of a doctor line: the person's choice (the colour of its line) if any, else the one the rules gave it."""
         cat = self._marks().get(d.id, {}).get("category")
@@ -240,11 +265,14 @@ class LabelStore:
         return sorted(out, key=lambda d: d["start"] if d["start"] is not None else d["end"])
 
     def all_items(self) -> list[dict]:
-        """The table of ALL labels (the doctor's lines of every category, and every label the model proposed), time order, with ``inTop``: is it drawn on the waveform."""
+        """The table under the two columns: the doctor's seizure starts and ends (by the rules or as the person set them) and every label the model proposed,
+        time order, with ``inTop``: is it drawn on the waveform."""
         cols = {c["id"]: c for c in self.categories()}
         out = []
         for d in self.doctor_lines():
             cat = self._category_of(d, cols)
+            if cat not in WAVE_CATEGORIES:
+                continue
             out.append(dict(id=d.id, source="doctor", start=d.time, end=None, text=d.text, category=cat, categoryName=cols[cat]["name"], color=cols[cat]["color"], score=None,
                             uncertain=d.uncertain, inTop=self._on_wave(d, cols), changed=cat != d.category))
         if not self.blind:
@@ -276,7 +304,8 @@ class LabelStore:
         for d in (self.wave_lines() if where == "wave" else self.visible_lines()):
             cat = self._category_of(d, cols)  # (the colour the person chose for this line: a category of the list)
             out.append(dict(id=d.id, track="doctor", kind="line", start=d.time, end=None, text=d.text, status=cand_status.get(d.id, "info"), score=None, uncertain=d.uncertain, badge="",
-                            editable=False, category=cat, color=cols[cat]["color"], categoryName=cols[cat]["name"], candidate=d.id in cand_status, onWave=self._on_wave(d, cols)))
+                            editable=False, category=cat, color=cols[cat]["color"], categoryName=cols[cat]["name"], candidate=d.id in cand_status, onWave=self._on_wave(d, cols),
+                            role="start" if cat == "onset" else "end" if cat == "end" else "none"))
         return out
 
     def set_rules(self, rules: dict) -> None:
@@ -429,6 +458,62 @@ class LabelStore:
             self.state["decisions"].pop(cid, None)
 
         self._do("draft_delete", dict(id=cid), {"drafts": [cid], "decisions": [cid]}, fn, f"删除人工草稿 {cid}")
+
+    # ------------------------------------------------------------------ the person's segments ARE the final labels (one action each, undoable)
+    def add_manual(self, start: float | None, end: float | None, text: str = "", draft: str | None = None) -> str:
+        """A seizure segment the person marked: with both ends it is a final event at once (decision of a person); with one end only it stays an
+        unfinished draft until the other end is given. ``draft``: an unfinished draft this completes. Returns the final event's id (or the draft's)."""
+        s, e = self._check_span(start, end)
+        if draft is not None and (draft not in self.state["drafts"] or self.status_of(draft) == "accepted"):
+            raise LabelError("没有这个未完成的人工段")
+
+        def fn():
+            if draft is None:
+                self.state["counters"]["draft"] += 1
+                cid = f"man-{self.state['counters']['draft']:04d}"
+                self.state["drafts"][cid] = dict(id=cid, track="manual", start=s, end=e, text=text, uncertain=False, score=None, channels=[], meta=dict(by=self.operator.strip(), at=_now()))
+            else:
+                cid = draft
+                self.state["drafts"][cid].update(start=s, end=e)
+            if s is None or e is None:
+                return cid, {"drafts": [cid]}
+            fid = self._new_final_id()
+            self.state["finals"][fid] = dict(id=fid, start=s, end=e, kind="span", pairing="manual", decision_source="human", sources=[cid], note=text, by=self.operator.strip(),
+                                             at=_now(), provenance=dict(track="manual", text=text))
+            self.state["decisions"][cid] = dict(verdict="accepted", final=fid, by=self.operator.strip(), at=_now(), note=text, model_visible=not self.blind,
+                                                candidate=dict(self.state["drafts"][cid], channels=[]))
+            return fid, {"drafts": [cid], "finals": [fid]}
+
+        touch = {"drafts": [draft], "decisions": [draft]} if draft else {}
+        return self._do("manual_add", dict(start=s, end=e, draft=draft), touch, fn, f"人工段 {self._fmt(s)}–{self._fmt(e)}")
+
+    def remove_manual(self, cid: str) -> None:
+        """Delete one of the person's segments: a final event (and the manual draft it came from; a doctor or model label it came from is simply not decided any
+        more) or an unfinished draft. One action, undoable. The id of a manual draft that became a final event deletes that final event."""
+        d = self.state["decisions"].get(cid)
+        if cid in self.state["drafts"] and d and d.get("verdict") == "accepted" and d.get("final") in self.state["finals"]:
+            cid = d["final"]
+        if cid in self.state["finals"]:
+            f = self.state["finals"][cid]
+            drafts = [x for x in f["sources"] if x in self.state["drafts"]]
+
+            def fn():
+                for x in f["sources"]:
+                    self.state["decisions"].pop(x, None)
+                for x in drafts:
+                    self.state["drafts"].pop(x, None)
+                del self.state["finals"][cid]
+
+            self._do("manual_remove", dict(final=cid), {"finals": [cid], "decisions": list(f["sources"]), "drafts": drafts}, fn, f"删除人工段 {self._fmt(f['start'])}–{self._fmt(f['end'])}")
+        elif cid in self.state["drafts"]:
+            self.delete_draft(cid)
+        else:
+            raise LabelError("没有这个人工段")
+
+    def unfinished(self) -> list[Candidate]:
+        """The person's segments that are not final yet: one end only, or a draft of an older version (both ends, never accepted)."""
+        done = self._final_sources()
+        return [c for c in self.draft_candidates() if c.id not in done]
 
     # ------------------------------------------------------------------ judgement
     def _new_final_id(self) -> str:
@@ -622,9 +707,11 @@ class LabelStore:
         return out
 
     def mark_review_complete(self, note: str = "") -> None:
-        pend = [c for c in self.doctor_candidates() + self.draft_candidates() if self.status_of(c.id) == "pending" and self.covered_by(c) is None]
+        """The person has looked at the whole record. The doctor's and the model's labels are references (nothing to do with them); only a segment of the
+        person's that still lacks its start or end blocks it."""
+        pend = self.unfinished()
         if pend:
-            raise LabelError(f"还有 {len(pend)} 个医生/人工候选待判读，不能标记审阅完成")
+            raise LabelError(f"还有 {len(pend)} 个未完成的人工段（只有起点或终点，或旧版留下的草稿）：补上/保存起止或删掉，再标记审阅完成")
 
         def fn():
             self.state["review"] = dict(complete=True, by=self.operator.strip(), at=_now(), note=note)
@@ -678,7 +765,8 @@ class LabelStore:
         if "model" in tracks and not self.blind:
             out += [self._item(c, None) for c in self.model_candidates]
         if "manual" in tracks:
-            out += [self._item(c, None, editable=True) for c in self.draft_candidates()]
+            done = self._final_sources()
+            out += [self._item(c, None, editable=True) for c in self.draft_candidates() if c.id not in done]
         return out
 
     def final_items(self) -> list[dict]:

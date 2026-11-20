@@ -86,14 +86,15 @@ def test_accept_with_typed_boundaries_and_undo(tmp_path):
     assert len(lb.finals) == 1
 
 
-def test_draft_from_the_viewer_selection_and_boundary_editing(tmp_path):
+def test_a_box_is_a_final_segment_at_once_its_times_can_be_edited_and_it_can_be_deleted(tmp_path):
     lb, viewer = make(tmp_path)
     lb.draftFromSelection()
     assert "拖出" in lb.message
     viewer.vm.set_selection(200.0, 230.0)
     lb.draftFromSelection()
     sel = lb.selected
-    assert sel["track"] == "manual" and sel["editable"] and sel["startText"] == "00:03:20.0" and viewer.vm.selection is None
+    assert sel["track"] == "final" and sel["editable"] and sel["startText"] == "00:03:20.0" and viewer.vm.selection is None
+    assert [r["id"] for r in lb.manualSegments] == [sel["id"]] and lb.store.finals()[0]["decision_source"] == "human"  # the person's segment IS the final label
     lb.nudge("end", 2.0)
     assert lb.selected["endText"] == "00:03:52.0"
     viewer.vm.set_cursor(231.0)
@@ -103,13 +104,12 @@ def test_draft_from_the_viewer_selection_and_boundary_editing(tmp_path):
     assert lb.selected["startText"] == "00:02:20.0"
     lb.editSelected("00:03:21.0", "00:03:50.0")
     assert (lb.selected["startText"], lb.selected["endText"]) == ("00:03:21.0", "00:03:50.0")
-    lb.select("rec|man-0001")
-    lb.accept("", "", "")
-    assert lb.selected["track"] == "manual" and lb.finals[0]["id"].startswith("rec|fin-")
-    lb.nudge("end", 1.0)  # the draft is judged: only the final event can still move
-    lb.select(lb.finals[0]["id"])
-    lb.nudge("end", 1.0)
-    assert lb.store.finals()[0]["end"] == pytest.approx(lb.store.finals()[0]["start"] + 30.0, abs=0.01)
+    lb.deleteSelected()
+    assert lb.manualSegments == [] and lb.store.finals() == [] and lb.selected == {} and "删除" in lb.message
+    lb.undo()
+    assert len(lb.manualSegments) == 1
+    refs = lb.references  # the left column: the doctor's starts / ends and the model's labels, to look at
+    assert [r["sourceName"] for r in refs] == ["医生"] * 5 and refs[0]["timeText"] == "00:01:40.0"
 
 
 def test_s_and_e_keys(tmp_path):
@@ -141,8 +141,15 @@ def test_pair_with_next_end_and_unpair(tmp_path):
 
 def test_switches_review_and_model_auto(tmp_path):
     lb, _ = make(tmp_path)
+    viewer_cursor = lb.viewer.vm
+    viewer_cursor.set_cursor(50.0)
+    lb.flagAtCursor("start")  # a segment of the person's with its start only
     lb.setReviewComplete(True)
-    assert not lb.reviewComplete and "待判读" in lb.message
+    assert not lb.reviewComplete and "只有起点或终点" in lb.message and lb.unfinishedCount == 1
+    lb.deleteSelected()
+    lb.setReviewComplete(True)
+    assert lb.reviewComplete  # the doctor's labels are references: they do not need a decision first
+    lb.setReviewComplete(False)
     lb.setBlind(True)
     assert lb.blind
     lb.setBlind(False)

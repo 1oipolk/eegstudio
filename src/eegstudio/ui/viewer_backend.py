@@ -6,7 +6,7 @@ import numpy as np
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, QTimer, pyqtProperty, pyqtSignal, pyqtSlot
 
 from ..viewer_core import quality_view as qv
-from ..viewer_core.viewmodel import MODES, TRACK_NAMES, ViewModel
+from ..viewer_core.viewmodel import LANE_NAMES, LANES, MODES, ViewModel
 
 FILTER_PRESETS = {"无": {}, "0.5–40 Hz": dict(highpass=0.5, lowpass=40.0), "1–70 Hz": dict(highpass=1.0, lowpass=70.0),
                   "0.5–40 Hz + 50 Hz 陷波": dict(highpass=0.5, lowpass=40.0, notch=50.0, harmonics=True), "仅 50 Hz 陷波": dict(notch=50.0, harmonics=True)}
@@ -36,12 +36,14 @@ MASK_STATUSES = ("invalid", "unknown", "suspect", "reconstructed")
 # have a switch the person turns on: "box" (drag a time span: for marking bad / drafting a label) and, when judging, "lines" (a click puts the start line, the next
 # click the end line). The analysis page boxes at once (a drag there only makes sense as a span to analyse). Panning is always possible on the time axis, with
 # Shift+drag, Shift+wheel and the arrow keys.
-TOOL_HINTS = {"browse": "拖动：平移", "badbox": "拖动：框选时间段（标坏段）· Shift+拖动平移", "analysis": "拖动：框选并分析 · Shift+拖动平移",
-              "annotate": "拖动：框选并起草标签 · Shift+拖动平移", "lines": "单击：标开始线（红 ▶），再单击：标结束线（蓝 ◀）· 拖动平移"}
+TOOL_HINTS = {"browse": "拖动：平移", "badbox": "拖动：框选时间段（标坏段）· Shift+拖动平移", "badlines": "单击：坏段起点，再单击：终点 · 拖动平移", "analysis": "拖动：框选并分析 · Shift+拖动平移",
+              "annotate": "拖动：框选一段＝加人工段 · Shift+拖动平移", "lines": "单击：开始线（红 ▶），再单击：结束线（蓝 ◀）＝加人工段 · 拖动平移"}
 TAB_SCENES = {0: "bad", 1: "move", 2: "analysis", 3: "judge", 4: "move"}  # the drawer pages: bad stretches | channels | analysis | judging | labels
 TAB_TOOLS = {0: "badbox", 1: "browse", 2: "analysis", 3: "annotate", 4: "browse"}  # the tool when the page's switch is on (or the page has none)
-ARMABLE = {"bad": ("box",), "judge": ("box", "lines")}
+ARMABLE = {"bad": ("box", "lines"), "judge": ("box", "lines")}
 LANE_H = 14  # px of one label lane (the same number as in Viewer.qml)
+REASON_NAMES = {"flat": "平直", "saturation": "饱和", "nonfinite": "无数据", "recovery_hold": "恢复保持", "manual": "人工标坏", "composite_outlier": "综合离群", "low_std": "幅度过低",
+                "line_noise": "工频", "quality_warmup": "预热"}
 DENSE_LABELS = 40  # more labels than this in view: drawn as rectangles in scene-graph items instead of one QML item each (and picked by position)
 
 
@@ -177,6 +179,11 @@ class ViewerBackend(QObject):
     @pyqtProperty("QVariantList", notify=badListChanged)
     def badList(self):
         return self._bad
+
+    @pyqtProperty("QVariantList", notify=badListChanged)
+    def badGroups(self):
+        """One row per bad time span of all channels together (start clock, length, channels, reasons)."""
+        return getattr(self, "_bad_g", [])
 
     @pyqtProperty("QVariantList", notify=channelsChanged)
     def channels(self):
@@ -337,7 +344,7 @@ class ViewerBackend(QObject):
         if scene == "analysis":
             tool = "analysis"
         elif scene == "bad":
-            tool = "badbox" if self._armed == "box" else "browse"
+            tool = {"box": "badbox", "lines": "badlines"}.get(self._armed, "browse")
         elif scene == "judge":
             tool = {"box": "annotate", "lines": "lines"}.get(self._armed, "browse")
         else:
@@ -350,7 +357,29 @@ class ViewerBackend(QObject):
         """Turn on / off a page's switch ("box", "lines"); the same one again turns it off."""
         if mode in ARMABLE.get(TAB_SCENES.get(self._tab, "move"), ()):
             self._armed = "" if self._armed == mode else mode
+            self._bad_start = None
             self._apply_tool()
+
+    _bad_start = None
+
+    @pyqtSlot()
+    def badLineClick(self):
+        """The bad page in its start/end mode: the first click (at the cursor) is the start of the stretch, the next one its end; the stretch becomes the
+        selection that "标为坏段" uses."""
+        t = self.vm.cursor
+        if t is None:
+            return
+        if self._bad_start is None or t <= self._bad_start:
+            self._bad_start = t
+            self.vm.set_selection(None)
+            self._status = f"坏段起点 {self._clock(t)}：再单击终点"
+        else:
+            self.vm.set_selection(self._bad_start, t)
+            self._bad_start = None
+            self._status = f"已选 {self._clock(self.vm.selection[0])}，{self.vm.selection[1] - self.vm.selection[0]:.1f} 秒：选好通道后点“标为坏段”"
+        self.selectionChanged.emit()
+        self.statusChanged.emit()
+        self.schedule()
 
     @pyqtProperty(str, notify=stateChanged)
     def armed(self):
@@ -394,7 +423,22 @@ class ViewerBackend(QObject):
         c = self.vm.timeline.clock_text(t)
         return c[5:] if len(c) > 11 and c[4] == "-" else c
 
+    def _bad_groups(self):
+        """The bad stretches of all channels as one list of time spans (the bad page): several channels usually go bad together."""
+        tl = self.vm.timeline
+        many = len(tl.segments) > 1
+        out = []
+        for g in qv.bad_groups(self.vm.masks_raw, ("invalid",)):
+            seg = tl.locate(g["start"])[0] if many else None
+            ch = g["channels"]
+            out.append(dict(id=g["id"], start=g["start"], end=g["end"], seconds=round(g["duration"], 1), clock=self._clock(g["start"]), record=seg.id if seg is not None else "",
+                            n=len(ch), channels=("全部通道" if len(ch) == len(self.vm.names) else "、".join(ch[:6]) + (f" 等 {len(ch)} 个" if len(ch) > 6 else "")),
+                            reason="、".join(REASON_NAMES.get(r, r) for r in g["reasons"][:3]), manual="manual" in g["reasons"]))
+        self._groups = {g["id"]: g for g in qv.bad_groups(self.vm.masks_raw, ("invalid",))}
+        return out
+
     def _bad_rows(self):
+        self._bad_g = self._bad_groups()
         rows = qv.bad_list(self.vm.masks_raw, statuses=("invalid",))  # warm-up / recovery states are processing facts, not decisions for a person
         tl = self.vm.timeline
         many = len(tl.segments) > 1
@@ -404,6 +448,43 @@ class ViewerBackend(QObject):
             out.append(dict(r, statusName=qv.STATUS_NAMES.get(r["status"], r["status"]), color=qv.STATUS_COLORS.get(r["status"], "#667789"),
                             clock=self._clock(r["start"]), record=seg.id if seg is not None else "", seconds=round(r["end"] - r["start"], 1)))
         return out
+
+    bad_lane_items: list = []
+
+    def set_bad_lane_items(self, items: list) -> None:
+        """The scene-graph items of the "bad" label lane (one per pane)."""
+        self.bad_lane_items = items
+        self.refresh()
+
+    def _draw_bad_lane(self, p: int, pane) -> None:
+        it = self.bad_lane_items[p] if p < len(self.bad_lane_items) else None
+        if it is None:
+            return
+        lane = self.vm.lane_of("bad")
+        if lane < 0 or not pane.bad_spans:
+            it.set_rects({}, {})
+            return
+        rects: dict[str, list] = {}
+        for x0, x1, st in pane.bad_spans:
+            rects.setdefault(st, []).append((x0, lane * LANE_H + 2, max(x1 - x0, 1.0), LANE_H - 4))
+        it.set_rects({k: np.array(v, np.float32) for k, v in rects.items()}, {k: (qv.STATUS_COLORS.get(k, "#667789"), 0.85 if k == "invalid" else 0.6) for k in rects})
+
+    @pyqtProperty("QVariantList", notify=stateChanged)
+    def lanes(self):
+        """The label lanes that are shown, top to bottom (id, name)."""
+        return [dict(id=l, name=LANE_NAMES[l]) for l in self.vm.lanes_shown]
+
+    @pyqtProperty("QVariantList", notify=stateChanged)
+    def laneChoices(self):
+        return [dict(id=l, name=LANE_NAMES[l], shown=l in self.vm.lanes_shown) for l in LANES]
+
+    @pyqtSlot(str, bool)
+    def setLaneShown(self, lane, on):
+        shown = set(self.vm.lanes_shown)
+        (shown.add if on else shown.discard)(lane)
+        self.vm.set_lanes(shown)
+        self.stateChanged.emit()
+        self.refresh()
 
     def set_mask_items(self, items: list, lane_items: list | None = None, overview_item=None) -> None:
         self.mask_items = items
@@ -552,6 +633,7 @@ class ViewerBackend(QObject):
                 else:
                     it.set_vertices(np.zeros((0, 0, 2), np.float32))
             self._draw_masks(p, pane, w, h, row_h)
+            self._draw_bad_lane(p, pane)
             info.append(dict(title=pane.title, notice=self._errors.get(pane.layers[0]["key"] if pane.layers else "", "") or pane.notice,
                              rows=[dict(name=n, y=c) for n, c in zip(pane.rows, pane.centres)], maskCount=len(pane.masks), labels=self._draw_labels(p, pane, pane.v_height),
                              cursorX=-1.0 if pane.cursor_x is None else float(pane.cursor_x), sel=[] if pane.selection is None else list(pane.selection),
@@ -651,7 +733,7 @@ class ViewerBackend(QObject):
     def toolHint(self):
         scene = TAB_SCENES.get(self._tab, "move")
         if self.vm.tool == "browse" and scene in ARMABLE:
-            return "拖动：平移 · " + ("点“框选”后拖动选时间段" if scene == "bad" else "点“框选”拖选时间段，或“标线”单击标开始/结束线")
+            return "拖动：平移 · " + ("点“框选”或“标起止”选一段时间" if scene == "bad" else "点“框选一段”或“标开始/结束线”加人工段")
         return TOOL_HINTS.get(self.vm.tool, "")
 
     @pyqtSlot(str, bool)
@@ -843,16 +925,33 @@ class ViewerBackend(QObject):
         return True
 
     @pyqtSlot(str, result=bool)
+    def dismissBadGroup(self, group_id):
+        """"不是坏段" on a row of the list: every channel's mask in that time span is taken back (one decision per mask, each can be undone)."""
+        g = getattr(self, "_groups", {}).get(group_id)
+        if g is None or not self._operator.strip():
+            self._status = "请先在右侧填写操作者姓名" if g is not None else "没有这一段"
+            self.statusChanged.emit()
+            return False
+        for m in g["members"]:
+            self.overrides.append(qv.QcOverride("dismiss", m["channel"], m["start"], m["end"], by=self._operator, target=qv.mask_id(m), status=m.get("status", "invalid"),
+                                                note="not a bad stretch (dismissed in the viewer, whole span)"))
+        self._overrides_changed()
+        self._status = f"已撤掉 {self._clock(g['start'])} 起 {g['duration']:.1f} 秒的坏段（{len(g['channels'])} 个通道）：重新预览或处理后生效"
+        self.statusChanged.emit()
+        return True
+
+    @pyqtSlot(str, result=bool)
     def addBadFromSelection(self, channel):
         """Mark the selected time span bad on one channel (``"*"``: on every channel: a stretch of bad signal for the whole recording)."""
         sel = self.vm.selection
-        if sel is None or not self._operator.strip() or (channel != "*" and channel not in self.vm.names):
+        chans = list(self.vm.names) if channel == "*" else [c for c in channel.split(",") if c]
+        if sel is None or not self._operator.strip() or not chans or any(c not in self.vm.names for c in chans):
             self._status = "请先框选时间段（工具选“分析/框选”后在波形上拖动）并填写操作者姓名" if sel is None or not self._operator.strip() else "未知通道"
             self.statusChanged.emit()
             return False
-        for ch in (self.vm.names if channel == "*" else [channel]):
+        for ch in chans:
             self.overrides.append(qv.QcOverride("add", ch, sel[0], sel[1], by=self._operator, note="marked bad in the viewer"))
         self._overrides_changed()
-        self._status = f"已把 {self._clock(sel[0])} 起 {sel[1] - sel[0]:.1f} 秒标为坏段（{'所有通道' if channel == '*' else channel}）：重新预览或处理后生效"
+        self._status = f"已把 {self._clock(sel[0])} 起 {sel[1] - sel[0]:.1f} 秒标为坏段（{'所有通道' if len(chans) == len(self.vm.names) else '、'.join(chans)}）：重新预览或处理后生效"
         self.statusChanged.emit()
         return True
