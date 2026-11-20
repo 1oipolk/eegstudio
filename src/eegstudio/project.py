@@ -46,13 +46,16 @@ class Entry:
 
 def _label_summary(folder: Path) -> dict:
     p = folder / "labels" / "labels.json"
+    """What the records page says about a record's labels: final segments (the person's, or model auto), unfinished segments (drafts not final), reviewed."""
     if not p.exists():
-        return dict(finals=0, review=False, decided=0)
+        return dict(finals=0, review=False, decided=0, unfinished=0)
     try:
         d = json.loads(p.read_text(encoding="utf-8"))
-        return dict(finals=len(d.get("finals", {})), review=bool(d.get("review") and d["review"].get("complete")), decided=len(d.get("decisions", {})))
+        done = {s for f in d.get("finals", {}).values() for s in f.get("sources", [])}
+        return dict(finals=len(d.get("finals", {})), review=bool(d.get("review") and d["review"].get("complete")), decided=len(d.get("decisions", {})),
+                    unfinished=sum(1 for k in d.get("drafts", {}) if k not in done))
     except (OSError, ValueError):
-        return dict(finals=0, review=False, decided=0)
+        return dict(finals=0, review=False, decided=0, unfinished=0)
 
 
 class Project:

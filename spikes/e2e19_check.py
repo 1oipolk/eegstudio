@@ -49,9 +49,9 @@ def main():
     projects, labels, timeline = view._keep[5], view._keep[4], view._keep[7]
     root = view.rootObject()
     pages, tabs = find(root, "pages"), find(root, "tabs")
-    prep.operatorName = "tester"
-    be._operator = "tester"
-    labels.operatorName = "tester"
+    prep.operatorName = "e2e-check"
+    be._operator = "e2e-check"
+    labels.operatorName = "e2e-check"
     ok = pump_until(app, lambda: not timeline.busy and be.scope == "timeline", 600)
     pages.setProperty("currentIndex", 2)
     pump(app, 1.5)
@@ -125,7 +125,7 @@ def main():
         mouse(view, QEvent.Type.MouseButtonPress, p, True)
         mouse(view, QEvent.Type.MouseButtonRelease, p, False)
         pump(app, 0.4)
-    dr = [c for c in store_b.draft_candidates() if c.meta.get("by") == "tester"]
+    dr = [c for c in store_b.draft_candidates() if c.meta.get("by") == "e2e-check"]
     check("two clicks in the lines mode: a start line then an end line, in that record", len(store_b.state["drafts"]) == before_b + 1 and dr and dr[-1].start is not None and dr[-1].end is not None
           and dr[-1].end > dr[-1].start, f"{[(c.start, c.end) for c in dr[-1:]]}")
     shot(view, "e2e19_1_drafts_on_the_timeline.png")

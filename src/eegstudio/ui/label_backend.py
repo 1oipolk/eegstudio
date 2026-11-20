@@ -80,9 +80,13 @@ def single_group(store: LabelStore, rid: str = "rec") -> GroupLabels:
     return GroupLabels([(Segment(rid, "", store.duration, 0.0), store)])
 
 
+SOURCES = {"raw": "原始＋模型自己的预处理（推荐）", "final": "最终信号 S7"}
+
+
 class LabelBackend(QObject):
     changed = pyqtSignal()
     scanFinished = pyqtSignal()
+    optionsChanged = pyqtSignal()  # the person changed the model / its input here: the preprocessing page's S8 follows
 
     def __init__(self, viewer, store, record_path: str = "", record_kind: str = "scalp", masks_path: str | None = None, cache_dir: str | Path = ".", operator: str = "",
                  records: list[dict] | None = None):
@@ -110,6 +114,7 @@ class LabelBackend(QObject):
         self._all_filter = "全部"
         self._detector, self._threshold, self._min_channels = "EventNet", 0.44, 0
         self._scans: dict = {}  # record id -> ScanResult
+        self._scan_source = "raw"  # the input of the scans that are shown
         self._dets: dict = {}
         self.store, self.records = self._wrap(store, record_path, record_kind, masks_path, cache_dir, records)
         self.store.operator = operator
@@ -144,6 +149,13 @@ class LabelBackend(QObject):
         for r in self.records:
             if r["id"] in masks:
                 r["masks"] = masks[r["id"]]
+
+    def set_inputs(self, records: list[dict]) -> None:
+        """After a new run: each record's masks and result folder (what a scan reads)."""
+        by = {r["id"]: r for r in records}
+        for r in self.records:
+            if r["id"] in by:
+                r["masks"], r["result"] = by[r["id"]].get("masks"), by[r["id"]].get("result")
 
     # ------------------------------------------------------------------ time on the clock
     def _tl(self):
@@ -454,8 +466,8 @@ class LabelBackend(QObject):
         if n == 1:
             res = next(iter(self._scans.values()))
             span = f" · 范围 {self._clock(res.meta['range'][0])}–{self._clock(res.meta['range'][1])}" if res.meta.get("range") else ""
-            return f"{name}{span} · 原始检测 {raw} · 当前事件 {len(self.store.model_candidates)}"
-        return f"{name} · 已扫描 {len(self._scans)}/{n} 个记录 · 原始检测 {raw} · 当前事件 {len(self.store.model_candidates)}"
+            return f"{name}（输入：{SOURCES.get(self._scan_source, self._scan_source)}）{span} · 原始检测 {raw} · 当前事件 {len(self.store.model_candidates)}"
+        return f"{name}（输入：{SOURCES.get(self._scan_source, self._scan_source)}）· 已扫描 {len(self._scans)}/{n} 个记录 · 原始检测 {raw} · 当前事件 {len(self.store.model_candidates)}"
 
     @pyqtProperty(int, notify=changed)
     def scannedRecords(self):
@@ -821,10 +833,34 @@ class LabelBackend(QObject):
     @pyqtSlot(str)
     def setDetector(self, name):
         if name in registry.NAMES:
-            self._detector = name
-            self._threshold = 0.44 if name == "EventNet" else 0.37
-            self._min_channels = 0 if name == "EventNet" else 1
-            self._changed()
+            self.set_scan_options(name, self._source)
+            self.optionsChanged.emit()
+
+    _source = "raw"  # what the model reads: "raw" (the record with the first-round masks; the model's own preprocessing) | "final" (the final signal S7)
+
+    def set_scan_options(self, detector: str | None = None, source: str | None = None) -> None:
+        """The model and its input (the S8 settings of the preprocessing page)."""
+        if detector in registry.NAMES and detector != self._detector:
+            self._detector = detector
+            self._threshold = 0.44 if detector == "EventNet" else 0.37
+            self._min_channels = 0 if detector == "EventNet" else 1
+        if source in SOURCES:
+            self._source = source
+        self._changed()
+
+    @pyqtProperty(str, notify=changed)
+    def source(self):
+        return self._source
+
+    @pyqtProperty(str, notify=changed)
+    def sourceName(self):
+        return SOURCES.get(self._source, self._source)
+
+    @pyqtSlot(str)
+    def setSource(self, source):
+        if source in SOURCES:
+            self.set_scan_options(None, source)
+            self.optionsChanged.emit()
 
     @pyqtSlot(float)
     def setThreshold(self, v):
@@ -837,7 +873,8 @@ class LabelBackend(QObject):
         self._apply_scan()
 
     def _job_record(self, r: dict, a: float = 0.0, b: float | None = None) -> dict:
-        return dict(id=r["id"], record=r["path"], kind=r.get("kind", "scalp"), masks=r.get("masks"), cache=str(r["cache"]), a=a, b=b)
+        return dict(id=r["id"], record=r["path"], kind=r.get("kind", "scalp"), masks=r.get("masks"), cache=str(r["cache"]), a=a, b=b, source=self._source,
+                    result=r.get("result"))
 
     @pyqtSlot(str)
     def startScan(self, scope):
@@ -864,6 +901,7 @@ class LabelBackend(QObject):
         else:
             job = dict(detector=self._detector, params={}, chunk_s=1200.0, records=[self._job_record(r) for r in self.records])
         self._job_records = [r["id"] for r in job["records"]]
+        self._job_source = self._source
         self._scanning, self._progress, self._scan_label = True, 0.0, "启动检测环境…"
         self._flag["cancel"] = False
         self._message = ""
@@ -892,9 +930,11 @@ class LabelBackend(QObject):
             self._scans[r["id"]] = scan
             self._detector = scan.meta["detector"]
             got += 1
+            self._scan_source = getattr(self, "_job_source", self._source)
             try:
                 Path(rec["cache"]).mkdir(parents=True, exist_ok=True)
-                (Path(rec["cache"]) / "last_scan.json").write_text(json.dumps(dict(folder=str(r["folder"]), threshold=self._threshold, min_channels=self._min_channels)), encoding="utf-8")
+                (Path(rec["cache"]) / "last_scan.json").write_text(json.dumps(dict(folder=str(r["folder"]), threshold=self._threshold, min_channels=self._min_channels,
+                                                                                    source=self._source)), encoding="utf-8")
             except OSError:
                 pass
         failed = res.get("failed") or []
@@ -943,6 +983,7 @@ class LabelBackend(QObject):
                         self._scans[r["id"]] = scan
                         self._detector = scan.meta["detector"]
                         self._threshold, self._min_channels = d.get("threshold", self._threshold), d.get("min_channels", 0)
+                        self._scan_source = d.get("source", "raw")
             except Exception:  # a damaged pointer must not stop the application
                 continue
         if self._scans:

@@ -300,14 +300,15 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
             rec = tl_cache.records.get(seg.id) or ScalpRecord(e.path)
             work = project.work_dir(seg.id)
             session = project.open_session(seg.id, rec)
-            recs.append(dict(id=seg.id, path=str(e.path), kind="scalp", masks=str(session.result_dir / "fitted.json") if session.has_result() else None, cache=str(work / "detections")))
+            recs.append(dict(id=seg.id, path=str(e.path), kind="scalp", masks=str(session.result_dir / "fitted.json") if session.has_result() else None, cache=str(work / "detections"),
+                             result=str(session.result_dir) if session.has_result() else None))
             parts.append((seg, rec, work))
         key = tuple((s.id, s.offset, s.duration) for s, _, _ in parts)
         if bound["records"] != key:
             bound["records"] = key
             labels.rebind(GroupLabels([(seg, make_store(rec, work / "labels")) for seg, rec, work in parts]), records=recs)
         else:
-            labels.set_masks({r["id"]: r["masks"] for r in recs})
+            labels.set_inputs(recs)
             labels._changed()  # (the new view state has no labels of its own: draw them again)
 
     def jump_to_record(rid: str) -> None:
@@ -484,6 +485,18 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
     prep.workingReady.connect(show_working)
     prep.resultReady.connect(reload)
     prep.scanRequested.connect(scan_now)
+
+    def detect_to_labels() -> None:  # S8 on the preprocessing page -> the labelling page
+        d = prep.detect_settings()
+        labels.set_scan_options(d["detector"], d["source"])
+
+    def labels_to_detect() -> None:  # the judging page changed the model / its input -> S8
+        prep.setDetectOption("detector", labels.detector)
+        prep.setDetectOption("source", labels.source)
+
+    prep.detectChanged.connect(detect_to_labels)
+    labels.optionsChanged.connect(labels_to_detect)
+    detect_to_labels()
     prep.operatorChanged.connect(lambda: setattr(backend, "operatorName", prep.operatorName))
     prep.operatorChanged.connect(lambda: setattr(labels, "operatorName", prep.operatorName))
     prep.operatorChanged.connect(lambda: setattr(exporter, "operator", prep.operatorName))

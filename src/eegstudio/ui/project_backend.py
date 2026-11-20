@@ -7,7 +7,7 @@ from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtProperty, pyqtSign
 from ..project import Project, batch_process
 
 STATE_TEXT = dict(none="未处理", fresh="已处理", stale="参数已改", error="出错")
-LABEL_TEXT = dict(done="审阅完成", some="有判读", none="—")
+LABEL_TEXT = dict(done="审阅完成", some="有人工段", draft="有未完成的人工段", none="—")  # (the person's segments are the final labels; doctor / model labels do not count)
 TYPE_FILTERS = {"全部": None, "EEG": "eeg_only", "sEEG文件·头皮导联": "seeg_with_scalp", "仅sEEG（不可处理）": "seeg_only"}
 
 
@@ -140,7 +140,7 @@ class ProjectBackend(QObject):
         try:
             rows = []
             for r in self.project.table(TYPE_FILTERS[self._filter]):
-                lab = "done" if r["review"] else "some" if r["finals"] or r["decided"] else "none"
+                lab = "done" if r["review"] else "some" if r["finals"] else "draft" if r.get("unfinished") else "none"
                 notes = []
                 if not r["processable"]:
                     notes.append("没有头皮导联，无法处理")
@@ -148,7 +148,7 @@ class ProjectBackend(QObject):
                     notes.append("无 A1/A2")
                 if r.get("error"):
                     notes.append("上次失败：" + r["error"][:60])
-                rows.append(dict(r, stateText=STATE_TEXT.get(r["state"], r["state"]), labelText=LABEL_TEXT[lab] + (f"（{r['finals']} 个发作）" if r["finals"] else ""), note="；".join(notes),
+                rows.append(dict(r, stateText=STATE_TEXT.get(r["state"], r["state"]), labelText=LABEL_TEXT[lab] + (f"（{r['finals']} 段）" if r["finals"] else ""), note="；".join(notes),
                                  current=r["id"] == self._current, fsText=f"{r['fs']:g} Hz"))
             self._rows = rows
             allrows = self.project.table() if self._filter != "全部" else rows

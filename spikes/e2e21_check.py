@@ -45,7 +45,7 @@ def main():
     root = view.rootObject()
     pages, tabs = find(root, "pages"), find(root, "tabs")
     for o in (prep, be, labels):
-        o.operatorName = "tester"
+        o.operatorName = "e2e-check"
     pump_until(app, lambda: not timeline.busy and be.scope == "timeline", 600)
 
     # ---------------------------------------------------------------- the graphics adapter

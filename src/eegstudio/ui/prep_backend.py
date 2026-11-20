@@ -68,31 +68,64 @@ class PrepBackend(QObject):
     workingReady = pyqtSignal(str, bool)  # (snapshot key of the step, enter): the working preview can be shown / refreshed
     scanRequested = pyqtSignal()  # "scan every record now" (the detector runs in the labelling page's worker; its progress is shown here too)
 
-    # ------------------------------------------------------------------ the automatic detection after a run (a setting of the work folder)
+    # ------------------------------------------------------------------ S8: the automatic detection (a setting of the work folder)
+    detectChanged = pyqtSignal()  # the model / its input changed here: the labelling page follows
+    DETECT_DEFAULTS = dict(auto=False, detector="EventNet", source="raw")
+    DETECT_SOURCES = {"raw": "原始＋模型自己的预处理（推荐）", "final": "最终信号 S7"}
+
     def _detect_path(self):
         d = getattr(self.session, "dir", None) or getattr(self.session, "work_dir", None)
         return None if d is None else Path(d) / "detect.json"
 
-    @pyqtProperty(bool, notify=changed)
-    def autoDetect(self):
-        """Scan every record with the detector when a run has finished (off unless the person turned it on)."""
+    def detect_settings(self) -> dict:
+        """S8: ``auto`` (scan every record after a run), ``detector`` (EventNet | DINO-EEG), ``source`` ("raw": the record with the first-round masks, each model
+        doing its own preprocessing, the default | "final": the final signal S7 with the final masks)."""
         p = self._detect_path()
+        out = dict(self.DETECT_DEFAULTS)
         try:
-            return bool(p is not None and p.exists() and json.loads(p.read_text(encoding="utf-8")).get("auto"))
+            if p is not None and p.exists():
+                out.update({k: v for k, v in json.loads(p.read_text(encoding="utf-8")).items() if k in out})
         except (OSError, ValueError):
-            return False
+            pass
+        return out
 
-    @pyqtSlot(bool)
-    def setAutoDetect(self, on):
+    def _save_detect(self, **kw) -> None:
         p = self._detect_path()
         if p is None:
             return
+        d = dict(self.detect_settings(), **kw)
         try:
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(json.dumps(dict(auto=bool(on))), encoding="utf-8")
+            p.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
         except OSError as e:
             self._message = f"保存失败：{e}"
         self.changed.emit()
+
+    @pyqtProperty(bool, notify=changed)
+    def autoDetect(self):
+        """Scan every record with the detector when a run has finished (off unless the person turned it on)."""
+        return bool(self.detect_settings()["auto"])
+
+    @pyqtSlot(bool)
+    def setAutoDetect(self, on):
+        self._save_detect(auto=bool(on))
+
+    @pyqtProperty("QVariantMap", notify=changed)
+    def detect(self):
+        d = self.detect_settings()
+        from ..detectors import registry
+        return dict(d, detectors=list(registry.NAMES), sources=[dict(id=k, name=v) for k, v in self.DETECT_SOURCES.items()],
+                    detectorIndex=list(registry.NAMES).index(d["detector"]) if d["detector"] in registry.NAMES else 0, sourceIndex=list(self.DETECT_SOURCES).index(d["source"])
+                    if d["source"] in self.DETECT_SOURCES else 0)
+
+    @pyqtSlot(str, str)
+    def setDetectOption(self, key, value):
+        """The S8 card: "detector" or "source"."""
+        from ..detectors import registry
+        if (key == "detector" and value in registry.NAMES) or (key == "source" and value in self.DETECT_SOURCES):
+            if self.detect_settings().get(key) != value:
+                self._save_detect(**{key: value})
+                self.detectChanged.emit()
 
     @pyqtSlot()
     def scanNow(self):
@@ -564,6 +597,7 @@ class PrepBackend(QObject):
         self._selected = "qc_mask"
         self._timer.stop()
         self._refresh()
+        self.detectChanged.emit()  # (another work folder: its S8 settings)
         self.changed.emit()
 
     def report_error(self, msg: str) -> None:

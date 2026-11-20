@@ -125,6 +125,57 @@ class BranchReader:
         return x
 
 
+class ResultReader:
+    """The alternative input: the FINAL signal of a run (S7, ``processed.npy`` at the output rate, uV) with the final quality masks (hard -> NaN). The adapter still
+    does its own resampling / montage / filtering on top of it; note that S7 is already band-limited (e.g. 40 Hz low-pass), which a model trained on wider data
+    may not like. Same interface as ``BranchReader`` (``record.names``, ``fs``, ``duration``, ``fingerprint``, call)."""
+
+    source = "final"
+
+    def __init__(self, result_dir: str, masks: list[dict] | None = None):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from ..pipeline.engine.signal import output_rate
+        d = Path(result_dir)
+        fitted = json.loads((d / "fitted.json").read_text(encoding="utf-8"))
+        if masks is None:
+            q = d / "quality.json"
+            masks = json.loads(q.read_text(encoding="utf-8")).get("masks", []) if q.exists() else []
+        self.result_dir = d
+        self.sig = np.load(d / "processed.npy", mmap_mode="r")
+        self.names = list(fitted["names"])
+        self.fs = float(output_rate(fitted["config"]["processing"], fitted["fs"]))
+        self.samples = self.sig.shape[1]
+        self.duration = self.samples / self.fs
+        self.record = SimpleNamespace(names=self.names, samples=self.samples, fs=self.fs)
+        self.masks = [m for m in masks if m.get("status", "invalid") in ("invalid", "unknown")]
+        self._by_channel: dict[str, list[tuple[float, float]]] = {}
+        for m in self.masks:
+            self._by_channel.setdefault(m["channel"], []).append((m["start"], m["end"]))
+
+    def fingerprint(self) -> str:
+        if getattr(self, "_fp", None) is None:
+            h = hashlib.sha1(json.dumps(["final", self.samples, self.fs, self.names, sorted((m["channel"], round(m["start"], 3), round(m["end"], 3)) for m in self.masks),
+                                         BRANCH_VERSION]).encode())
+            for k in range(1, 10):
+                a = min(int(self.samples * k / 10), max(self.samples - int(self.fs), 0))
+                h.update(np.ascontiguousarray(self.sig[0, a:a + int(self.fs)]).tobytes())
+            self._fp = h.hexdigest()[:16]
+        return self._fp
+
+    def __call__(self, t0: float, t1: float, names: list[str]) -> np.ndarray:
+        a, b = max(0, int(round(t0 * self.fs))), min(self.samples, int(round(t1 * self.fs)))
+        x = np.full((len(names), max(b - a, 0)), np.nan)
+        for i, n in enumerate(names):
+            if n in self.names and b > a:
+                x[i] = np.asarray(self.sig[self.names.index(n), a:b], np.float64)
+            for s, e in self._by_channel.get(n, ()):
+                lo, hi = max(int(round(s * self.fs)) - a, 0), min(int(round(e * self.fs)) - a, x.shape[1])
+                if hi > lo:
+                    x[i, lo:hi] = np.nan
+        return x
+
+
 def params_hash(params: dict) -> str:
     return hashlib.sha1(json.dumps(params, sort_keys=True, default=str).encode()).hexdigest()[:12]
 

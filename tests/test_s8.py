@@ -1,0 +1,70 @@
+"""S8 (the model over every record): the final-signal input of the detectors, the work folder's S8 settings, and what a scan job carries."""
+import json
+
+import numpy as np
+import pytest
+from PyQt6.QtCore import QCoreApplication
+
+from eegstudio.detectors.base import BranchReader, ResultReader
+from eegstudio.ingest.scalp_record import ScalpRecord
+from test_timeline_state import project  # noqa: F401  (E0, E2 processed)
+
+pytest.importorskip("PyQt6.QtQuick")
+
+
+@pytest.fixture(scope="module", autouse=True)
+def qapp():
+    yield QCoreApplication.instance() or QCoreApplication([])
+
+
+def _result(project, rid="E0"):
+    w = project.work_dir(rid)
+    return w / "results" / json.loads((w / "current.json").read_text())["result"]
+
+
+def test_the_final_signal_reader_reads_s7_with_its_masks_and_is_another_input_than_the_raw_one(project):
+    res = _result(project)
+    r = ResultReader(str(res))
+    sig = np.load(res / "processed.npy")
+    assert r.fs == 250.0 and r.samples == sig.shape[1] and r.duration == pytest.approx(sig.shape[1] / 250.0) and r.record.names == r.names
+    x = r(1.0, 3.0, ["Fp1", "Cz", "Nope"])
+    assert x.shape == (3, 500) and np.isnan(x[2]).all()  # a channel the result does not have
+    i = r.names.index("Fp1")
+    masked = any(m["channel"] == "Fp1" and m["start"] < 3.0 and m["end"] > 1.0 for m in r.masks)
+    assert masked or np.allclose(x[0], sig[i, 250:750])
+    q = json.loads((res / "quality.json").read_text(encoding="utf-8"))
+    hard = next((m for m in q["masks"] if m["status"] in ("invalid", "unknown") and m["end"] - m["start"] > 0.1), None)
+    if hard is not None:  # a hard mask of the final masks is empty (NaN) in what the model reads
+        y = r(hard["start"], hard["end"], [hard["channel"]])
+        assert np.isnan(y[0, 1:-1]).all()
+    raw = BranchReader(ScalpRecord(project.entry("E0").path), json.loads((res / "fitted.json").read_text(encoding="utf-8"))["masks"])
+    assert r.fingerprint() != raw.fingerprint() and r.fingerprint() == ResultReader(str(res)).fingerprint()  # (the scan cache tells the two inputs apart)
+
+
+def test_s8_settings_are_kept_with_the_work_folder_and_reach_the_scan_job(project, tmp_path):
+    from eegstudio.pipeline.group import GroupSession
+    from eegstudio.ui.label_backend import LabelBackend
+    from eegstudio.ui.prep_backend import PrepBackend
+    from eegstudio.labels.store import LabelStore
+    from eegstudio.viewer_core.source import ArraySource
+    from eegstudio.viewer_core.viewmodel import ViewModel
+    from eegstudio.ui.viewer_backend import ViewerBackend
+    prep = PrepBackend(GroupSession(project, jobs=1))
+    assert prep.detect_settings() == dict(auto=False, detector="EventNet", source="raw")  # the default: the raw signal, each model's own preprocessing
+    changed = []
+    prep.detectChanged.connect(lambda: changed.append(1))
+    prep.setDetectOption("source", "final")
+    prep.setDetectOption("detector", "DINO-EEG")
+    prep.setDetectOption("source", "nonsense")
+    assert prep.detect_settings() == dict(auto=False, detector="DINO-EEG", source="final") and changed == [1, 1]
+    assert PrepBackend(GroupSession(project, jobs=1)).detect["sourceIndex"] == 1  # kept
+    vm = ViewModel({"S0": ArraySource("S0", "原始", ["Fp1"], 250.0, np.zeros((1, 2500), np.float32))}, ["Fp1"], 10.0)
+    lb = LabelBackend(ViewerBackend(vm, [("S0", "原始")]), LabelStore(tmp_path / "l", 10.0, []), "rec", "scalp", None, tmp_path / "det", "t")
+    lb.set_scan_options("DINO-EEG", "final")
+    lb.records[0]["result"] = str(_result(project))
+    job = lb._job_record(lb.records[0])
+    assert lb.detector == "DINO-EEG" and lb.threshold == 0.37 and job["source"] == "final" and job["result"] == lb.records[0]["result"]
+    asked = []
+    lb.optionsChanged.connect(lambda: asked.append(lb.source))
+    lb.setSource("raw")
+    assert asked == ["raw"] and lb._job_record(lb.records[0])["source"] == "raw"

@@ -64,6 +64,7 @@ class LabelStore:
         self._stack: list[dict] = []  # applied actions that can be undone
         self._redo: list[dict] = []
         self._load_audit()
+        self._repair()
         self._doctor_cache: list[Candidate] | None = None
         self._lines_cache: list[DoctorLine] | None = None
         self.state.setdefault("view", dict(hidden_categories=None))  # display preference of the doctor marks (not a labelling decision: no audit entry)
@@ -91,10 +92,30 @@ class LabelStore:
                 t = by_seq[e["target"]]
                 self._redo.remove(t)
                 self._stack.append(t)
+            elif e["action"] == "repair":  # (a clean-up of the file, not something to undo)
+                continue
             else:
                 by_seq[e["seq"]] = e
                 self._stack.append(e)
                 self._redo.clear()
+
+    def _repair(self) -> None:
+        """Decisions that point at nothing (an "accepted" whose final event is gone, or a decision on a manual draft that is gone) are removed and the clean-up is
+        written to the audit log. (Undoing a segment once left its decision behind: the records page then said "judged" with no label in it.)"""
+        drafts, finals = self.state.get("drafts", {}), self.state.get("finals", {})
+        orphans = [cid for cid, d in self.state.get("decisions", {}).items()
+                   if (d.get("verdict") == "accepted" and d.get("final") not in finals) or (str(cid).startswith("man-") and cid not in drafts)]
+        if not orphans:
+            return
+        before = {cid: copy.deepcopy(self.state["decisions"][cid]) for cid in orphans}
+        for cid in orphans:
+            del self.state["decisions"][cid]
+        self.seq += 1
+        entry = dict(seq=self.seq, at=_now(), operator="eegstudio", action="repair", args=dict(decisions=orphans), summary=f"清理 {len(orphans)} 条没有对应标签的判读记录",
+                     model_visible=not self.blind, before=dict(decisions=before), after=dict(decisions={c: None for c in orphans}))
+        with open(self.audit_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        self._save()
 
     def audit(self) -> list[dict]:
         if not self.audit_path.exists():
@@ -482,7 +503,7 @@ class LabelStore:
                                              at=_now(), provenance=dict(track="manual", text=text))
             self.state["decisions"][cid] = dict(verdict="accepted", final=fid, by=self.operator.strip(), at=_now(), note=text, model_visible=not self.blind,
                                                 candidate=dict(self.state["drafts"][cid], channels=[]))
-            return fid, {"drafts": [cid], "finals": [fid]}
+            return fid, {"drafts": [cid], "finals": [fid], "decisions": [cid]}
 
         touch = {"drafts": [draft], "decisions": [draft]} if draft else {}
         return self._do("manual_add", dict(start=s, end=e, draft=draft), touch, fn, f"人工段 {self._fmt(s)}–{self._fmt(e)}")

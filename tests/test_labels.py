@@ -442,3 +442,23 @@ def test_a_manual_segment_is_final_at_once_and_deleted_by_either_id(tmp_path):
         s.add_manual(40.0, 30.0, draft=half)  # an end before the start
     s.add_manual(30.0, 50.0, draft=half)
     assert s.unfinished() == [] and len(s.finals()) == 2
+
+
+def test_undoing_a_segment_takes_its_decision_away_and_orphans_are_cleaned_on_opening(tmp_path):
+    s = LabelStore(tmp_path / "u", 600.0, [])
+    s.operator = "t"
+    s.add_manual(10.0, 20.0)
+    s.undo()
+    assert s.state["decisions"] == {} and s.state["drafts"] == {} and s.state["finals"] == {}  # nothing left that would say "judged"
+    s.redo()
+    assert len(s.state["decisions"]) == 1 and len(s.state["finals"]) == 1
+    # a file with a decision that points at nothing (left by the old undo): cleaned when it is opened, and said so in the audit log
+    st = json.loads((tmp_path / "u" / "labels.json").read_text(encoding="utf-8"))
+    st["decisions"]["man-0099"] = dict(verdict="accepted", final="fin-0099", by="t", at="", note="", model_visible=True, candidate=None)
+    (tmp_path / "u" / "labels.json").write_text(json.dumps(st), encoding="utf-8")
+    again = LabelStore(tmp_path / "u", 600.0, [])
+    assert "man-0099" not in again.state["decisions"] and len(again.state["decisions"]) == 1
+    rep = [e for e in again.audit() if e["action"] == "repair"]
+    assert rep and rep[0]["args"]["decisions"] == ["man-0099"] and rep[0]["operator"] == "eegstudio"
+    again.operator = "t"
+    assert "人工段" in again.undo()  # the clean-up is not an action to undo: the last real action is

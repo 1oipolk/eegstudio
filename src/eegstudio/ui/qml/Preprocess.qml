@@ -30,14 +30,6 @@ Rectangle {
                 }
             }
             Row { anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; spacing: 6
-                // the detector over every record: after a run (a switch kept with the work folder), or now
-                Row { spacing: 2; anchors.verticalCenter: parent.verticalCenter
-                    CheckBox { id: autoDetectBox; objectName: "autoDetectBox"; implicitHeight: 26; topPadding: 0; bottomPadding: 0; leftPadding: 0; rightPadding: 0; checked: prep.autoDetect
-                        ToolTip.visible: hovered; ToolTip.delay: 500; ToolTip.text: "全部运行结束后，用自动模型（判读页选的检测器，默认 EventNet）扫描每个记录的全段；结果是候选，在判读页审"
-                        onToggled: { prep.setAutoDetect(checked); checked = Qt.binding(function() { return prep.autoDetect }) } }
-                    Text { anchors.verticalCenter: parent.verticalCenter; text: "处理完自动全段判别"; font.pixelSize: 12; color: "white"
-                        MouseArea { anchors.fill: parent; onClicked: prep.setAutoDetect(!prep.autoDetect) } } }
-                CB { objectName: "scanNowButton"; text: labels.scanning ? "判别中 " + Math.round(labels.scanProgress * 100) + " %" : "现在全段判别"; enabled: !labels.scanning && prep.state !== "none"; onClicked: prep.scanNow() }
                 CB { objectName: "paramsMenuButton"; text: "参数 ▾"; enabled: !prep.running; onClicked: paramMenu.popup() }
                 CB { objectName: "runButton"; text: prep.running ? "处理中…" : prep.state === "fresh" ? "全部自动运行（重新）" : "全部自动运行"; enabled: prep.canRun && !prep.previewing; onClicked: prep.run() }
                 CB { objectName: "cancelButton"; text: "取消"; visible: prep.running; onClicked: prep.cancel() }
@@ -47,6 +39,23 @@ Rectangle {
             Rectangle { visible: prep.running; width: parent.width * prep.progress; height: parent.height; color: "#cfe8d8" }
             Text { objectName: "messageText"; x: 8; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 12; color: "#243746"
                 text: prep.running ? Math.round(prep.progress * 100) + " %  " + prep.progressLabel : prep.message } }
+        // S8: the automatic detection by a model over every record (after the processing, or now); which model, and on which signal
+        Rectangle { objectName: "s8Card"; Layout.fillWidth: true; Layout.preferredHeight: 34; color: "#e8eef6"; border.color: "#c9d3db"
+            Row { x: 10; anchors.verticalCenter: parent.verticalCenter; spacing: 8
+                Text { anchors.verticalCenter: parent.verticalCenter; text: "⑧ 自动判别（S8）"; font.pixelSize: 13; font.bold: true; color: "#243746" }
+                Text { anchors.verticalCenter: parent.verticalCenter; text: "模型"; font.pixelSize: 12; color: "#41546a" }
+                ComboBox { objectName: "s8Detector"; implicitWidth: 120; implicitHeight: 26; font.pixelSize: 12; model: prep.detect.detectors; currentIndex: prep.detect.detectorIndex
+                    onActivated: (i) => prep.setDetectOption("detector", prep.detect.detectors[i]) }
+                Text { anchors.verticalCenter: parent.verticalCenter; text: "在哪个信号上"; font.pixelSize: 12; color: "#41546a" }
+                ComboBox { objectName: "s8Source"; implicitWidth: 230; implicitHeight: 26; font.pixelSize: 12; model: prep.detect.sources; textRole: "name"; currentIndex: prep.detect.sourceIndex
+                    ToolTip.visible: hovered; ToolTip.delay: 500
+                    ToolTip.text: "原始：读原始信号（第一轮坏段置空），由模型按它训练时的方式自己预处理（EventNet：共平均、256 Hz、不滤波；DINO-EEG：陷波、0.1–70 Hz、200 Hz、双极）——推荐。最终 S7：读处理后的最终信号（已 0.5–40 Hz 等），可能和模型训练的输入不一样。"
+                    onActivated: (i) => prep.setDetectOption("source", prep.detect.sources[i].id) }
+                CheckBox { id: autoDetectBox; objectName: "autoDetectBox"; text: "全部运行后自动做"; font.pixelSize: 12; implicitHeight: 26; topPadding: 0; bottomPadding: 0; checked: prep.autoDetect
+                    onToggled: { prep.setAutoDetect(checked); checked = Qt.binding(function() { return prep.autoDetect }) } }
+                Button { objectName: "scanNowButton"; text: labels.scanning ? "判别中 " + Math.round(labels.scanProgress * 100) + " %" : "运行 S8（全段判别）"; font.pixelSize: 12; implicitHeight: 26
+                    enabled: !labels.scanning && prep.state !== "none"; onClicked: prep.scanNow() }
+                Text { anchors.verticalCenter: parent.verticalCenter; text: labels.scanInfo; font.pixelSize: 11; color: "#6b7a89"; elide: Text.ElideRight; width: 300 } } }
         // the detector's progress (it runs after the processing, or when asked)
         Rectangle { objectName: "prepScanBar"; Layout.fillWidth: true; Layout.preferredHeight: labels.scanning ? 22 : 0; visible: labels.scanning; color: "#eef2f8"
             Rectangle { width: parent.width * labels.scanProgress; height: parent.height; color: "#cfe0f2" }

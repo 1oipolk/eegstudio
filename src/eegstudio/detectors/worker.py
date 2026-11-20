@@ -27,13 +27,21 @@ def open_record(job):
 
 
 def scan_one(det, job, chunk_s, progress):
-    from eegstudio.detectors.base import BranchReader
+    """``source``: "raw" (the record with the first-round quality masks; every model does its own preprocessing) or "final" (the final signal S7 of the run in
+    ``result``, with the final masks)."""
+    from eegstudio.detectors.base import BranchReader, ResultReader
     from eegstudio.detectors.scan import scan
-    rec = open_record(job)
-    masks = []
-    if job.get("masks") and Path(job["masks"]).exists():
-        masks = json.loads(Path(job["masks"]).read_text(encoding="utf-8")).get("masks", [])
-    return scan(det, BranchReader(rec, masks), job["cache"], job.get("a", 0.0), job.get("b"), chunk_s, progress=progress)
+    if job.get("source", "raw") == "final":
+        if not job.get("result"):
+            raise ValueError("this record has no final signal yet (run the preprocessing first)")
+        reader = ResultReader(job["result"])
+    else:
+        rec = open_record(job)
+        masks = []
+        if job.get("masks") and Path(job["masks"]).exists():
+            masks = json.loads(Path(job["masks"]).read_text(encoding="utf-8")).get("masks", [])
+        reader = BranchReader(rec, masks)
+    return scan(det, reader, job["cache"], job.get("a", 0.0), job.get("b"), chunk_s, progress=progress)
 
 
 def main(path: str) -> int:
