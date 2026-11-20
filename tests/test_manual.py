@@ -57,7 +57,7 @@ def test_html_builds_and_has_the_sections(text, tmp_path):
     mod = load_builder()
     out = mod.build(MANUAL / "使用手册.md", tmp_path / "m.html")
     html = out.read_text(encoding="utf-8")
-    assert html.count("<h2") >= 12 and "<table>" in html and "<img" in html and "**" not in html and "```" not in html
-    for title in ("数据接入", "预处理页", "检查页", "分析", "标注与判读", "自动模型", "消融台", "已知限制"):
+    assert html.count("<h2") >= 10 and "<table>" in html and "<img" in html and "**" not in html and "```" not in html and "<title>EEG 工作台 2.0 使用手册</title>" in html
+    for title in ("记录", "预处理", "检查", "分析页", "判读页", "标签页", "自动模型", "导出", "消融台", "已知限制"):
         assert title in html
     assert len(re.findall(r"<nav>", html)) == 1

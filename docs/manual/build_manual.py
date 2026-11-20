@@ -1,6 +1,7 @@
-"""Build index.html from 使用手册.md (a small Markdown subset: headings, paragraphs, lists, tables, fenced code, quotes, images, bold, inline code, links).
+"""Build the HTML of the manuals (a small Markdown subset: headings, paragraphs, lists, tables, fenced code, quotes, images, bold, inline code, links):
+使用手册.md -> index.html, 技术手册.md -> 技术手册.html.
 
-    .venv/Scripts/python.exe -X utf8 docs/manual/build_manual.py          -> docs/manual/index.html (open it in a browser; images are relative)
+    .venv/Scripts/python.exe -X utf8 docs/manual/build_manual.py          (open the HTML in a browser; images are relative)
 """
 from __future__ import annotations
 
@@ -22,13 +23,15 @@ img{max-width:100%;border:1px solid #c9d3db;border-radius:4px;margin:.5rem 0} na
 
 
 def inline(text: str) -> str:
-    out, pos = [], 0
-    for m in re.finditer(r"`([^`]+)`", text):
-        out.append(_emph(html.escape(text[pos:m.start()])))
-        out.append(f"<code>{html.escape(m.group(1))}</code>")
-        pos = m.end()
-    out.append(_emph(html.escape(text[pos:])))
-    return "".join(out)
+    """Code spans first (as placeholders, so that bold text may contain code), then emphasis, images and links."""
+    codes: list[str] = []
+
+    def keep(m):
+        codes.append(f"<code>{html.escape(m.group(1))}</code>")
+        return f"\x00{len(codes) - 1}\x00"
+
+    s = _emph(html.escape(re.sub(r"`([^`]+)`", keep, text)))
+    return re.sub(r"\x00(\d+)\x00", lambda m: codes[int(m.group(1))], s)
 
 
 def _emph(s: str) -> str:
@@ -129,7 +132,9 @@ def convert(md: str) -> str:
     nav = "<nav>" + "".join(f'<a href="#{slug}">{html.escape(title)}</a>' for _, title, slug in toc) + "</nav>"
     body = "\n".join(out)
     body = body.replace("</h1>", "</h1>\n" + nav, 1)
-    return f'<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>EEG 工作台 2.0 使用手册</title><style>{CSS}</style></head><body>\n{body}\n</body></html>'
+    h1 = re.search(r"^# (.+)$", md, re.M)
+    title = h1.group(1).strip() if h1 else "EEG 工作台 2.0"
+    return f'<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>{html.escape(title)}</title><style>{CSS}</style></head><body>\n{body}\n</body></html>'
 
 
 def build(src: Path = HERE / "使用手册.md", dst: Path = HERE / "index.html") -> Path:
@@ -137,6 +142,14 @@ def build(src: Path = HERE / "使用手册.md", dst: Path = HERE / "index.html")
     return dst
 
 
+MANUALS = [("使用手册.md", "index.html"), ("技术手册.md", "技术手册.html")]
+
+
+def build_all() -> list[Path]:
+    return [build(HERE / src, HERE / dst) for src, dst in MANUALS if (HERE / src).exists()]
+
+
 if __name__ == "__main__":
-    print(build())
+    for p in build_all():
+        print(p)
     sys.exit(0)
