@@ -140,6 +140,6 @@ def extract_batch(plan: IngestPlan, out_dir: str | Path, *, only: list[str] | No
             break
         except Exception as e:  # keep going: one bad file must not stop a batch of hundreds
             results[r.id] = f"failed: {type(e).__name__}: {e}"
-    (out_dir / "ingest_manifest.json").write_text(json.dumps(dict(root=plan.root, results=results, summary=plan.summary()),
-                                                               ensure_ascii=False, indent=1), encoding="utf-8")
+    # no source path here: the records folder is what gets shared, and NKT folder names are often patient names (the plan in the work folder keeps them)
+    (out_dir / "ingest_manifest.json").write_text(json.dumps(dict(results=results, summary=plan.summary()), ensure_ascii=False, indent=1), encoding="utf-8")
     return results

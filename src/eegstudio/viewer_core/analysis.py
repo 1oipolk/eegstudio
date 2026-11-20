@@ -189,7 +189,7 @@ def analyse_side(key: str, label: str, x: np.ndarray, fs: float, names: list[str
 def spectrum_overview(window, fs: float, duration: float, n_channels: int, bins: int = 400, excerpt_s: float = 8.0,
                       params: SpectrumParams = SpectrumParams(window_s=2.0), bands: dict[str, tuple[float, float]] = BANDS,
                       progress=None, cancelled=None) -> np.ndarray:
-    """Band power in dB for ``bins`` equal parts of the record, each from one excerpt of ``excerpt_s`` seconds at the start of the bin
+    """Band power in dB for ``bins`` equal parts of the record, each from one excerpt of ``excerpt_s`` seconds from the middle of the bin
     (an overview, not a continuous measurement). ``window(t0, t1)`` returns (channels, n) in uV. Excerpts with non-finite data are
     NaN; bad stretches are not detected here (the mask density strip shows them). Returns (len(bands), bins)."""
     out = np.full((len(bands), bins), np.nan)

@@ -175,6 +175,7 @@ def make_placeholder(work_root: Path) -> Path:
     return d
 
 
+WORKSPACE_LISTENERS: list = []  # called with the folder after the person opens another work folder (the packaged start remembers it)
 
 
 def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", import_folder: str = "", gpu: str | None = None):  # pragma: no cover - needs a display
@@ -373,6 +374,8 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
         open_record(PLACEHOLDER)  # nothing is open in a freshly opened workspace
         projects.set_current("")
         refresh_workspace()
+        for fn in WORKSPACE_LISTENERS:
+            fn(folder)
         return project
 
     def build_timeline(progress, cancelled):

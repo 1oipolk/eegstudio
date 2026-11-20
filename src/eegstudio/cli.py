@@ -127,6 +127,7 @@ def _cmd_ablate(a) -> int:
 
 def _cmd_scan(a) -> int:
     """Scan a record (or a span) with a detector in the detector environment; prints the events at the chosen threshold (cached, resumable)."""
+    from .detectors import registry
     from .detectors.registry import make_detector, run_job
     from .detectors.scan import load_cached
     kind = "scalp" if Path(a.record).is_dir() else "npz"
@@ -134,7 +135,7 @@ def _cmd_scan(a) -> int:
     res = run_job(job, progress=lambda f, m: print(f"  {f * 100:5.1f}%  {m}", flush=True))
     det = make_detector(a.detector)
     scan = load_cached(res["folder"])
-    thr = a.threshold if a.threshold is not None else (0.44 if a.detector == "EventNet" else 0.37)
+    thr = a.threshold if a.threshold is not None else registry.defaults(a.detector)[0]
     events = scan.events(det, thr, a.min_channels)
     print(f"{len(scan.detections)} raw detections, {len(events)} events at threshold {thr} (cache: {res['folder']})")
     for e in events:
@@ -227,6 +228,16 @@ def _cmd_export(a) -> int:
     return 0
 
 
+def _cmd_start(a) -> int:  # pragma: no cover - opens a window
+    from .launch import start
+    return start(a.work, operator=a.operator, size=a.size, gpu=a.gpu)
+
+
+def _cmd_selfcheck(a) -> int:
+    from .launch import main_selfcheck
+    return main_selfcheck(run_model=not a.no_run)
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="eegstudio")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -316,6 +327,15 @@ def main(argv=None) -> int:
     ex.add_argument("--no-masks", action="store_true", help="leave out the quality masks")
     ex.add_argument("--by", default="", help="name written into export.json")
     ex.set_defaults(fn=_cmd_export)
+    st = sub.add_parser("start", help="open the application on the last work folder used (or a default one in the user folder); what the packaged EEGStudio.cmd runs")
+    st.add_argument("--work", default=None, help="this work folder instead (created if missing)")
+    st.add_argument("--operator", default="", help="name recorded with every decision (can also be typed in the window)")
+    st.add_argument("--size", type=parse_size, default=(1400, 860), help="window size, e.g. 1400x860")
+    st.add_argument("--gpu", default=None, help="graphics adapter: 'auto' or its number; default: the saved choice")
+    st.set_defaults(fn=_cmd_start)
+    sc2 = sub.add_parser("selfcheck", help="check the installation: runtime, graphics adapters, detector environment (torch, CUDA), models, and a real EventNet run")
+    sc2.add_argument("--no-run", action="store_true", help="do not run EventNet (only check that the files are there)")
+    sc2.set_defaults(fn=_cmd_selfcheck)
     args = p.parse_args(argv)
     return args.fn(args)
 

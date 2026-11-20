@@ -18,10 +18,13 @@ DMIN, DMAX = -32768, 32767
 MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
 
 
-def _num(v: float, width: int = 8) -> str:
-    """A number in at most ``width`` ASCII characters (EDF header fields)."""
+def _num(v: float, width: int = 8, direction: int = 0) -> str:
+    """A number in at most ``width`` ASCII characters (EDF header fields). ``direction`` -1 / +1: shortened downwards / upwards (a physical minimum /
+    maximum must not move inwards, or the extreme samples would be clipped); 0: rounded."""
     for digits in range(6, -1, -1):
-        s = f"{v:.{digits}f}".rstrip("0").rstrip(".") if digits else f"{round(v)}"
+        q = 10.0 ** digits
+        w = math.floor(v * q) / q if direction < 0 else math.ceil(v * q) / q if direction > 0 else v
+        s = f"{w:.{digits}f}".rstrip("0").rstrip(".") if digits else f"{round(w)}"
         if s in ("-0", ""):
             s = "0"
         if len(s) <= width:
@@ -74,8 +77,8 @@ def write_edf(path: str | Path, signal: np.ndarray, names: list[str], fs: float,
     flat = hi - lo < 1e-9
     lo = np.where(flat, lo - 1.0, lo)
     hi = np.where(flat, hi + 1.0, hi)
-    lo_f = np.array([float(_num(np.floor(v * 1000) / 1000)) for v in lo])  # the header holds 8 characters: the range is written as written
-    hi_f = np.array([float(_num(np.ceil(v * 1000) / 1000)) for v in hi])
+    lo_f = np.array([float(_num(v, direction=-1)) for v in lo])  # the header holds 8 characters: the range is written as written, never inwards
+    hi_f = np.array([float(_num(v, direction=+1)) for v in hi])
     hi_f = np.maximum(hi_f, lo_f + 1e-3)
     # the annotations, record by record (the first TAL of every record keeps the time)
     per: list[list[bytes]] = [[] for _ in range(n_rec)]

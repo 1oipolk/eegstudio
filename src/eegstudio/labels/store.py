@@ -8,7 +8,7 @@ Rules that this module enforces (plan section 6):
 * every change can be undone and redone (also after a restart: the stacks are rebuilt from the audit log);
 * a span never crosses an acquisition gap; a manual pair refuses a partner that already belongs to a final event; the doctor's tags inside an
   accepted span are shown as covered (invalid) and come back when the span is revoked;
-* "no label" never means "no seizure": ``seizure_status`` is ``none`` only after the person marked the review complete with every candidate judged.
+* "no label" never means "no seizure": ``seizure_status`` is ``none`` only after the person marked the review complete (no manual segment left without its end) and nothing is left uncertain.
 """
 from __future__ import annotations
 

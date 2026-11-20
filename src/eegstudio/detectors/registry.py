@@ -16,6 +16,8 @@ from .base import Detection, Detector
 ROOT = Path(__file__).resolve().parents[3]
 WORKER = Path(__file__).with_name("worker.py")
 NAMES = ("EventNet", "DINO-EEG")
+# the starting threshold and minimum number of supporting channels of each model (its official default; the person can move both afterwards)
+DEFAULTS = {"EventNet": (0.44, 0), "DINO-EEG": (0.37, 1)}
 
 
 def make_detector(name: str, **params) -> Detector:
@@ -29,12 +31,38 @@ def make_detector(name: str, **params) -> Detector:
 
 
 def detector_python() -> str:
-    """The isolated environment with torch (EEGSTUDIO_DETECT_PYTHON overrides)."""
+    """The isolated environment with torch: EEGSTUDIO_DETECT_PYTHON, else the development environment envs/detect/.venv, else the package's detect/."""
     env = os.environ.get("EEGSTUDIO_DETECT_PYTHON")
     if env:
         return env
-    cand = ROOT / "envs" / "detect" / ".venv" / "Scripts" / "python.exe"
-    return str(cand) if cand.exists() else sys.executable
+    for cand in (ROOT / "envs" / "detect" / ".venv" / "Scripts" / "python.exe", ROOT / "detect" / "python.exe"):
+        if cand.exists():
+            return str(cand)
+    return sys.executable
+
+
+def available(name: str) -> tuple[bool, str]:
+    """Whether a model's files and the detector environment are there (no torch import): (True, its folder) or (False, what is missing)."""
+    from .paths import required_files
+    py = detector_python()
+    if not Path(py).exists():
+        return False, f"没有检测环境 {py}（打包时用了 --no-detect？）"
+    try:
+        need = required_files(name)
+    except KeyError:
+        return False, f"未知模型 {name}"
+    missing = [str(p) for p in need if not p.exists()]
+    return (False, "缺少 " + "、".join(missing)) if missing else (True, str(need[0].parent))
+
+
+def display_names() -> list[str]:
+    """NAMES for the model drop-downs, with “（未安装）” after the ones whose files are missing."""
+    return [n if available(n)[0] else f"{n}（未安装）" for n in NAMES]
+
+
+def defaults(name: str) -> tuple[float, int]:
+    """(threshold, minimum channels) a model starts with."""
+    return DEFAULTS.get(name, (0.5, 1))
 
 
 def to_candidates(det: Detector, events: list[Detection], threshold: float, weights_hash: str = "") -> list[Candidate]:

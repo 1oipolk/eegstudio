@@ -11,7 +11,7 @@ import copy
 import math
 from dataclasses import dataclass, field
 
-from .engine.signal import split_design
+from .engine.signal import output_rate, split_design
 from .runner import DEFAULT_ORDER, order_problems
 
 # preset orders of the middle steps (the legacy engine order first); the page offers these instead of free reordering
@@ -50,8 +50,8 @@ class Card:
 
 CARDS: tuple[Card, ...] = (
     Card("qc_mask", "① 坏道质量掩码", "S1", (), (
-        Param("quality.abs_max_uv", "幅值上限", "float", 200, 5000, 50, "µV", help="超过则该段判为无效"),
-        Param("quality.correlation_min", "最低通道相关", "float", 0.0, 0.9, 0.05, "", help="与邻近通道几乎不相关则判疑似"),
+        Param("quality.abs_max_uv", "幅值上限", "float", 200, 5000, 50, "µV", help="超过则该窗判为疑似：不作插值供体、不进 ASR 校准（不置零）"),
+        Param("quality.correlation_min", "最低通道相关", "float", 0.0, 0.9, 0.05, "", help="与其余通道相关过低、且同时幅度或高频偏离时判综合离群（单独一项不判）"),
         Param("quality.line_ratio_max", "工频占比上限", "float", 0.05, 1.0, 0.05, "", help="50 Hz 及倍频功率占比过高判为工频污染"),
         Param("quality.flat_seconds", "平坦判定时长", "float", 0.5, 30, 0.5, "s", advanced=True),
         Param("quality.flat_tolerance_uv", "平坦容差", "float", 0.001, 5, 0.01, "µV", advanced=True),
@@ -226,6 +226,11 @@ def validate(cfg: dict, fs: float, samples: int | None = None, n_channels: int |
             out.append(Issue("error", "lp_decimate", text))
         else:
             out.append(Issue("error", "lp_decimate" if "Lowpass" in str(e) or "decimation" in str(e) else "hp_notch", text))
+    for rate, where in ((fs, "输入"), (output_rate(p, fs) if not any(i.level == "error" for i in out) else fs, "输出")):
+        bad = [k for k in ("window_seconds", "step_seconds") if abs(q[k] * rate - round(q[k] * rate)) > 1e-8]
+        if bad:  # the quality detector (S1 at the input rate, S7 at the output rate) needs whole samples
+            out.append(Issue("error", "qc_mask" if where == "输入" else "residual",
+                             f"判定窗长/步长在{where}采样率 {rate:g} Hz 下不是整数个采样点（{'、'.join(f'{q[k]:g} s' for k in bad)}）"))
     for msg in order_problems(list(order_of(cfg)), r["asr"]):
         out.append(Issue("error", "asr", msg))
     if r["interpolate"] and r["interpolation_min_good"] > (n_channels or 99) - 1:

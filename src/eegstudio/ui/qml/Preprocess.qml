@@ -44,7 +44,7 @@ Rectangle {
             Row { x: 10; anchors.verticalCenter: parent.verticalCenter; spacing: 8
                 Text { anchors.verticalCenter: parent.verticalCenter; text: "⑧ 自动判别（S8）"; font.pixelSize: 13; font.bold: true; color: "#243746" }
                 Text { anchors.verticalCenter: parent.verticalCenter; text: "模型"; font.pixelSize: 12; color: "#41546a" }
-                ComboBox { objectName: "s8Detector"; implicitWidth: 120; implicitHeight: 26; font.pixelSize: 12; model: prep.detect.detectors; currentIndex: prep.detect.detectorIndex
+                ComboBox { objectName: "s8Detector"; implicitWidth: 150; implicitHeight: 26; font.pixelSize: 12; model: prep.detect.detectorTexts; currentIndex: prep.detect.detectorIndex
                     onActivated: (i) => prep.setDetectOption("detector", prep.detect.detectors[i]) }
                 Text { anchors.verticalCenter: parent.verticalCenter; text: "在哪个信号上"; font.pixelSize: 12; color: "#41546a" }
                 ComboBox { objectName: "s8Source"; implicitWidth: 230; implicitHeight: 26; font.pixelSize: 12; model: prep.detect.sources; textRole: "name"; currentIndex: prep.detect.sourceIndex

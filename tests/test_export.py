@@ -34,6 +34,18 @@ def test_edf_plus_keeps_the_signal_to_half_a_step_and_the_annotations_exactly(tm
         f.close()
 
 
+def test_a_range_too_long_for_the_header_is_shortened_outwards_so_nothing_is_clipped(tmp_path):
+    x = np.zeros((2, 250 * 2), np.float32)
+    x[0, 10], x[0, 20] = -12345.6789, 23456.7891  # 10 characters: the header keeps 8 ("-12345.7" would cut the minimum)
+    x[1, 5], x[1, 6] = -0.0004321, 0.0004321
+    info = write_edf(tmp_path / "r.edf", x, ["Fp1", "Cz"], 250.0, datetime(2025, 12, 1, 10, 0, 0), [])
+    assert info["physical_min"][0] <= -12345.6789 and info["physical_max"][0] >= 23456.7891
+    e = read_edf(tmp_path / "r.edf")
+    for k in range(2):
+        step = (info["physical_max"][k] - info["physical_min"][k]) / 65535
+        assert np.abs(e.signals[k][:x.shape[1]] - x[k]).max() <= step / 2 + 1e-6
+
+
 def test_a_sample_rate_without_whole_samples_per_second_gets_longer_records(tmp_path):
     x = np.zeros((1, 2560), np.float32)
     info = write_edf(tmp_path / "b.edf", x, ["Fp1"], 256.5, datetime(2025, 1, 1), [])

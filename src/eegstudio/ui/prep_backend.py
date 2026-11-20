@@ -114,7 +114,7 @@ class PrepBackend(QObject):
     def detect(self):
         d = self.detect_settings()
         from ..detectors import registry
-        return dict(d, detectors=list(registry.NAMES), sources=[dict(id=k, name=v) for k, v in self.DETECT_SOURCES.items()],
+        return dict(d, detectors=list(registry.NAMES), detectorTexts=registry.display_names(), sources=[dict(id=k, name=v) for k, v in self.DETECT_SOURCES.items()],
                     detectorIndex=list(registry.NAMES).index(d["detector"]) if d["detector"] in registry.NAMES else 0, sourceIndex=list(self.DETECT_SOURCES).index(d["source"])
                     if d["source"] in self.DETECT_SOURCES else 0)
 

@@ -190,7 +190,11 @@ def compute_items(fitted: Fitted, report: dict, quality: dict, duration: float, 
 
     # ---- residual
     final = quality.get("masks", [])
-    added = [m for m in final if "residual" in m.get("reason", "") or m.get("reason", "").startswith("residual")]
+    # new in the residual check = a final mask that overlaps no first-round mask of its channel (the reason words do not say which stage found it)
+    first: dict[str, list[tuple[float, float]]] = {}
+    for m in fitted.masks:
+        first.setdefault(m.get("channel", ""), []).append((float(m["start"]), float(m["end"])))
+    added = [m for m in final if not any(a < float(m["end"]) and float(m["start"]) < b for a, b in first.get(m.get("channel", ""), []))]
     flags = quality.get("flags", [])
     items.append(Item("residual.counts", "residual", "残余复检结果", f"{len(final)} 段最终掩码 · {len(flags)} 处提示", "info",
                       f"其中由残余复检新增 {len(added)} 段；最终掩码与提示在检查页显示"))

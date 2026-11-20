@@ -13,16 +13,16 @@ from __future__ import annotations
 
 import sys
 from math import gcd
-from pathlib import Path
 
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
 from scipy.signal import find_peaks, resample_poly
 
 from .base import Detection, Detector, DetectorSpec, file_sha256_cached
+from .paths import eventnet_src
 
 ORDER19 = ("Fp1", "F3", "C3", "P3", "O1", "F7", "T3", "T5", "Fz", "Cz", "Pz", "Fp2", "F4", "C4", "P4", "O2", "F8", "T4", "T6")
-SRC = Path(r"D:/Projects/Motion/Epilepsy/DetectionModels/RobustSeiz-main/Model/EventNet/eventnet/src")
+SRC = eventnet_src()  # models/eventnet/src of the package, else the development copy (paths.py)
 FS = 256
 WINDOW_S = 120
 PAD = 128  # samples of context on each side

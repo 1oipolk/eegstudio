@@ -61,3 +61,25 @@ def test_html_builds_and_has_the_sections(text, tmp_path):
     for title in ("记录", "预处理", "检查", "分析页", "判读页", "标签页", "自动模型", "导出", "消融台", "已知限制"):
         assert title in html
     assert len(re.findall(r"<nav>", html)) == 1
+
+
+def test_technical_manual_code_references_match_the_source():
+    """Every excerpt of the technical manual equals the source lines it names, every file:line exists (tools/manual_refs.py)."""
+    spec = importlib.util.spec_from_file_location("manual_refs", MANUAL.parents[1] / "tools" / "manual_refs.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.check() == 0
+
+
+def test_technical_manual_assembles_and_builds(tmp_path):
+    mod = load_builder()
+    md = mod.assemble_tech().read_text(encoding="utf-8")
+    assert md.startswith("# EEG 工作台 2.0 技术手册") and [ln[:5] for ln in md.splitlines() if ln.startswith("## ")][:8] == [f"## {i}." for i in range(1, 9)]
+    html = mod.build(MANUAL / "技术手册.md", tmp_path / "t.html", (2, 3)).read_text(encoding="utf-8")
+    body = re.sub(r"<pre>.*?</pre>|<code>.*?</code>", "", html, flags=re.S)
+    assert "**" not in body and "```" not in body and html.count("<h3") >= 60 and html.count("<pre>") >= 50
+    listed = re.findall(r"^### `([a-z-]+)`", md, re.M)  # appendix A lists every command (tools/gen_cli_appendix.py)
+    assert {"start", "selfcheck", "app", "export", "scan"} <= set(listed)
+    for sub in listed:
+        with pytest.raises(SystemExit):
+            main([sub, "--help"])

@@ -112,7 +112,8 @@ class LabelBackend(QObject):
         self._scanning, self._progress, self._scan_label = False, 0.0, ""
         self._job_records: list[str] = []
         self._all_filter = "全部"
-        self._detector, self._threshold, self._min_channels = "EventNet", 0.44, 0
+        self._detector = "EventNet"
+        self._threshold, self._min_channels = registry.defaults(self._detector)
         self._scans: dict = {}  # record id -> ScanResult
         self._scan_source = "raw"  # the input of the scans that are shown
         self._dets: dict = {}
@@ -431,6 +432,11 @@ class LabelBackend(QObject):
     @pyqtProperty("QStringList", constant=True)
     def detectorNames(self):
         return list(registry.NAMES)
+
+    @pyqtProperty("QStringList", constant=True)
+    def detectorTexts(self):
+        """detectorNames for the drop-down: “（未安装）” after a model whose files are missing."""
+        return registry.display_names()
 
     @pyqtProperty(bool, notify=changed)
     def scanning(self):
@@ -842,8 +848,7 @@ class LabelBackend(QObject):
         """The model and its input (the S8 settings of the preprocessing page)."""
         if detector in registry.NAMES and detector != self._detector:
             self._detector = detector
-            self._threshold = 0.44 if detector == "EventNet" else 0.37
-            self._min_channels = 0 if detector == "EventNet" else 1
+            self._threshold, self._min_channels = registry.defaults(detector)
         if source in SOURCES:
             self._source = source
         self._changed()
@@ -884,6 +889,10 @@ class LabelBackend(QObject):
             return
         if not self.records:
             self._changed("没有可扫描的记录")
+            return
+        ok, why = registry.available(self._detector)
+        if not ok:
+            self._changed(f"{self._detector} 未安装（{why}）；见技术手册第 8 章")
             return
         if scope == "selection":
             sel = self.viewer.vm.selection

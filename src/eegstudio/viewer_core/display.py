@@ -70,7 +70,7 @@ def montage_matrix(kind: str, names: list[str], exclude: tuple[str, ...] = ()) -
     """Linear map (out x in) from the recorded channels to the displayed ones.
 
     ``as_recorded``: identity. ``average``: each channel minus the mean of the participating channels (those in ``names`` that are
-    scalp-like and not in ``exclude``). ``bipolar``: double banana pairs whose two electrodes both exist (case-insensitive).
+    not in ``exclude``; the viewer's channels are the scalp channels). ``bipolar``: double banana pairs whose two electrodes both exist (case-insensitive).
     """
     n = len(names)
     if kind == "as_recorded":

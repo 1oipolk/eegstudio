@@ -11,3 +11,4 @@ out/
 *.pt
 *.ckpt
 !tests/golden/*.npz
+dist/

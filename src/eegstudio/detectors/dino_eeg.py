@@ -22,6 +22,8 @@ from math import gcd
 import numpy as np
 from scipy.signal import butter, filtfilt, iirnotch, resample_poly, sosfiltfilt, stft
 
+from .paths import dino_repo, dino_weights
+
 FREQUENCY = 200  # Hz, what the model was trained at
 N_FREQ = 64
 MIN_FRAMES = 829  # the repo pads every sample to at least this width
@@ -45,8 +47,8 @@ class Event:
 
 @dataclass
 class DinoConfig:
-    repo: str = r"D:/Projects/Motion/Epilepsy/DetectionModels/DINO_EEG/DINO-EEG-main/2_dino_eeg"
-    weights: str = r"D:/Projects/Motion/Epilepsy/DetectionModels/DINO_EEG/DINO_EEG.pth"
+    repo: str = field(default_factory=lambda: str(dino_repo()))  # models/dino_eeg/code of the package, else the development copy
+    weights: str = field(default_factory=lambda: str(dino_weights()))
     device: str = "cuda"
     window_s: float = 200.0  # about the training slice length; 600 s missed a reviewed seizure in the P1 probe
     stride_s: float = 100.0

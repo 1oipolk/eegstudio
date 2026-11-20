@@ -56,8 +56,9 @@ def model_labels(store, cache_dir: Path) -> list[dict]:
         if scan is None:
             return []
         det = registry.make_detector(scan.meta["detector"])
-        thr = float(d.get("threshold", 0.44))
-        events = scan.events(det, thr, int(d.get("min_channels", 0)))
+        thr0, ch0 = registry.defaults(scan.meta["detector"])
+        thr = float(d.get("threshold", thr0))
+        events = scan.events(det, thr, int(d.get("min_channels", ch0)))
         return [dict(start=e.start, end=e.end, score=e.score, detector=scan.meta["detector"], threshold=thr, channels=list(e.channels)) for e in events]
     except Exception:  # a damaged scan cache must not stop the export
         return []

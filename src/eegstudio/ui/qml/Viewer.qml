@@ -615,7 +615,7 @@ Rectangle {
                                 CB { objectName: "autoToggle"; width: parent.width; text: (judgeCol.showAuto ? "▾ " : "▸ ") + "自动判别（模型）" + (labels.scanning ? " · " + Math.round(labels.scanProgress * 100) + " %" : ""); onClicked: judgeCol.showAuto = !judgeCol.showAuto }
                                 Column { visible: judgeCol.showAuto; width: parent.width; spacing: 4
                                     Flow { width: parent.width; spacing: 4
-                                        CC { objectName: "detectorBox"; implicitWidth: 110; model: labels.detectorNames; currentIndex: Math.max(0, labels.detectorNames.indexOf(labels.detector)); onActivated: labels.setDetector(currentText) }
+                                        CC { objectName: "detectorBox"; implicitWidth: 110; model: labels.detectorTexts; currentIndex: Math.max(0, labels.detectorNames.indexOf(labels.detector)); onActivated: (i) => labels.setDetector(labels.detectorNames[i]) }
                                         CC { objectName: "sourceBox"; implicitWidth: 200; model: ["原始＋模型自己的预处理（推荐）", "最终信号 S7"]; currentIndex: labels.source === "final" ? 1 : 0
                                             onActivated: (i) => labels.setSource(i === 1 ? "final" : "raw") }
                                         CB { objectName: "scanAll"; text: labels.recordCount > 1 ? "全段判别（" + labels.recordCount + " 个记录）" : "全段判别"; enabled: !labels.scanning; onClicked: labels.startScan("all") }

@@ -161,7 +161,9 @@ def test_batch_skips_seeg_only_and_unconfirmed_and_writes_manifest(root, tmp_pat
     confirm_layout(plan, sc.layout, by="tester")
     res = ex.extract_batch(plan, tmp_path / "out", verify=False)
     assert res["SCALPSEEG"] == "done" and res["EEGREC"].startswith("skipped: layout not confirmed") and res["SEEGONLY"].startswith("skipped: seeg_only")
-    assert json.loads((tmp_path / "out" / "ingest_manifest.json").read_text(encoding="utf-8"))["results"] == res
+    manifest = (tmp_path / "out" / "ingest_manifest.json").read_text(encoding="utf-8")
+    assert json.loads(manifest)["results"] == res
+    assert "root" not in json.loads(manifest) and json.dumps(str(r))[1:-1] not in manifest  # the source folder (often a patient's name) is not in the shared records folder
     assert ex.extract_batch(plan, tmp_path / "out", verify=False)["SCALPSEEG"] == "done"  # idempotent: complete records are kept
 
 

@@ -42,7 +42,21 @@ def _emph(s: str) -> str:
     return s
 
 
-def convert(md: str) -> str:
+def cells(row: str) -> list[str]:
+    """The cells of a table row; a "|" inside `code` belongs to the cell (regular expressions in the technical manual)."""
+    out, cur, code = [], "", False
+    for ch in row.strip().strip("|"):
+        if ch == "`":
+            code = not code
+        if ch == "|" and not code:
+            out.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    return out + [cur.strip()]
+
+
+def convert(md: str, toc_levels=(2,)) -> str:
     lines = md.splitlines()
     out: list[str] = []
     toc: list[tuple[int, str, str]] = []
@@ -71,7 +85,7 @@ def convert(md: str) -> str:
             flush()
             level, title = len(m.group(1)), m.group(2).strip()
             slug = f"h{len(out)}"  # unique per heading (position in the output)
-            if level == 2:
+            if level in toc_levels:
                 toc.append((level, title, slug))
             out.append(f'<h{level} id="{slug}">{inline(title)}</h{level}>')
             i += 1
@@ -105,11 +119,11 @@ def convert(md: str) -> str:
             continue
         if ln.startswith("|") and i + 1 < len(lines) and re.match(r"^\|[\s:|-]+\|$", lines[i + 1]):
             flush()
-            head = [c.strip() for c in ln.strip().strip("|").split("|")]
+            head = cells(ln)
             rows = []
             i += 2
             while i < len(lines) and lines[i].startswith("|"):
-                rows.append([c.strip() for c in lines[i].strip().strip("|").split("|")])
+                rows.append(cells(lines[i]))
                 i += 1
             out.append("<table><tr>" + "".join(f"<th>{inline(h)}</th>" for h in head) + "</tr>" + "".join("<tr>" + "".join(f"<td>{inline(c)}</td>" for c in r) + "</tr>" for r in rows) + "</table>")
             continue
@@ -129,7 +143,17 @@ def convert(md: str) -> str:
             para.append(ln.strip())
         i += 1
     flush()
-    nav = "<nav>" + "".join(f'<a href="#{slug}">{html.escape(title)}</a>' for _, title, slug in toc) + "</nav>"
+    if len(toc_levels) == 1:
+        nav = "<nav>" + "".join(f'<a href="#{slug}">{html.escape(title)}</a>' for _, title, slug in toc) + "</nav>"
+    else:  # one line per chapter, its sections after it
+        rows: list[str] = []
+        for level, title, slug in toc:
+            link = f'<a href="#{slug}">{inline(title)}</a>'
+            if level == toc_levels[0] or not rows:
+                rows.append(f"<div><strong>{link}</strong> ")
+            else:
+                rows[-1] += f'<small>{link}</small> '
+        nav = "<nav>" + "".join(r + "</div>" for r in rows) + "</nav>"
     body = "\n".join(out)
     body = body.replace("</h1>", "</h1>\n" + nav, 1)
     h1 = re.search(r"^# (.+)$", md, re.M)
@@ -137,16 +161,26 @@ def convert(md: str) -> str:
     return f'<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>{html.escape(title)}</title><style>{CSS}</style></head><body>\n{body}\n</body></html>'
 
 
-def build(src: Path = HERE / "使用手册.md", dst: Path = HERE / "index.html") -> Path:
-    dst.write_text(convert(src.read_text(encoding="utf-8")), encoding="utf-8")
+def build(src: Path = HERE / "使用手册.md", dst: Path = HERE / "index.html", toc_levels=(2,)) -> Path:
+    dst.write_text(convert(src.read_text(encoding="utf-8"), toc_levels), encoding="utf-8")
     return dst
 
 
-MANUALS = [("使用手册.md", "index.html"), ("技术手册.md", "技术手册.html")]
+def assemble_tech() -> Path:
+    """技术手册.md = tech/00_preface.md + the chapters tech/01_… – 09_… (the chapters are edited, the whole file is written here)."""
+    parts = [f.read_text(encoding="utf-8").strip() + "\n" for f in sorted((HERE / "tech").glob("[0-9][0-9]_*.md"))]
+    dst = HERE / "技术手册.md"
+    dst.write_text("\n".join(parts), encoding="utf-8")
+    return dst
+
+
+MANUALS = [("使用手册.md", "index.html", (2,)), ("技术手册.md", "技术手册.html", (2, 3))]
 
 
 def build_all() -> list[Path]:
-    return [build(HERE / src, HERE / dst) for src, dst in MANUALS if (HERE / src).exists()]
+    if (HERE / "tech").exists():
+        assemble_tech()
+    return [build(HERE / src, HERE / dst, levels) for src, dst, levels in MANUALS if (HERE / src).exists()]
 
 
 if __name__ == "__main__":

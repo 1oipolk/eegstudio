@@ -75,6 +75,9 @@ def test_validation_errors_and_warnings():
     c["processing"]["output_hz"] = 300
     assert any("整除" in t for t in levels(cards.validate(c, 500.0), "error"))
     c = cfg()
+    c["quality"]["step_seconds"] = 0.25  # 125 samples at 500 Hz, but 62.5 at the 250 Hz output: the S7 detector would refuse
+    assert [i.card for i in cards.validate(c, 500.0) if i.level == "error"] == ["residual"]
+    c = cfg()
     c["processing"]["order"] = ["repair", "asr", "hp_notch", "reref"]
     assert any("ASR" in t for t in levels(cards.validate(c, 500.0), "error"))
     c = cfg()
@@ -121,6 +124,15 @@ def test_items_cover_every_card_and_flag_what_needs_a_person(result):
     assert by["hp.response"].status == "ok" and by["lp.response"].status == "ok"
     assert by["asr.retention"].status == "review" and "未评估" in by["asr.retention"].value  # no labels: not evaluated, a person decides
     assert {i.card for i in items} == {"qc_mask", "repair", "reref", "hp_notch", "lp_decimate", "asr", "residual"}
+
+
+def test_residual_count_is_the_final_masks_that_overlap_no_first_round_mask(result):
+    x, res = result
+    first = res.fitted.masks[0]
+    extra = [dict(channel=first["channel"], start=first["start"], end=first["end"], reason="composite_outlier", status="invalid"),  # overlaps: not new
+             dict(channel="Cz", start=1e6, end=1e6 + 2, reason="composite_outlier", status="invalid")]  # new in S7
+    items = checks.compute_items(res.fitted, res.report, dict(masks=extra, flags=[]), x.shape[1] / FS)
+    assert "新增 1 段" in next(i for i in items if i.id == "residual.counts").detail
 
 
 def test_asr_retention_ratio_on_a_known_signal():
