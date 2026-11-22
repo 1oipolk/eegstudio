@@ -97,6 +97,7 @@ def test_a_b_comparison_reports_the_gain_in_decibels_and_notes_bad_channels():
     vm = make_vm(masks, scale=0.5)
     vm.set_selection(20.0, 40.0)
     az = Analyzer(vm)
+    az.compare = True  # both panes side by side (the default is only the pane in use)
     t0, t1, origin = az.span()
     assert (t0, t1, origin) == (20.0, 40.0, "选区")
     res = az.run(t0, t1)
@@ -153,3 +154,17 @@ def test_images():
     assert img.shape == (40, 30, 3) and hi > lo
     assert np.array_equal(an.colormap(np.array([0.0, 1.0]))[0], [68, 1, 84])
     assert tuple(an.colormap(np.array([np.nan]))[0]) == (225, 230, 235)
+
+
+def test_analysis_works_on_the_pane_in_use_unless_compare_is_on():
+    vm = make_vm(scale=0.5)
+    az = Analyzer(vm)
+    vm.set_pane_montage(1, "bipolar")  # the right pane has its own rows
+    assert az.pane() == 0 and az.keys() == ["S0"] and len(az.rows()[0]) == 19
+    vm.set_active_pane(1)
+    assert az.pane() == 1 and az.keys() == ["S7"] and len(az.rows()[0]) == 18 and az.montage() == "bipolar"
+    assert az.span()[:2] == (vm.vp(1).t0, vm.vp(1).t1)  # no selection: the view of that pane
+    az.compare = True
+    assert az.keys() == ["S0", "S7"] and az.rows()[0][0] == "Fp1-F3"  # both sides with the montage of the pane in use
+    vm.mode = "single"
+    assert az.pane() == 0 and az.keys() == ["S0"]

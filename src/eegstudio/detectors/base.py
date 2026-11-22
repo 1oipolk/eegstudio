@@ -63,6 +63,11 @@ class Detector:
         """Detections for the chunk [a, b) seconds. ``read(t0, t1, names) -> (channels, n)`` float64 uV at the record rate, NaN where a channel is masked."""
         raise NotImplementedError
 
+    def run_curve(self, read, a: float, b: float) -> tuple[list[Detection], dict | None]:
+        """``run`` plus, when the model has one, its continuous probability over [a, b): ``dict(t0=a, dt=seconds per value, v=[0..1 values])`` (max over each
+        step, so a threshold line compares fairly). None: the model only gives boxes (the curve is then derived from the stored detections)."""
+        return self.run(read, a, b), None
+
     def events(self, detections: list[Detection], threshold: float, min_channels: int = 0) -> list[Detection]:
         """Events at ``threshold`` from the stored raw detections (cheap; used by the threshold slider)."""
         out = [d for d in detections if d.score >= threshold and len(d.channels) >= min_channels]

@@ -39,6 +39,7 @@ def make(tmp_path):
 
 def test_run_gives_curves_table_and_images(tmp_path):
     an = make(tmp_path)
+    an.setCompareAB(True)
     an.vm.set_selection(30.0, 60.0)
     an.run()
     assert an.busy
@@ -86,3 +87,21 @@ def test_overview_runs_in_the_background_and_is_cached(tmp_path):
     assert an.overviewProgress < 0 and "摘录" in an.overviewInfo
     assert an.images.requestImage("ov_1", None)[0].height() == 5
     assert list(tmp_path.glob("spectrum_overview_*.npy"))
+
+
+def test_channel_list_and_compare_follow_the_pane_in_use(tmp_path):
+    an = make(tmp_path)
+    assert an.channelNames[0].startswith("全部") and len(an.channelNames) == 7 and an.pane == 0 and an.canCompare and not an.compareAB
+    an.setChannel("C3")
+    assert an.channelIndex == 3
+    an.viewer.setPaneMontage(1, "双极（双香蕉）")
+    an.viewer.setActivePane(1)  # the right pane: its rows are the pair names, the channel of the other montage is dropped
+    assert an.pane == 1 and an.channelNames[1] == "Fp1-F3" and an.channelIndex == 0
+    an.vm.set_selection(30.0, 60.0)
+    an.run()
+    assert wait(an, lambda: not an.busy)
+    assert len(an.data["sides"]) == 1 and not an.data["two"]
+    an.setCompareAB(True)
+    an.run()
+    assert wait(an, lambda: not an.busy)
+    assert an.data["two"] and an.compareAB

@@ -9,8 +9,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+
+import numpy as np
 
 from .base import BranchReader, Detection, Detector, params_hash, provenance
 
@@ -32,11 +34,37 @@ def plan_chunks(a: float, b: float, chunk_s: float) -> list[tuple[float, float]]
     return out
 
 
+CURVE_DT = 0.25  # seconds per value of the curve derived from boxes
+
+
 @dataclass
 class ScanResult:
     folder: Path
     meta: dict
     detections: list[Detection]
+    curves: list[dict] = field(default_factory=list)  # the model's own probability, one piece per chunk (``dict(t0, dt, v)``); empty for box-only models / old caches
+
+    def probability(self) -> tuple[float, float, np.ndarray, str] | None:
+        """(t0, dt, values, kind) of the model's probability over the scanned range, in record seconds, NaN where nothing was scanned.
+        ``kind``: "model" (the model's own continuous score) or "boxes" (derived: at every moment the best score of the stored boxes that cover it, 0 elsewhere)."""
+        a, b = self.meta.get("range", [0.0, 0.0])
+        if self.curves:
+            dt = float(self.curves[0]["dt"])
+            out = np.full(int(round((b - a) / dt)) + 1, np.nan, np.float32)
+            for c in self.curves:
+                i = int(round((c["t0"] - a) / dt))
+                v = np.asarray(c["v"], np.float32)
+                v = v[: max(0, len(out) - i)]
+                out[i:i + len(v)] = v
+            return float(a), dt, out, "model"
+        if b <= a:
+            return None
+        out = np.zeros(int(np.ceil((b - a) / CURVE_DT)), np.float32)
+        for d in self.detections:
+            i, j = int((d.start - a) // CURVE_DT), int(np.ceil((d.end - a) / CURVE_DT))
+            if j > i >= 0:
+                out[i:j] = np.maximum(out[i:j], d.score)
+        return float(a), CURVE_DT, out, "boxes"
 
     def events(self, det: Detector, threshold: float, min_channels: int = 0) -> list[Detection]:
         return det.events(self.detections, threshold, min_channels)
@@ -63,6 +91,7 @@ def scan(det: Detector, reader: BranchReader, cache_dir: str | Path, a: float = 
         _atomic(folder / "meta.json", meta)
     loaded = False
     dets: list[Detection] = []
+    curves: list[dict] = []
     for i, (ca, cb) in enumerate(chunks):
         if cancelled and cancelled():
             raise ScanCancelled()
@@ -73,14 +102,16 @@ def scan(det: Detector, reader: BranchReader, cache_dir: str | Path, a: float = 
             if not loaded:
                 det.load()
                 loaded = True
-            found = det.run(reader, ca, cb)
-            payload = dict(range=[ca, cb], detections=[d.to_json() for d in found])
+            found, curve = det.run_curve(reader, ca, cb)
+            payload = dict(range=[ca, cb], detections=[d.to_json() for d in found], **({"curve": curve} if curve else {}))
             _atomic(f, payload)
         dets += [Detection.from_json(d) for d in payload["detections"]]
+        if payload.get("curve"):
+            curves.append(payload["curve"])
         if progress:
             progress((i + 1) / len(chunks), f"chunk {i + 1}/{len(chunks)}")
     _atomic(folder / "done.json", dict(done=True, detections=len(dets)))
-    return ScanResult(folder, meta, sorted(dets, key=lambda d: d.start))
+    return ScanResult(folder, meta, sorted(dets, key=lambda d: d.start), curves)
 
 
 def load_cached(folder: str | Path) -> ScanResult | None:
@@ -88,10 +119,13 @@ def load_cached(folder: str | Path) -> ScanResult | None:
     if not (folder / "done.json").exists():
         return None
     meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
-    dets = []
+    dets, curves = [], []
     for f in sorted(folder.glob("chunk_*.json")):
-        dets += [Detection.from_json(d) for d in json.loads(f.read_text(encoding="utf-8"))["detections"]]
-    return ScanResult(folder, meta, sorted(dets, key=lambda d: d.start))
+        payload = json.loads(f.read_text(encoding="utf-8"))
+        dets += [Detection.from_json(d) for d in payload["detections"]]
+        if payload.get("curve"):
+            curves.append(payload["curve"])
+    return ScanResult(folder, meta, sorted(dets, key=lambda d: d.start), curves)
 
 
 def finished_chunks(folder: str | Path) -> int:

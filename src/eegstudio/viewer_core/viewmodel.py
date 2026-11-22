@@ -75,6 +75,7 @@ class PaneRender:
     ticks: list[dict] = field(default_factory=list)  # ruler: f (fraction of the plot width), label, major
     bands: list[dict] = field(default_factory=list)  # records and gaps in view: f0, f1, kind, label, whole
     bad_spans: list[tuple] = field(default_factory=list)  # the "bad" lane: (x0 px, x1 px, status) where any channel is masked
+    prob: list = field(default_factory=list)  # the detection probability in view: polylines of (fraction of the width, value 0..1); empty unless shown
 
 
 @dataclass
@@ -104,7 +105,11 @@ class ViewModel:
         fs = max(s.fs for s in sources.values())
         self.split = SplitView(Viewport(self.duration, fs), Viewport(self.duration, fs))
         self.order_kind, self.hidden, self.solo, self.channel_gain = "file", set(), set(), {}
-        self.gain_mode, self.montage, self.filter, self.bad_display = "auto", "as_recorded", DisplayFilter(), "as_is"
+        # montage and display filter belong to a pane (each pane of a split view has its own); ``montage`` / ``filter`` below are the pane in use
+        self.pane_montage, self.pane_filter = ["as_recorded", "as_recorded"], [DisplayFilter(), DisplayFilter()]
+        self.active_pane = 0  # the pane the person last clicked: the analysis page works on it
+        self._ctx_pane: int | None = None  # set while rendering a pane
+        self.gain_mode, self.bad_display = "auto", "as_is"
         self.row_px: float | None = None  # None: fit all rows into the window (not thinner than MIN_ROW_PX); a number: fixed row height, the rows scroll
         self.v_offset = 0.0
         self.ica = None  # IcaModel fitted on a selection (memory only, never saved); montages "ica" (components) and "ica_clean" (components removed)
@@ -115,9 +120,50 @@ class ViewModel:
         self.tool = "browse"  # browse | annotate | analysis (explicit, so a trackpad drag cannot edit by accident)
         self.exclude_from_average: set[str] = set()
         self._amp_cache: dict[tuple, np.ndarray] = {}
+        self.prob_curve = None  # ProbCurve of the automatic detection (set by the labels page), drawn in a strip under the label lanes when ``show_prob``
+        self.show_prob = False
+        self.prob_threshold: float | None = None  # the detection threshold: a horizontal line over the curve
         self.lanes_shown: list[str] = list(LANES)  # which label lanes are drawn (the person chooses; a hidden lane's labels are not drawn at all)
 
     # ------------------------------------------------------------------ simple state
+    def _pidx(self) -> int:
+        return self._ctx_pane if self._ctx_pane is not None else self.active_pane
+
+    @property
+    def montage(self) -> str:
+        return self.pane_montage[self._pidx()]
+
+    @montage.setter
+    def montage(self, v: str) -> None:
+        self.pane_montage[self._pidx()] = v
+
+    @property
+    def filter(self) -> DisplayFilter:
+        return self.pane_filter[self._pidx()]
+
+    @filter.setter
+    def filter(self, f: DisplayFilter) -> None:
+        self.pane_filter[self._pidx()] = f
+
+    def set_active_pane(self, pane: int) -> None:
+        if pane not in (0, 1):
+            raise ValueError(pane)
+        self.active_pane = pane
+
+    def set_pane_montage(self, pane: int, kind: str) -> None:
+        self.active_pane, saved = pane, self.active_pane
+        try:
+            self.set_montage(kind)
+        finally:
+            self.active_pane = saved
+
+    def set_pane_filter(self, pane: int, **kw) -> None:
+        self.active_pane, saved = pane, self.active_pane
+        try:
+            self.set_filter(**kw)
+        finally:
+            self.active_pane = saved
+
     def vp(self, pane: int) -> Viewport:
         return self.split.left if pane == 0 else self.split.right
 
@@ -138,9 +184,12 @@ class ViewModel:
             self.pane_keys = list(other.pane_keys)
         self.mode = other.mode if other.mode != "overlay" or len(self.sources) > 1 else self.mode
         self.row_px, self.v_offset = other.row_px, other.v_offset
-        self.gain_mode, self.channel_gain, self.montage = other.gain_mode, dict(other.channel_gain), other.montage
+        self.gain_mode, self.channel_gain = other.gain_mode, dict(other.channel_gain)
+        self.pane_montage, self.pane_filter = list(other.pane_montage), list(other.pane_filter)
+        self.active_pane = other.active_pane
         self.order_kind, self.hidden, self.solo = other.order_kind, set(other.hidden), set(other.solo)
         self.show_masks, self.show_flags = other.show_masks, other.show_flags
+        self.show_prob = other.show_prob
         self.lanes_shown = list(other.lanes_shown)
 
     def clock_summary(self) -> str:
@@ -211,8 +260,8 @@ class ViewModel:
         """Keep a fitted model (or None); a montage that depends on a model that is gone falls back to the recorded channels."""
         self.ica = model
         self.ica_removed = set()
-        if model is None and self.montage in ICA_KINDS:
-            self.montage = "as_recorded"
+        if model is None:
+            self.pane_montage = ["as_recorded" if m in ICA_KINDS else m for m in self.pane_montage]
 
     def toggle_ica_component(self, k: int) -> None:
         if self.ica is None or not 0 <= k < self.ica.k:
@@ -478,19 +527,31 @@ class ViewModel:
         return False, f"显示滤波/导联组合只在 ≤{MAX_SAMPLE_SPAN_S / 60:.0f} 分钟的范围内可用；当前显示未滤波的原始包络"
 
     def render(self, width: int, height: float) -> Packet:
-        names, matrix = self._rows()
-        vis = self._visible(names)
-        n_rows = max(len(vis), 1)
+        try:
+            return self._render(width, height)
+        finally:
+            self._ctx_pane = None
+
+    def _render(self, width: int, height: float) -> Packet:
+        specs = self._pane_specs()
+        # each pane has its own montage (rows) and filter; the difference view takes the first pane's. Panes share the row height and the scroll.
+        n_rows = 1
+        for p, (_title, keys) in enumerate(specs):
+            self._ctx_pane = 0 if "diff" in keys else p
+            n_rows = max(n_rows, len(self._visible(self._rows()[0])))
         row_h = self.row_px if self.row_px else max(height / n_rows, MIN_ROW_PX)
         total = row_h * n_rows
         self._v_range = max(0.0, total - height)
         self.v_offset = min(max(self.v_offset, 0.0), self._v_range)
         self._row_h = row_h
-        centres = [(k + 0.5) * row_h - self.v_offset for k in range(len(vis))]
-        ref = self._amp_reference(names, matrix)
         px = max(int(width), 1)
         panes, needs = [], []
-        for p, (title, keys) in enumerate(self._pane_specs()):
+        for p, (title, keys) in enumerate(specs):
+            self._ctx_pane = 0 if "diff" in keys else p
+            names, matrix = self._rows()
+            vis = self._visible(names)
+            centres = [(k + 0.5) * row_h - self.v_offset for k in range(len(vis))]
+            ref = self._amp_reference(names, matrix)
             vp = self.vp(p)
             t0, t1 = vp.t0, vp.t1
             diff = "diff" in keys
@@ -537,8 +598,9 @@ class ViewModel:
             span = t1 - t0
             ticks = [dict(f=(k["t"] - t0) / span, label=k["label"], major=k["major"]) for k in self.timeline.ticks(t0, t1, target=max(3, int(width / 100)), px=width)]
             bands = [dict(f0=(b["t0"] - t0) / span, f1=(b["t1"] - t0) / span, kind=b["kind"], label=b["label"], whole=b["whole"]) for b in self.timeline.bands(t0, t1)]
+            prob = self.prob_curve.window(t0, t1, px) if self.show_prob and self.prob_curve else []
             panes.append(PaneRender(title, layers, [names[i] for i in vis], centres, rect_masks, self._label_geometry(vp, width), notice, cursor_x, sel, t0, t1, pxv,
-                                    row_h, self.v_offset, total, float(height), ticks, bands, bad_spans))
+                                    row_h, self.v_offset, total, float(height), ticks, bands, bad_spans, prob))
         return Packet(panes, self._overview(), self._status(), needs)
 
 

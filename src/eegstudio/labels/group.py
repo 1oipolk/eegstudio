@@ -152,8 +152,8 @@ class GroupLabels:
     def all_items(self) -> list[dict]:
         return self._merged(lambda st: st.all_items())
 
-    def track_items(self, tracks=("doctor", "model", "manual", "final")) -> list[dict]:
-        return self._merged(lambda st: st.track_items(tracks))
+    def track_items(self, tracks=("doctor", "model", "manual", "final"), doctor_spans: bool = False) -> list[dict]:
+        return self._merged(lambda st: st.track_items(tracks, doctor_spans=doctor_spans))
 
     def candidate_items(self, tracks=("doctor", "model", "manual")) -> list[dict]:
         return self._merged(lambda st: st.candidate_items(tracks))

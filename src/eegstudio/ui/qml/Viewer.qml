@@ -9,8 +9,9 @@ Rectangle {
     color: "#ffffff"
     focus: true
     property real laneH: 14
-    property real titleH: 18
-    property real lanesH: laneH * backend.lanes.length  // the label lanes the person chose to show (更多 ▾)
+    property real titleH: 26
+    property real probH: 44  // the strip of the detection probability under the lanes (更多 ▾, off by default)
+    property real lanesH: laneH * backend.lanes.length + (backend.showProb ? probH : 0)  // the label lanes the person chose to show (更多 ▾), + the strip
     property real bandH: backend.timelineInfo.records > 1 ? 13 : 0  // the strip of records and gaps (only when there is more than one record)
     property real axisH: 22 + bandH  // time ruler (+ record strip) between the title and the label lanes
     property int paneCount: (backend.mode === "single" || backend.mode === "overlay") ? 1 : 2
@@ -49,6 +50,11 @@ Rectangle {
     component CB: Button { font.pixelSize: 12; implicitHeight: 24; implicitWidth: Math.max(implicitContentWidth + leftPadding + rightPadding, 28); topPadding: 2; bottomPadding: 2; leftPadding: 8; rightPadding: 8 }
     component CK: CheckBox { font.pixelSize: 12; implicitHeight: 24; topPadding: 0; bottomPadding: 0; spacing: 4 }
     component CC: ComboBox { font.pixelSize: 12; implicitHeight: 24; topPadding: 0; bottomPadding: 0 }
+    // the small pickers of a pane's title bar: tall enough for the text, the list items as tall as the box
+    component PaneCC: ComboBox { font.pixelSize: 10; implicitHeight: 22; topPadding: 0; bottomPadding: 0; leftPadding: 6; rightPadding: 22
+        delegate: ItemDelegate { width: ListView.view ? ListView.view.width : 120; height: 22; topPadding: 0; bottomPadding: 0; font.pixelSize: 10; highlighted: ListView.isCurrentItem }
+        contentItem: Text { text: parent.displayText; font: parent.font; color: "#243746"; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight }
+        popup.font.pixelSize: 10 }
     component CL: Label { font.pixelSize: 12 }
     component Chip: Button { id: chip; property color accent: "#286579"; checkable: true; font.pixelSize: 11; implicitHeight: 24; topPadding: 1; bottomPadding: 1; leftPadding: 8; rightPadding: 8
         implicitWidth: implicitContentWidth + leftPadding + rightPadding
@@ -63,11 +69,21 @@ Rectangle {
         width: parent ? (root.vertical ? parent.width : parent.width / root.paneCount) : 0
         height: parent ? (root.vertical ? parent.height / root.paneCount : parent.height) : 0
 
-        Rectangle { id: titleBar; width: parent.width; height: root.titleH; color: index === 0 ? "#dfe8ee" : "#e9e2f0"
+        // the title bar: the pane's own montage and display filter; a click makes this pane the one in use (the analysis page works on it)
+        Rectangle { id: titleBar; width: parent.width; height: root.titleH; color: pane.info && pane.info.active ? "#c3d7e3" : index === 0 ? "#dfe8ee" : "#e9e2f0"
+            MouseArea { anchors.fill: parent; onPressed: backend.setActivePane(pane.index) }
             Row { x: 6; spacing: 4; anchors.verticalCenter: parent.verticalCenter
                 Rectangle { visible: backend.mode === "overlay"; width: 9; height: 9; y: 3; color: "#286579" }
                 Rectangle { visible: backend.mode === "overlay"; width: 9; height: 9; y: 3; color: "#d9822b" }
-                Text { font.pixelSize: 12; color: "#243746"; text: pane.info ? pane.info.title : "" } } }
+                Text { font.pixelSize: 12; font.bold: pane.info && pane.info.active; color: "#243746"; text: (pane.info && pane.info.active ? "● " : "") + (pane.info ? pane.info.title : "") } }
+            Row { anchors.right: parent.right; anchors.rightMargin: 4; anchors.verticalCenter: parent.verticalCenter; spacing: 4
+                visible: backend.mode === "split" || backend.mode === "single" || index === 0
+                CL { text: "导联"; font.pixelSize: 10; color: "#41546a"; anchors.verticalCenter: parent.verticalCenter }
+                PaneCC { objectName: "paneMontage_" + pane.index; implicitWidth: 124; model: backend.montageNames
+                    currentIndex: pane.info ? pane.info.montageIndex : 0; onActivated: backend.setPaneMontage(pane.index, currentText) }
+                CL { text: "滤波"; font.pixelSize: 10; color: "#41546a"; anchors.verticalCenter: parent.verticalCenter }
+                PaneCC { objectName: "paneFilter_" + pane.index; implicitWidth: 138; model: backend.filterNames
+                    currentIndex: pane.info ? Math.max(0, backend.filterNames.indexOf(pane.info.filterName)) : 0; onActivated: backend.setPaneFilter(pane.index, currentText) } } }
 
         // time axis: clock-time ruler (and, on the timeline, the strip of records and gaps). Drag = pan, wheel = zoom, click = cursor.
         Item { id: axis; objectName: "timeAxis" + pane.index; x: 54; y: root.titleH; width: parent.width - 54; height: root.axisH; clip: true
@@ -92,6 +108,17 @@ Rectangle {
         Item { id: lanes; x: 54; y: root.titleH + root.axisH; width: parent.width - 54; height: root.lanesH; clip: true
             Repeater { model: backend.lanes
                 Rectangle { y: index * root.laneH; width: lanes.width; height: root.laneH; color: index % 2 ? "#f6f8fa" : "#eef2f5" } }
+            // the automatic detection's probability against the time axis of this pane, with the threshold line (更多 ▾ → 模型概率曲线)
+            Item { id: probStrip; objectName: "probStrip_" + pane.index; visible: backend.showProb; x: 0; y: root.laneH * backend.lanes.length; width: lanes.width; height: root.probH
+                Rectangle { anchors.fill: parent; color: "#f3f0f8"; border.color: "#d8d0e6" }
+                Repeater { model: pane.info && backend.showProb ? pane.info.prob : []
+                    Shape { anchors.fill: probStrip
+                        ShapePath { strokeColor: "#8b4fc4"; strokeWidth: 1.2; fillColor: "transparent"
+                            PathPolyline { path: modelData.map(p => Qt.point(p.x * probStrip.width, 3 + (1 - p.y) * (probStrip.height - 6))) } } } }
+                Rectangle { objectName: "probThreshold_" + pane.index; visible: backend.probInfo.threshold >= 0; x: 0; width: parent.width; height: 1; color: "#d0364a"
+                    y: 3 + (1 - backend.probInfo.threshold) * (probStrip.height - 6) }
+                Text { x: 3; y: 1; font.pixelSize: 9; color: "#6b4a99"; text: backend.probInfo.available ? backend.probInfo.label + (backend.probInfo.threshold >= 0 ? " · 阈值 " + backend.probInfo.threshold.toFixed(2) : "") : "还没有模型判别结果（预处理页运行 S8，或在判读页运行自动判别）" }
+            }
             MaskItem { objectName: "badLane_" + pane.index; anchors.fill: parent }  // the bad lane: one scene-graph item
             MaskItem { objectName: "laneRects_" + pane.index; anchors.fill: parent }  // many labels: drawn as rectangles
             MouseArea { anchors.fill: parent; onClicked: (m) => backend.pickLabelAt(pane.index, m.x, m.y) }  // (below the QML items of few labels: those take their own clicks)
@@ -276,12 +303,6 @@ Rectangle {
             border.color: "#c9d3db"
             Flow { id: moreFlow; x: 6; y: 4; width: parent.width - 12; spacing: 10
                 Row { spacing: 4
-                    CL { text: "导联"; color: "#41546a"; anchors.verticalCenter: parent.verticalCenter }
-                    CC { implicitWidth: 140; model: backend.montageNames; currentIndex: backend.montageIndex; onActivated: backend.setMontage(currentText) } }
-                Row { spacing: 4
-                    CL { text: "显示滤波"; color: "#41546a"; anchors.verticalCenter: parent.verticalCenter }
-                    CC { implicitWidth: 150; model: backend.filterNames; onActivated: backend.setFilterPreset(currentText) } }
-                Row { spacing: 4
                     CL { text: "坏段"; color: "#41546a"; anchors.verticalCenter: parent.verticalCenter }
                     CC { implicitWidth: 76; model: backend.badDisplayNames; onActivated: backend.setBadDisplay(currentText) }
                     CK { text: "显示掩码"; checked: true; onToggled: backend.setShowMasks(checked) }
@@ -296,6 +317,12 @@ Rectangle {
                     Repeater { model: backend.laneChoices
                         CK { objectName: "lane_" + modelData.id; text: modelData.name; checked: modelData.shown
                             onToggled: { backend.setLaneShown(modelData.id, checked); checked = Qt.binding(function() { return modelData.shown }) } } } }
+                Row { spacing: 4
+                    CL { text: "模型"; color: "#41546a"; anchors.verticalCenter: parent.verticalCenter }
+                    CK { objectName: "probBox"; text: "概率曲线与阈值线"; checked: backend.showProb; onToggled: { backend.setShowProb(checked); checked = Qt.binding(function() { return backend.showProb }) } } }
+                Row { spacing: 4
+                    CL { text: "医生"; color: "#41546a"; anchors.verticalCenter: parent.verticalCenter }
+                    CK { objectName: "doctorSpansBox"; text: "医生开始-结束配对框"; checked: labels.doctorSpans; onToggled: { labels.setDoctorSpans(checked); checked = Qt.binding(function() { return labels.doctorSpans }) } } }
                 Row { spacing: 4; visible: root.paneCount === 2
                     CL { text: "两窗联动"; color: "#41546a"; anchors.verticalCenter: parent.verticalCenter }
                     CK { text: "时间"; checked: backend.links.time; onToggled: backend.setLink("time", checked) }
@@ -452,6 +479,11 @@ Rectangle {
                         Flickable { id: anaFlick; objectName: "analysisTab"; clip: true; contentWidth: width; contentHeight: anaCol.height + 8
                             ScrollBar.vertical: ScrollBar { }
                             Column { id: anaCol; x: 6; y: 4; width: anaFlick.width - 16; spacing: 4
+                                CL { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#1b4f9c"; font.bold: true
+                                    text: analysis.compareAB && analysis.canCompare ? "分析对象：左右两窗对比（A / B），两边都用" + (analysis.pane === 0 ? "左窗" : "右窗") + "的导联"
+                                        : "分析对象：" + (backend.mode === "split" ? (analysis.pane === 0 ? "左窗 " : "右窗 ") : "") + analysis.paneTitle + "。在哪一窗的标题栏点一下，就换成那一窗。" }
+                                CK { objectName: "compareAB"; visible: analysis.canCompare; text: "A/B 对比（两窗并排，默认只算当前窗）"; checked: analysis.compareAB
+                                    onToggled: { analysis.setCompareAB(checked); checked = Qt.binding(function() { return analysis.compareAB }) } }
                                 Row { spacing: 4
                                     CL { text: "选一段"; font.bold: true; anchors.verticalCenter: parent.verticalCenter }
                                     Chip { objectName: "anaBoxArm"; text: "框选"; checked: backend.armed === "box"; onClicked: backend.setArmed("box") }
@@ -460,7 +492,7 @@ Rectangle {
                                         text: backend.armed === "box" ? "拖出一段就分析" : backend.armed === "lines" ? "单击起点、再单击终点就分析" : "不选：分析当前视图" } }
                                 Flow { width: parent.width; spacing: 4
                                     CB { text: analysis.busy ? "分析中…" : "分析选区/视图"; enabled: !analysis.busy; onClicked: analysis.run() }
-                                    CC { implicitWidth: 128; model: analysis.channelNames; onActivated: { analysis.setChannel(currentText); analysis.run() } }
+                                    CC { implicitWidth: 128; model: analysis.channelNames; currentIndex: analysis.channelIndex; onActivated: { analysis.setChannel(currentText); analysis.run() } }
                                     CL { text: "窗" }
                                     CC { implicitWidth: 72; model: analysis.windowChoices; currentIndex: 1; onActivated: { analysis.setParam("window", currentText); analysis.run() } }
                                     CL { text: "≤Hz" }
@@ -569,7 +601,7 @@ Rectangle {
                                 Row { width: parent.width; height: 250; spacing: 4
                                     Column { width: (parent.width - 5) / 2; height: parent.height; spacing: 1
                                         Text { font.pixelSize: 11; font.bold: true; color: "#243746"; text: "医生 / 模型（参考，" + labels.references.length + "）" }
-                                        ListView { id: refView; objectName: "refView"; width: parent.width; height: parent.height - 18; clip: true; model: labels.references
+                                        KeepListView { id: refView; objectName: "refView"; width: parent.width; height: parent.height - 18; source: function () { return labels.references }
                                             ScrollBar.vertical: ScrollBar { }
                                             delegate: Rectangle { objectName: "ref_" + modelData.id; width: refView.width; height: 34; color: modelData.selected ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "#eef2f5"
                                                 Rectangle { width: 5; height: parent.height; color: modelData.color }
@@ -582,7 +614,7 @@ Rectangle {
                                     Rectangle { width: 1; height: parent.height; color: "#c9d3db" }
                                     Column { width: (parent.width - 5) / 2; height: parent.height; spacing: 1
                                         Text { font.pixelSize: 11; font.bold: true; color: "#1b4f9c"; text: "人工（最终，" + labels.manualSegments.length + "）" }
-                                        ListView { id: manView; objectName: "manualView"; width: parent.width; height: parent.height - 18; clip: true; model: labels.manualSegments
+                                        KeepListView { id: manView; objectName: "manualView"; width: parent.width; height: parent.height - 18; source: function () { return labels.manualSegments }
                                             ScrollBar.vertical: ScrollBar { }
                                             delegate: Rectangle { objectName: "man_" + modelData.id; width: manView.width; height: 34; color: modelData.selected ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "#eef2f5"
                                                 Rectangle { width: 5; height: parent.height; color: modelData.kind === "span" ? "#1b4f9c" : modelData.kind === "start" ? "#d0364a" : "#1f6fe0" }
@@ -676,9 +708,8 @@ Rectangle {
                             RowLayout { Layout.fillWidth: true; Layout.preferredHeight: 220; Layout.minimumHeight: 120; spacing: 4
                                 ColumnLayout { Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 1; spacing: 1
                                     Text { Layout.leftMargin: 4; font.pixelSize: 11; font.bold: true; color: "#243746"; text: "医生标签（" + labels.doctorLines.length + "）" }
-                                    ListView { id: lineView; objectName: "lineView"; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; model: labels.doctorLines
-                                        onCountChanged: if (labels.doctorLineIndex >= 0) positionViewAtIndex(labels.doctorLineIndex, ListView.Contain)
-                                        Connections { target: labels; function onChanged() { if (labels.doctorLineIndex >= 0) lineView.positionViewAtIndex(labels.doctorLineIndex, ListView.Contain) } }
+                                    KeepListView { id: lineView; objectName: "lineView"; Layout.fillWidth: true; Layout.fillHeight: true; source: function () { return labels.doctorLines }
+                                        follow: labels.doctorLineIndex
                                         delegate: Rectangle { objectName: "line_" + modelData.id; width: lineView.width; height: 34; color: modelData.selected ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "#eef2f5"
                                             Rectangle { width: 5; height: parent.height; color: modelData.color }
                                             Text { x: 9; y: 2; font.pixelSize: 11; color: "#243746"; font.bold: modelData.selected; width: parent.width - 78; elide: Text.ElideRight
@@ -698,7 +729,7 @@ Rectangle {
                                 Rectangle { Layout.fillHeight: true; width: 1; color: "#c9d3db" }
                                 ColumnLayout { Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 1; spacing: 1
                                     Text { Layout.leftMargin: 4; font.pixelSize: 11; font.bold: true; color: "#243746"; text: "自动判别（" + labels.autoLines.length + "）" }
-                                    ListView { id: autoView; objectName: "autoView"; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; model: labels.autoLines
+                                    KeepListView { id: autoView; objectName: "autoView"; Layout.fillWidth: true; Layout.fillHeight: true; source: function () { return labels.autoLines }
                                         delegate: Rectangle { objectName: "auto_" + modelData.id; width: autoView.width; height: 34; color: modelData.selected ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "#eef2f5"
                                             Rectangle { width: 5; height: parent.height; color: modelData.color }
                                             Text { x: 9; y: 2; font.pixelSize: 11; color: "#243746"; font.bold: modelData.selected; width: parent.width - 11; elide: Text.ElideRight
@@ -716,7 +747,7 @@ Rectangle {
                                     Chip { objectName: "allFilter_" + modelData; text: modelData; checked: labels.allFilter === modelData; onClicked: labels.setAllFilter(modelData) } }
                                 Item { Layout.fillWidth: true }
                             }
-                            ListView { id: allView; objectName: "allView"; Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 150; clip: true; model: labels.allLabels
+                            KeepListView { id: allView; objectName: "allView"; Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 150; source: function () { return labels.allLabels }
                                 ScrollBar.vertical: ScrollBar { }
                                 delegate: Rectangle { objectName: "all_" + modelData.id; width: allView.width; height: 44; color: modelData.selected ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "#eef2f5"
                                     Rectangle { width: 5; height: parent.height; color: modelData.color }

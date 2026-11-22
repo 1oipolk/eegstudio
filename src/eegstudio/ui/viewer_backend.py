@@ -742,10 +742,12 @@ class ViewerBackend(QObject):
                     it.set_vertices(np.zeros((0, 0, 2), np.float32))
             self._draw_masks(p, pane, w, h, row_h)
             self._draw_bad_lane(p, pane)
-            info.append(dict(title=pane.title, notice=self._errors.get(pane.layers[0]["key"] if pane.layers else "", "") or pane.notice,
+            info.append(dict(title=pane.title, active=self.vm.active_pane == p, montageIndex=self._montage_index(self.vm.pane_montage[p if self.vm.mode == "split" else 0]),
+                             filterName=self._filter_name(self.vm.pane_filter[p if self.vm.mode == "split" else 0]), notice=self._errors.get(pane.layers[0]["key"] if pane.layers else "", "") or pane.notice,
                              rows=[dict(name=n, y=c) for n, c in zip(pane.rows, pane.centres)], maskCount=len(pane.masks), labels=self._draw_labels(p, pane, pane.v_height),
                              cursorX=-1.0 if pane.cursor_x is None else float(pane.cursor_x), sel=[] if pane.selection is None else list(pane.selection),
-                             t0=pane.t0, t1=pane.t1, ticks=pane.ticks, bands=pane.bands))
+                             t0=pane.t0, t1=pane.t1, ticks=pane.ticks, bands=pane.bands,
+                             prob=[[dict(x=f, y=v) for f, v in line] for line in pane.prob]))
         self._pane_info = info
         ov = pk.overview
         self._draw_overview(ov)
@@ -940,18 +942,73 @@ class ViewerBackend(QObject):
 
     @pyqtProperty(int, notify=stateChanged)
     def montageIndex(self):
+        return self._montage_index(self.vm.montage)
+
+    @staticmethod
+    def _montage_index(kind: str) -> int:
         kinds = list(MONTAGES.values())
-        return kinds.index(self.vm.montage) if self.vm.montage in kinds else 0
+        return kinds.index(kind) if kind in kinds else 0
+
+    @staticmethod
+    def _filter_name(f) -> str:
+        from ..viewer_core.display import DisplayFilter
+        return next((k for k, v in FILTER_PRESETS.items() if DisplayFilter(**v) == f), "自定义")
 
     @pyqtSlot(str)
     def setFilterPreset(self, label):
         self.vm.set_filter(**FILTER_PRESETS[label])
         self.refresh()
 
+    @pyqtSlot(int, str)
+    def setPaneMontage(self, pane, label):
+        """The montage of one pane (split view). The analysis page follows the pane in use."""
+        try:
+            self.vm.set_pane_montage(pane, MONTAGES[label])
+        except ValueError as e:
+            self._status = str(e)
+            self.statusChanged.emit()
+        self.stateChanged.emit()
+        self.refresh()
+
+    @pyqtSlot(int, str)
+    def setPaneFilter(self, pane, label):
+        self.vm.set_pane_filter(pane, **FILTER_PRESETS[label])
+        self.stateChanged.emit()
+        self.refresh()
+
+    @pyqtProperty(int, notify=stateChanged)
+    def activePane(self):
+        return self.vm.active_pane
+
+    @pyqtSlot(int)
+    def setActivePane(self, pane):
+        if pane != self.vm.active_pane and pane in (0, 1):
+            self.vm.set_active_pane(pane)
+            self.stateChanged.emit()
+            self.refresh()
+
     @pyqtSlot(str)
     def setBadDisplay(self, label):
         self.vm.set_bad_display(BAD_DISPLAY[label])
         self.refresh()
+
+    @pyqtProperty(bool, notify=stateChanged)
+    def showProb(self):
+        return bool(self.vm.show_prob)
+
+    @pyqtSlot(bool)
+    def setShowProb(self, on):
+        """The detection probability strip under the label lanes (更多 ▾; off by default)."""
+        self.vm.show_prob = bool(on)
+        self.stateChanged.emit()
+        self.refresh()
+
+    @pyqtProperty("QVariantMap", notify=stateChanged)
+    def probInfo(self):
+        """What the strip says: whether there is a curve, what it is, and the threshold line (0..1)."""
+        c = self.vm.prob_curve
+        kind = "" if not c else ("模型逐点概率" if c.kind == "model" else "检测框分数包络")
+        return dict(available=bool(c), label=(c.label + " " + kind).strip() if c else "", threshold=-1.0 if self.vm.prob_threshold is None else float(self.vm.prob_threshold))
 
     @pyqtSlot(bool)
     def setShowMasks(self, on):

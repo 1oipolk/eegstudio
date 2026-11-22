@@ -206,3 +206,34 @@ def test_worker_runs_eventnet_in_a_subprocess_and_resumes(tmp_path):
     with pytest.raises(InterruptedError):
         run_job(dict(job, chunk_s=100.0), cancelled=lambda: True)
     assert make_detector("EventNet").spec.name == "EventNet"
+
+
+class FakeCurve(Fake):
+    """A model with its own continuous probability (1 value per second here)."""
+    def run_curve(self, read, a, b):
+        return self.run(read, a, b), dict(t0=a, dt=1.0, v=[round(0.01 * i, 3) for i in range(int(b - a))])
+
+
+def test_the_probability_curve_is_stored_per_chunk_and_read_back(tmp_path):
+    rec = make_record(tmp_path)
+    reader, cache = BranchReader(rec), tmp_path / "cache"
+    res = scan(FakeCurve(), reader, cache, chunk_s=100.0)
+    t0, dt, v, kind = res.probability()
+    assert (t0, dt, kind) == (0.0, 1.0, "model") and v[0] == 0 and v[99] == pytest.approx(0.99) and v[100] == 0 and v[250] == pytest.approx(0.5)
+    back = load_cached(res.folder).probability()  # from the files
+    assert back[3] == "model" and np.allclose(back[2], v, equal_nan=True) and len(load_cached(res.folder).curves) == 3
+
+
+def test_a_box_only_model_gets_the_best_covering_score_as_its_curve(tmp_path):
+    rec = make_record(tmp_path)
+    res = scan(Fake(), BranchReader(rec), tmp_path / "cache", chunk_s=100.0)  # boxes 10-20 (0.6) and 15-25 (0.3) in the first chunk
+    t0, dt, v, kind = res.probability()
+    assert kind == "boxes" and dt == 0.25 and v[int(12 / dt)] == pytest.approx(0.6) and v[int(22 / dt)] == pytest.approx(0.3) and v[int(30 / dt)] == 0.0
+
+
+def test_eventnet_curve_is_the_max_of_the_smoothed_score_per_quarter_second():
+    from eegstudio.detectors.eventnet import EventNetDetector, FS
+    sm = np.zeros(FS * 10, np.float32)
+    sm[FS * 3 + 5] = 0.9  # one narrow peak
+    c = EventNetDetector._curve([sm], 100.0, 110.0)
+    assert c["t0"] == 100.0 and c["dt"] == 0.25 and len(c["v"]) == 40 and max(c["v"]) == pytest.approx(0.9) and c["v"][12] == pytest.approx(0.9) and c["v"][0] == 0

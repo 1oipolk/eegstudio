@@ -93,6 +93,13 @@ class AnalysisBackend(QObject):
         self._ov_rev = 0
         self._ov_info = ""
         self._cancel = False
+        viewer.stateChanged.connect(self._viewer_changed)  # another pane in use / another montage: the channel list and the pane named on the page follow
+
+    def _viewer_changed(self) -> None:
+        names = self.az.rows()[0]
+        if self._channel and self._channel not in names:  # a channel of the other montage (e.g. "Fp1-F3" after going back to the recorded rows)
+            self._channel = ""
+        self.changed.emit()
 
     def _span(self, t0: float, t1: float) -> str:
         """A span as clock times and its length (timeline seconds mean nothing to the person)."""
@@ -118,7 +125,7 @@ class AnalysisBackend(QObject):
             comps.append(dict(index=k, name=f"IC{k + 1}", hint=m.hints[k], variance=f"{100 * x['variance']:.1f}", kurtosis=f"{x['kurtosis']:.1f}", removed=k in self.vm.ica_removed,
                               topo=f"image://analysis/ica_{self._ica_rev}_{k}", detail=f"<4 Hz {100 * x['low']:.0f}% · >20 Hz {100 * x['high']:.0f}% · 额区权重 {100 * x['frontal']:.0f}% · 颞区权重 {100 * x['temporal']:.0f}%"))
         return dict(fitted=True, busy=self._ica_busy, message=self._ica_message, comps=comps, removed=len(self.vm.ica_removed), used=len(m.used), total=len(m.names),
-                    span=self._span(m.span[0], m.span[1]), converged=m.converged, montage=self.vm.montage)
+                    span=self._span(m.span[0], m.span[1]), converged=m.converged, montage=self.az.montage())
 
     @pyqtSlot()
     @record_only("ICA", span_ok=True)
@@ -246,7 +253,34 @@ class AnalysisBackend(QObject):
 
     @pyqtProperty("QStringList", notify=changed)
     def channelNames(self):
-        return ["全部（平均）"] + list(self.vm._rows()[0])
+        return ["全部（平均）"] + list(self.az.rows()[0])
+
+    @pyqtProperty(int, notify=changed)
+    def channelIndex(self):
+        names = self.az.rows()[0]
+        return names.index(self._channel) + 1 if self._channel in names else 0
+
+    @pyqtProperty(int, notify=changed)
+    def pane(self):
+        """The pane the analysis works on (0 left / top, 1 right / bottom)."""
+        return self.az.pane()
+
+    @pyqtProperty(str, notify=changed)
+    def paneTitle(self):
+        return self.vm._name(self.vm.pane_keys[self.az.pane()])
+
+    @pyqtProperty(bool, notify=changed)
+    def compareAB(self):
+        return self.az.compare
+
+    @pyqtProperty(bool, notify=changed)
+    def canCompare(self):
+        return self.vm.mode == "split" and self.vm.pane_keys[0] != self.vm.pane_keys[1]
+
+    @pyqtSlot(bool)
+    def setCompareAB(self, on):
+        self.az.compare = bool(on)
+        self.changed.emit()
 
     @pyqtProperty("QStringList", constant=True)
     def bandNames(self):

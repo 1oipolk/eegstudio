@@ -16,15 +16,20 @@ class Analyzer:
         self.vm = vm
         self.cache: dict[tuple, an.AnalysisResult] = {}
         self.cache_size = cache_size
+        self.compare = False  # False: only the pane in use; True: both panes side by side (A / B), both with the montage of the pane in use
 
     # ---------------------------------------------------------------- what to analyse
+    def pane(self) -> int:
+        """The pane the analysis works on: the one the person last clicked (a split view only; the other layouts have one pane)."""
+        return self.vm.active_pane if self.vm.mode == "split" else 0
+
     def span(self) -> tuple[float, float, str]:
-        """(t0, t1, origin): the box selection, else the current left view; raises when that span is not analysable."""
+        """(t0, t1, origin): the box selection, else the current view of the pane in use; raises when that span is not analysable."""
         vm = self.vm
         if vm.selection is not None:
             t0, t1, origin = vm.selection[0], vm.selection[1], "选区"
         else:
-            vp = vm.vp(0)
+            vp = vm.vp(self.pane())
             t0, t1, origin = vp.t0, vp.t1, "当前视图"
         t0, t1 = max(t0, 0.0), min(t1, vm.duration)
         if t1 - t0 < an.MIN_SECONDS:
@@ -33,10 +38,24 @@ class Analyzer:
             raise an.AnalysisError(f"{origin}太长（{(t1 - t0) / 60:.1f} 分钟）：请框选 {an.MAX_SECONDS / 60:g} 分钟以内的一段")
         return t0, t1, origin
 
+    def rows(self) -> tuple[list[str], object]:
+        """The rows (names, montage matrix) of the pane in use: what the analysis calculates and what the channel list offers."""
+        vm = self.vm
+        vm._ctx_pane = self.pane()
+        try:
+            return vm._rows()
+        finally:
+            vm._ctx_pane = None
+
+    def montage(self) -> str:
+        return self.vm.pane_montage[self.pane()]
+
     def keys(self) -> list[str]:
         vm = self.vm
         a, b = vm.pane_keys
-        return [a] if vm.mode == "single" or a == b else [a, b]
+        if vm.mode == "single" or a == b or not (self.compare and vm.mode == "split"):
+            return [vm.pane_keys[self.pane()]]
+        return [a, b]
 
     def bad_fraction(self, key: str, t0: float, t1: float) -> dict[str, float]:
         out: dict[str, float] = {}
@@ -56,10 +75,10 @@ class Analyzer:
     def run(self, t0: float, t1: float, channel: str = "", params: an.SpectrumParams = an.SpectrumParams()) -> an.AnalysisResult:
         vm = self.vm
         keys = self.keys()
-        cache_key = (tuple(keys), round(t0, 3), round(t1, 3), vm.montage, tuple(sorted(vm.exclude_from_average)), channel, params)
+        cache_key = (tuple(keys), round(t0, 3), round(t1, 3), self.montage(), tuple(sorted(vm.exclude_from_average)), channel, params)
         if cache_key in self.cache:
             return self.cache[cache_key]
-        names, matrix = vm._rows()
+        names, matrix = self.rows()
         res = an.AnalysisResult(t0, t1, channel, params)
         for k in keys:
             src = vm.sources[k]

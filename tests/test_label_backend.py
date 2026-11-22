@@ -44,8 +44,13 @@ def test_time_parsing_and_formatting():
 def test_viewer_shows_the_store_tracks_and_selection(tmp_path):
     lb, viewer = make(tmp_path)
     docs = [l for l in viewer.vm.labels if l.track == "doctor"]
-    assert sorted((l.start, l.end, l.kind) for l in docs) == [(100.0, None, "line"), (140.0, None, "line"), (300.0, None, "line"), (400.0, None, "line"), (410.0, None, "line")]
-    assert all(l.color and l.category in ("onset", "end") for l in docs)  # lines, coloured by category; no block for the doctor's marks
+    lines = [l for l in docs if l.kind == "line"]
+    assert sorted((l.start, l.end, l.kind) for l in lines) == [(100.0, None, "line"), (140.0, None, "line"), (300.0, None, "line"), (400.0, None, "line"), (410.0, None, "line")]
+    assert all(l.color and l.category in ("onset", "end") for l in lines)  # lines, coloured by category
+    # the doctor's start-end pairs (within an hour) are blocks like the model's, and the "更多" switch takes them away
+    assert [(l.start, l.end) for l in docs if l.kind == "span"] == [(100.0, 140.0)] and lb.doctorSpans is True
+    lb.setDoctorSpans(False)
+    assert not [l for l in viewer.vm.labels if l.track == "doctor" and l.kind == "span"] and lb.doctorSpans is False
     cid = lb.queue[0]["id"]
     lb.select(cid)
     assert lb.selected["id"] == cid and next(l for l in viewer.vm.labels if l.id == cid).selected
@@ -334,3 +339,29 @@ def test_only_seizure_starts_and_ends_of_the_doctor_are_drawn_unless_the_person_
     assert 50.0 not in {l.start for l in viewer.vm.labels if l.track == "doctor"}
     lb.setMarkShown(iid["id"], True)  # or adds it as it is
     assert 50.0 in {l.start for l in viewer.vm.labels if l.track == "doctor"}
+
+
+def test_detection_probability_strip_follows_the_scan_the_threshold_and_blind_mode(tmp_path):
+    from pathlib import Path
+
+    from eegstudio.detectors.scan import ScanResult
+    lb, viewer = make(tmp_path)
+    assert viewer.vm.prob_curve is None and viewer.showProb is False and viewer.probInfo["available"] is False  # off by default, nothing scanned
+    res = ScanResult(Path(tmp_path), dict(range=[0.0, 600.0], detector="EventNet"), [], [dict(t0=0.0, dt=1.0, v=[0.9 if 100 <= i < 110 else 0.1 for i in range(600)])])
+    lb._scans["rec"] = res
+    lb._changed()
+    assert viewer.vm.prob_curve and viewer.vm.prob_threshold == pytest.approx(lb.threshold)
+    info = viewer.probInfo
+    assert info["available"] and "EventNet" in info["label"] and "逐点" in info["label"] and info["threshold"] == pytest.approx(lb.threshold)
+    viewer.vm.jump_to(105.0, span=60.0)
+    assert viewer.vm.render(300, 190).panes[0].prob == []  # not shown until switched on (更多 ▾)
+    viewer.setShowProb(True)
+    line = viewer.vm.render(300, 190).panes[0].prob
+    assert len(line) == 1 and max(y for _, y in line[0]) == pytest.approx(0.9)
+    lb.setThreshold(0.6)
+    assert viewer.vm.prob_threshold == pytest.approx(0.6)  # the threshold line moves with the slider
+    lb.operatorName = "tester"
+    lb.setBlind(True)  # blind: the model's labels are hidden, so is its curve
+    assert viewer.vm.prob_curve is None and viewer.probInfo["available"] is False
+    lb.setBlind(False)
+    assert viewer.vm.prob_curve

@@ -19,6 +19,7 @@ from ..detectors.scan import load_cached
 from ..labels.group import GroupLabels
 from ..labels.store import LabelError, LabelStore
 from ..viewer_core.timeline import Segment
+from ..viewer_core.prob_curve import ProbCurve
 from ..viewer_core.viewmodel import END_COLOR, START_COLOR, TRACK_COLORS, TRACK_NAMES, LabelItem
 
 STATUS_TEXT = dict(pending="待判读", accepted="已接受", rejected="已拒绝", uncertain="不确定", covered="内部标签（无效）")
@@ -97,6 +98,7 @@ class LabelBackend(QObject):
         self._selected: str = ""  # what the inspector shows (a candidate, a final event, or a plain doctor mark)
         self._line: str = ""  # the doctor mark that was clicked (highlighted in the list and on the waveform)
         self._only_view, self._search = False, ""
+        self._doctor_spans = True  # the doctor's start-end pairs drawn as blocks on the waveform (the "更多" menu)
         viewer.paneInfoChanged.connect(self._view_moved)
         self._filter, self._sort = "全部", "time"
         self._message = ""
@@ -206,7 +208,7 @@ class LabelBackend(QObject):
         try:
             st = self.store
             q = st.queue(TRACK_FILTERS[self._filter], self._sort, include_judged=False)
-            items = st.track_items()
+            items = st.track_items(doctor_spans=self._doctor_spans)
             cand = st.candidate_items() + st.final_items()
             lines_all = st.line_items("list")
             sel = next((i for i in cand if i["id"] == self._selected), None) or next((i for i in items + lines_all if i["id"] == self._selected), None)
@@ -301,7 +303,32 @@ class LabelBackend(QObject):
             else:
                 labs.append(LabelItem(i["track"], s, e, i["text"], i["status"], kind=i["kind"], **common))
         self.viewer.vm.labels = labs
+        self._sync_prob()
         self.viewer.refresh()
+
+    def _sync_prob(self) -> None:
+        """The detection probability (and the threshold line) the viewer can show: the scans of the records on the timeline; hidden in blind mode, like the model's labels."""
+        vm, sig = self.viewer.vm, self.viewer.stateChanged
+        key = (self.store.blind, tuple((rid, id(res)) for rid, res in self._scans.items()), vm.timeline.segments and tuple((s.id, s.offset) for s in vm.timeline.segments))
+        if key != getattr(self, "_prob_key", None):
+            self._prob_key = key
+            curve = None
+            if not self.store.blind and self._scans:
+                segs = {s.id: s for s in vm.timeline.segments}
+                for rid, res in self._scans.items():
+                    pr = res.probability()
+                    if pr is None or (rid not in segs and not (len(segs) == 1 and len(self._scans) == 1)):
+                        continue
+                    seg = segs.get(rid) or next(iter(segs.values()))
+                    t0, dt, values, kind = pr
+                    curve = curve or ProbCurve(res.meta.get("detector", self._detector), kind)
+                    curve.add(seg.offset + t0, dt, values)
+            vm.prob_curve = curve
+            sig.emit()
+        thr = None if vm.prob_curve is None else float(self._threshold)
+        if thr != vm.prob_threshold:
+            vm.prob_threshold = thr
+            sig.emit()
 
     def _changed(self, message: str = "") -> None:
         if message:
@@ -376,6 +403,10 @@ class LabelBackend(QObject):
     @pyqtProperty(bool, notify=changed)
     def doctorOnlyView(self):
         return self._only_view
+
+    @pyqtProperty(bool, notify=changed)
+    def doctorSpans(self):
+        return self._doctor_spans
 
     @pyqtProperty("QVariantMap", notify=changed)
     def selected(self):
@@ -573,6 +604,11 @@ class LabelBackend(QObject):
     @pyqtSlot(bool)
     def setDoctorOnlyView(self, on):
         self._only_view = bool(on)
+        self._changed()
+
+    @pyqtSlot(bool)
+    def setDoctorSpans(self, on):
+        self._doctor_spans = bool(on)
         self._changed()
 
     @pyqtSlot(str)

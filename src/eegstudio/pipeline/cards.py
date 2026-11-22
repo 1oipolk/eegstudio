@@ -36,6 +36,7 @@ class Param:
     choices: tuple = ()
     advanced: bool = False
     help: str = ""
+    when: tuple = ()  # (config key, value): shown only while that setting has this value (e.g. the robust reference's own parameters)
 
 
 @dataclass(frozen=True)
@@ -81,9 +82,9 @@ CARDS: tuple[Card, ...] = (
     ), "用过去的干净数据校准；发作期大幅同步节律有被当成伪迹削掉的风险"),
     Card("reref", "⑤ 重参考", "S5", (), (
         Param("processing.reference", "参考方式", "choice", choices=("preserve", "average", "robust"), help="preserve＝保留系统参考"),
-        Param("processing.robust_window_seconds", "稳健参考：判定窗口", "float", 2, 60, 1, "s", advanced=True),
-        Param("processing.robust_z", "稳健参考：z 阈值", "float", 2, 12, 0.5, "", advanced=True),
-        Param("processing.robust_iterations", "稳健参考：迭代次数", "int", 1, 6, 1, "", advanced=True),
+        Param("processing.robust_window_seconds", "稳健参考：判定窗口", "float", 2, 60, 1, "s", when=("processing.reference", "robust")),
+        Param("processing.robust_z", "稳健参考：z 阈值", "float", 2, 12, 0.5, "", when=("processing.reference", "robust")),
+        Param("processing.robust_iterations", "稳健参考：迭代次数", "int", 1, 6, 1, "", when=("processing.reference", "robust")),
     ), "同一次发作在不同参考下看起来可以很不同；在检查页可随时切换导联"),
     Card("lp_decimate", "⑥ 低通 + 降采样", "S6", (("processing.lowpass_enabled", "低通"), ("processing.resample_enabled", "降采样")), (
         Param("processing.output_hz", "输出采样率", "choice", choices=(125, 250, 500)),
@@ -198,9 +199,17 @@ def set_order(cfg: dict, label: str) -> None:
     cfg["processing"]["order"] = list(ORDERS[label])
 
 
+def is_shown(cfg: dict, p: Param) -> bool:
+    """A parameter with a ``when`` condition is shown only while the setting it depends on has the given value."""
+    if not p.when:
+        return True
+    key, value = p.when
+    return str(get_value(cfg, key)) == str(value)
+
+
 def card_values(cfg: dict, card: str) -> list[dict]:
     return [dict(key=p.key, label=p.label, kind=p.kind, lo=p.lo, hi=p.hi, step=p.step, unit=p.unit, choices=list(p.choices), advanced=p.advanced,
-                 help=p.help, value=get_value(cfg, p.key)) for p in CARD_BY_NAME[card].params]
+                 help=p.help, value=get_value(cfg, p.key)) for p in CARD_BY_NAME[card].params if is_shown(cfg, p)]
 
 
 # ---------------------------------------------------------------------------------------------------- validation

@@ -83,14 +83,10 @@ Column {
 
     Column { width: parent.width; spacing: 2; opacity: wb.card && wb.card.hasSwitch && !wb.card.enabled ? 0.45 : 1.0
         Repeater { model: wb.card ? wb.card.key : []; ParamRow { p: modelData; compact: wb.compact; enabled: !prep.running } } }
-    // ---------------------------------------------------------------- rarely needed: the other parameters of the step, and the order of the steps
+    // ---------------------------------------------------------------- rarely needed: the other parameters of the step
     CB { objectName: "moreSettings"; text: wb.showMore ? "▾ 更多设置" : "▸ 更多设置"; onClicked: wb.showMore = !wb.showMore }
     Column { width: parent.width; spacing: 4; visible: wb.showMore
-        Repeater { model: wb.card && wb.showMore ? wb.card.advanced : []; ParamRow { p: modelData; compact: wb.compact; enabled: !prep.running } }
-        Row { spacing: 8; visible: !wb.compact
-            Text { anchors.verticalCenter: parent.verticalCenter; text: "步骤顺序"; font.pixelSize: 12; color: "#41546a" }
-            ComboBox { objectName: "orderBox"; implicitWidth: 260; implicitHeight: 26; font.pixelSize: 11; model: prep.orderLabels; currentIndex: prep.orderIndex; onActivated: prep.setOrderIndex(currentIndex) } }
-        Text { visible: !wb.compact; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: "默认是旧引擎的顺序；其他顺序请先在消融台比较，ASR 必须在高通之后。" } }
+        Repeater { model: wb.card && wb.showMore ? wb.card.advanced : []; ParamRow { p: modelData; compact: wb.compact; enabled: !prep.running } } }
 
     // ---------------------------------------------------------------- manual checks of the stored result
     Rectangle { visible: wb.showChecks; width: parent.width; height: 1; color: "#c9d3db" }

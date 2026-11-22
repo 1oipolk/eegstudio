@@ -767,10 +767,13 @@ class LabelStore:
         m, s = divmod(r, 60)
         return f"{int(h):02d}:{int(m):02d}:{s:04.1f}"
 
-    def track_items(self, tracks=TRACKS) -> list[dict]:
+    def track_items(self, tracks=TRACKS, doctor_spans: bool = False) -> list[dict]:
         """Everything to draw on the waveform, per track. The doctor track is the marks that are drawn (vertical lines: seizure starts and ends unless the person
-        chose otherwise); hidden: the model track in blind mode, and model labels the person took away."""
+        chose otherwise); with ``doctor_spans`` also the doctor's start-end pairs as blocks, like the model's. Hidden: the model track in blind mode, and model
+        labels the person took away."""
         out = list(self.line_items("wave")) if "doctor" in tracks else []
+        if "doctor" in tracks and doctor_spans:
+            out += [self._item(c, self.covered_by(c)) for c in self.doctor_candidates() if c.kind == "span"]
         rest = self.candidate_items(tuple(t for t in tracks if t not in ("doctor", "model")))
         out += rest
         if "model" in tracks:

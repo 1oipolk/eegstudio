@@ -54,7 +54,9 @@ Rectangle {
                 CheckBox { id: autoDetectBox; objectName: "autoDetectBox"; text: "全部运行后自动做"; font.pixelSize: 12; implicitHeight: 26; topPadding: 0; bottomPadding: 0; checked: prep.autoDetect
                     onToggled: { prep.setAutoDetect(checked); checked = Qt.binding(function() { return prep.autoDetect }) } }
                 Button { objectName: "scanNowButton"; text: labels.scanning ? "判别中 " + Math.round(labels.scanProgress * 100) + " %" : "运行 S8（全段判别）"; font.pixelSize: 12; implicitHeight: 26
-                    enabled: !labels.scanning && prep.state !== "none"; onClicked: prep.scanNow() }
+                    enabled: !labels.scanning; onClicked: prep.scanNow()
+                    ToolTip.visible: hovered; ToolTip.delay: 500
+                    ToolTip.text: "独立于处理运行：原始信号直接判别（尚未做质量检测时不置空坏段）；选“最终 S7”时需要先处理过。" }
                 Text { anchors.verticalCenter: parent.verticalCenter; text: labels.scanInfo; font.pixelSize: 11; color: "#6b7a89"; elide: Text.ElideRight; width: 300 } } }
         // the detector's progress (it runs after the processing, or when asked)
         Rectangle { objectName: "prepScanBar"; Layout.fillWidth: true; Layout.preferredHeight: labels.scanning ? 22 : 0; visible: labels.scanning; color: "#eef2f8"

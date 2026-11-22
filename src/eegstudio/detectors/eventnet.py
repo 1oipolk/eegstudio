@@ -27,6 +27,7 @@ FS = 256
 WINDOW_S = 120
 PAD = 128  # samples of context on each side
 MAX_DURATION = FS * 60 * 5
+CURVE_HZ = 4  # the stored probability curve: the maximum of the smoothed centre score in every 0.25 s
 
 
 def car_masked(x: np.ndarray) -> np.ndarray:
@@ -55,7 +56,7 @@ class EventNetDetector(Detector):
         self._torch = None
 
     def params(self) -> dict:
-        return dict(window_s=WINDOW_S, pad=PAD, smoothing_sigma=100, min_peak_distance_s=60, window_alignment="chunk start", device_independent=True)
+        return dict(window_s=WINDOW_S, pad=PAD, smoothing_sigma=100, min_peak_distance_s=60, window_alignment="chunk start", device_independent=True, curve_hz=CURVE_HZ)
 
     def weights_hash(self) -> str:
         return file_sha256_cached(SRC / "eventnet" / "model.pth")
@@ -85,12 +86,15 @@ class EventNetDetector(Detector):
         return np.concatenate(cs), np.concatenate(ds)
 
     def run(self, read, a: float, b: float) -> list[Detection]:
+        return self.run_curve(read, a, b)[0]
+
+    def run_curve(self, read, a: float, b: float) -> tuple[list[Detection], dict | None]:
         self.load()
         ctx = self.spec.context_s
         t0, t1 = max(0.0, a - ctx), min(read.duration, b + ctx)
         x = read(t0, t1, list(ORDER19))
         if np.isfinite(x).any(axis=0).sum() == 0:
-            return []
+            return [], None
         data = resample_to(car_masked(x), read.fs).astype(np.float32)
         n_win = int(np.ceil((b - a) / WINDOW_S))
         L = WINDOW_S * FS
@@ -100,9 +104,10 @@ class EventNetDetector(Detector):
             seg = data[:, max(lo, 0): lo + L + 2 * PAD]
             windows[k, :, max(-lo, 0): max(-lo, 0) + seg.shape[1]] = seg
         centres, durations = self._infer(windows)
-        out = []
+        out, smooth = [], []
         for k in range(n_win):
             sm = gaussian_filter1d(centres[k], 100)
+            smooth.append(sm)
             peaks, props = find_peaks(sm, height=self.spec.floor, distance=FS * 60)
             for p, h in zip(peaks, props["peak_heights"]):
                 dur = float(durations[k][p]) * MAX_DURATION / FS  # seconds
@@ -110,4 +115,15 @@ class EventNetDetector(Detector):
                 if not (a <= centre < b):
                     continue
                 out.append(Detection(max(0.0, centre - dur / 2), min(read.duration, centre + dur / 2), float(h), (), dict(centre=centre, duration=dur)))
-        return out
+        return out, self._curve(smooth, a, b)
+
+    @staticmethod
+    def _curve(smooth: list[np.ndarray], a: float, b: float) -> dict:
+        """The smoothed centre score of the windows in a row, clipped to [a, b) and reduced to its maximum in every 1/CURVE_HZ s."""
+        whole = np.concatenate(smooth)[: int(round((b - a) * FS))]
+        step = FS // CURVE_HZ
+        n = -(-len(whole) // step)
+        padded = np.full(n * step, -np.inf, np.float32)
+        padded[: len(whole)] = whole
+        v = np.clip(padded.reshape(n, step).max(axis=1), 0.0, 1.0)
+        return dict(t0=float(a), dt=1.0 / CURVE_HZ, v=[round(float(x), 3) for x in v])

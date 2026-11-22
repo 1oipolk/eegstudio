@@ -364,3 +364,16 @@ def test_a_rebuilt_state_inherits_the_view_of_the_one_it_replaces(vm):
     assert (new.split.left.t0, new.split.left.t1) == (12.0, 18.0) and new.split.cursor["left"] == 15.0
     assert new.row_px == vm.row_px and new.hidden == {"Cz"} and new.mode == "overlay"
     assert new.pane_keys == ["S0", "S3"]  # the old state showed S7, which does not exist here: the defaults of the new state stay
+
+
+def test_each_pane_has_its_own_montage_filter_and_analysis_target(vm):
+    vm.set_pane_montage(1, "bipolar")  # the right pane only
+    vm.set_pane_filter(0, highpass=1.0, lowpass=40.0)  # the left pane only
+    pk = vm.render(300, 190)
+    assert pk.panes[0].rows == CH and len(pk.panes[1].rows) == 18 and pk.panes[1].rows[0] == "Fp1-F3"
+    assert vm.montage == "as_recorded" and vm.pane_filter[0].active and not vm.pane_filter[1].active  # active pane 0
+    vm.set_active_pane(1)
+    assert vm.montage == "bipolar" and not vm.filter.active  # the analysis page follows the pane in use
+    assert vm.render(300, 190).panes[1].rows[0] == "Fp1-F3"  # the state of the pane is kept when another pane is active
+    vm.set_ica(None)  # no model: an ICA montage would fall back on both panes
+    assert vm.pane_montage == ["as_recorded", "bipolar"]
