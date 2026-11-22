@@ -18,6 +18,7 @@ from . import quality_view as qv
 from .display import DisplayFilter, apply_montage, montage_matrix, order_channels
 from .reference import NAMES as REFERENCE_NAMES
 from .reference import allowed_montages, why_not
+from ..pipeline.montage import pair_masks, split_pair
 from .envelope import MAX_STRIP_VERTICES, MinMaxPyramid, strip_vertices
 from .source import NotAvailable, SignalSource
 from .viewport import SplitView, Viewport, classify_wheel
@@ -517,6 +518,20 @@ class ViewModel:
             cache = self._mask_tables = (masks, qv.MaskTable(masks))
         return cache[1]
 
+    def _row_masks(self, masks: list[dict], names: list[str]) -> list[dict]:
+        """The masks as the rows have them: a pair row ("Fp1-F3": a bipolar stage, or the bipolar montage) is masked wherever either electrode is. One list per (masks, rows),
+        so the caches downstream (which compare the list itself) keep working."""
+        if not masks or not any(split_pair(n) for n in names):
+            return masks
+        cache = self.__dict__.setdefault("_pair_mask_cache", {})
+        key = (id(masks), tuple(names))
+        c = cache.get(key)
+        if c is None or c[0] is not masks or c[1] != len(masks):
+            if len(cache) > 6:
+                cache.clear()
+            c = cache[key] = (masks, len(masks), pair_masks(masks, names))
+        return c[2]
+
     def _mask_source(self, key: str):
         if key in ("S0", "S1") or not self.masks_final:
             return self.masks_raw
@@ -641,7 +656,7 @@ class ViewModel:
             bad_spans = self._bad_spans(self._mask_source(srcs[0].key), vp, width)
             if not mixed and not (notice and (diff or any(not s.pyramid_for(t0, t1) for s in srcs))):
                 key0 = srcs[0].key
-                masks = self._mask_source(key0) if self.show_masks else []
+                masks = self._row_masks(self._mask_source(key0), names) if self.show_masks else []
                 rect_masks = self._mask_table(masks).rects([names[i] for i in vis], t0, t1, width) if masks else []
                 try:
                     if use_samples:

@@ -35,6 +35,9 @@ def scan_one(det, job, chunk_s, progress):
         if not job.get("result"):
             raise ValueError("this record has no final signal yet (run the preprocessing first)")
         reader = ResultReader(job["result"])
+        ok, why = det.accepts_final(reader.names)
+        if not ok:
+            raise ValueError(why)
     else:
         rec = open_record(job)
         masks = []

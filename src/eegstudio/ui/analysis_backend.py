@@ -7,6 +7,7 @@ from PyQt6.QtCore import QObject, QPointF, QRunnable, QSize, QThreadPool, pyqtPr
 from PyQt6.QtGui import QImage
 from PyQt6.QtQuick import QQuickImageProvider
 
+from ..pipeline.montage import split_pair
 from .viewer_backend import record_only
 from ..viewer_core import analysis as an
 from ..viewer_core import ica as icamod
@@ -174,6 +175,8 @@ class AnalysisBackend(QObject):
         for k in range(model.k):
             self.images.put(f"ica_{self._ica_rev}_{k}", icamod.topo_rgb(model.mixing[:, k], model.names))
         extra = f"；因被掩码而未使用：{', '.join(dropped)}" if dropped else ""
+        if any(split_pair(n) for n in model.names):  # rows that are pairs have no position on the head
+            extra += "；行是电极对：没有头皮图，“疑似…”只按频谱和额区/颞区的对来判断"
         self._ica_message = f"{label} · {len(model.used)} 个通道 · {model.k} 个成分{'' if model.converged else '（弱成分未完全收敛，属正常）'}{extra}"
         self.changed.emit()
 

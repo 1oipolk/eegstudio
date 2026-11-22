@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 
 from ..pipeline.engine.signal import output_rate
+from ..pipeline.montage import output_names
 from ..pipeline.runner import SNAPSHOTS, Fitted, preview
 from .envelope import MinMaxPyramid
 from .reference import SYSTEM, snapshot_reference
@@ -211,7 +212,8 @@ class StepSource(SignalSource):
         self.key, self.label = key, SNAPSHOTS[key]
         self.read, self.samples, self.fitted = read, samples, fitted
         self.reference = snapshot_reference(key, fitted.config)
-        self.names = list(fitted.names)
+        # the rows of a stage: the electrodes, or the pairs from the re-reference on in a bipolar run (what the pipeline's snapshots of it have)
+        self.names = output_names(fitted.config, fitted.names) if self.reference == "bipolar" else list(fitted.names)
         self.fs = float(fitted.fs) if key != "S6" else float(output_rate(fitted.config["processing"], fitted.fs))
         self.duration = samples / fitted.fs
         self.max_window_s, self.warmup = max_window_s, warmup
@@ -241,7 +243,10 @@ class StepSource(SignalSource):
         lo, hi = self._clamp(t0, t1)
         span = hi - lo
         a, b = max(0.0, lo - span), min(self.duration, hi + span)  # margin: panning inside it costs nothing
-        arr = preview(self.read, self.samples, self.fitted, a, b, keys=(self.key,), warmup=self.warmup)[self.key]
+        try:
+            arr = preview(self.read, self.samples, self.fitted, a, b, keys=(self.key,), warmup=self.warmup)[self.key]
+        except ValueError as e:  # a table the pipeline refuses (no usable bipolar pair, an order that does not go with it): the pane says so
+            raise NotAvailable(f"{self.label}：{e}") from e
         self._cache = (a, b, arr.astype(np.float32))
 
     def window(self, t0, t1):

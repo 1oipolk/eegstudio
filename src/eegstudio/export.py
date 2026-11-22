@@ -22,6 +22,7 @@ import numpy as np
 from .ingest.scalp_record import ScalpRecord
 from .io_edf import write_edf
 from .pipeline.engine.signal import output_rate
+from .pipeline.montage import output_names, pair_masks
 
 FORMATS = ("edf", "npz")
 STATUS_CODES = {"invalid": 1, "unknown": 2, "suspect": 4, "reconstructed": 8}
@@ -40,6 +41,8 @@ def _prefilter(cfg: dict) -> str:
         parts.append(f"LP:{p.get('lowpass_pass_hz', '')}Hz")
     if p.get("notch_enabled", True):
         parts.append("N:mains" + ("+harmonics" if p.get("notch_harmonics") else ""))
+    if p.get("reference") == "bipolar":
+        parts.append("REF:bipolar")  # (channel labels are the pairs)
     return " ".join(parts)
 
 
@@ -129,8 +132,17 @@ def export_records(project, ids: list[str], out_dir: str | Path, fmt: str = "edf
         res = session.result_dir
         fitted = json.loads((res / "fitted.json").read_text(encoding="utf-8"))
         quality = json.loads((res / "quality.json").read_text(encoding="utf-8")) if (res / "quality.json").exists() else dict(masks=[], flags=[])
-        names = list(fitted["names"])
+        names = list(fitted.get("output_names") or output_names(fitted["config"], fitted["names"]))  # the rows of the signal: the electrodes, or the pairs of a bipolar run
+        paired = names != list(fitted["names"])
         sig = np.load(res / "processed.npy", mmap_mode="r")
+        if sig.shape[0] != len(names):
+            skipped.append(dict(id=rid, reason=f"结果的通道数（{sig.shape[0]}）与记录的通道表（{len(names)}）不一致：请重新处理"))
+            continue
+        all_masks = quality.get("masks", []) + quality.get("flags", [])
+        if paired:  # the masks are the electrodes': a pair is masked wherever either electrode is
+            all_masks = pair_masks(all_masks, names)
+        report_file = res / "report.json"
+        derivation = (json.loads(report_file.read_text(encoding="utf-8")) if report_file.exists() else {}).get("reference_derivation")
         out_fs = float(output_rate(fitted["config"]["processing"], fitted["fs"]))
         try:
             start = datetime.fromisoformat(e.start_local) if e.start_local else None
@@ -145,13 +157,13 @@ def export_records(project, ids: list[str], out_dir: str | Path, fmt: str = "edf
                 with open(out_dir / f"{rid}_masks.tsv", "w", encoding="utf-8", newline="") as f:
                     w = csv.writer(f, delimiter="\t")
                     w.writerow(["channel", "onset_s", "duration_s", "status", "reason"])
-                    for m in quality.get("masks", []) + quality.get("flags", []):
+                    for m in all_masks:
                         w.writerow([m["channel"], f"{m['start']:.3f}", f"{m['end'] - m['start']:.3f}", m.get("status", ""), m.get("reason", "")])
             files = [f"{rid}.edf"] + ([f"{rid}_masks.tsv"] if masks else [])
             size = info["bytes"]
             resolution = [round((hi - lo) / 65535, 6) for lo, hi in zip(info["physical_min"], info["physical_max"])]  # uV per step of the 16-bit samples
         else:
-            ms = quality.get("masks", []) + quality.get("flags", []) if masks else []
+            ms = all_masks if masks else []
             idx = {n: i for i, n in enumerate(names)}
             np.savez(out_dir / f"{rid}.npz", signal=np.asarray(sig, np.float32), channels=np.array(names), fs=np.float64(out_fs), start_local=np.array(e.start_local),
                      record_id=np.array(rid), unit=np.array("uV"), labels=np.array(json.dumps(lab, ensure_ascii=False)),
@@ -171,7 +183,8 @@ def export_records(project, ids: list[str], out_dir: str | Path, fmt: str = "edf
                              text=m["detector"], score=f"{m['score']:.3f}"))
         done.append(dict(id=rid, files=files, bytes=size, fs=out_fs, channels=names, resolution_uv=resolution, start_local=e.start_local, seconds=sig.shape[1] / out_fs, result=res.name,
                          result_state=state, seizure_status=lab["seizure_status"], review_complete=lab["review_complete"], final_segments=len(lab["finals"]),
-                         unfinished_segments=lab["unfinished"], parameters=fitted["config"]))
+                         unfinished_segments=lab["unfinished"], parameters=fitted["config"], reference=fitted["config"]["processing"].get("reference", "preserve"),
+                         reference_derivation=derivation))
     with open(out_dir / "labels.csv", "w", encoding="utf-8-sig", newline="") as f:
         w = csv.DictWriter(f, ["record", "source", "kind", "start_clock", "end_clock", "start_s", "end_s", "text", "score"])
         w.writeheader()

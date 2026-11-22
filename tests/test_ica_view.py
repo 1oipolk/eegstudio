@@ -91,3 +91,27 @@ def test_too_short_selection_and_a_gone_model_fall_back(tmp_path):
     assert an.vm.montage == "as_recorded"
     with pytest.raises(ValueError):
         an.vm.toggle_ica_component(0)
+
+
+def test_ica_of_a_stage_made_of_pairs_is_fitted_on_its_rows_and_laid_only_on_that_stage(tmp_path):
+    from eegstudio.viewer_core.display import apply_montage, montage_matrix
+    x, _, _ = mixture(seconds=120, seed=11)
+    names, m = montage_matrix("bipolar", CH)
+    pairs = apply_montage(x, m).astype(np.float32)
+    vm = ViewModel({"S0": ArraySource("S0", "原始", CH, FS, x.astype(np.float32)), "S5": ArraySource("S5", "双极", names, FS, pairs, reference="bipolar")}, CH, 120.0)
+    an = AnalysisBackend(ViewerBackend(vm, [("S0", "原始"), ("S5", "双极")]), cache_dir=tmp_path)
+    vm.set_step(0, "S0")
+    vm.set_step(1, "S5")
+    an.viewer.setActivePane(1)  # the analysis follows the pane of pairs
+    vm.set_selection(10.0, 100.0)
+    an.fitIca()
+    assert wait(lambda: not an.ica["busy"])
+    assert an.ica["fitted"] and vm.ica.names == names and "电极对" in an.ica["message"] and "没有头皮图" in an.ica["message"]
+    an.viewer.setPaneMontage(1, "ICA 成分（回顾性）")  # the pane the model was fitted on
+    assert vm.pane_montage[1] == "ica" and an.viewer._note == ""
+    pk = vm.render(300, 400)
+    assert pk.panes[1].rows[0] == "IC1" and pk.panes[0].rows == CH
+    an.viewer.setPaneMontage(0, "ICA 成分（回顾性）")  # the electrode pane has other rows: said, not applied
+    assert vm.pane_montage[0] == "as_recorded" and "另一组通道" in an.viewer._note
+    vm.set_step(1, "S0")  # that pane now shows electrodes: its components are not made for them
+    assert vm.render(300, 400).panes[1].rows == CH

@@ -38,6 +38,17 @@ def test_survey_confirm_extract_process_end_to_end(root, tmp_path, capsys):
     assert proc.shape == (19, 2500) and np.isfinite(proc).all()  # 500 Hz in, 250 Hz out
     rep = json.loads((out / "report.json").read_text(encoding="utf-8"))
     assert rep["causal"] is True
+    # the bipolar reference: the pairs of a preset, or the person's own; refused with a reason when they cannot be made
+    bip = tmp_path / "bip"
+    assert main(["process", str(tmp_path / "rec" / "EEGREC"), "--out", str(bip), "--reference", "bipolar"]) == 0
+    fitted = json.loads((bip / "fitted.json").read_text(encoding="utf-8"))
+    assert np.load(bip / "processed.npy").shape == (18, 2500) and fitted["output_names"][:2] == ["Fp1-F3", "F3-C3"] and len(fitted["names"]) == 19
+    mine = tmp_path / "mine"
+    assert main(["process", str(tmp_path / "rec" / "EEGREC"), "--out", str(mine), "--reference", "bipolar", "--bipolar-pairs", "Fp1 - Cz, T3-T4"]) == 0
+    assert json.loads((mine / "fitted.json").read_text(encoding="utf-8"))["output_names"] == ["Fp1-Cz", "T3-T4"] and np.load(mine / "processed.npy").shape == (2, 2500)
+    assert main(["process", str(tmp_path / "rec" / "EEGREC"), "--out", str(tmp_path / "x1"), "--reference", "bipolar", "--bipolar-pairs", "Fp1"]) == 2  # not a pair
+    assert main(["process", str(tmp_path / "rec" / "EEGREC"), "--out", str(tmp_path / "x2"), "--reference", "bipolar", "--bipolar-pairs", "A1-T3"]) == 2  # no such electrode
+    assert not (tmp_path / "x1").exists() and not (tmp_path / "x2").exists()
 
 
 def test_confirming_a_single_layout_with_ekg(root, tmp_path):

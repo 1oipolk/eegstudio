@@ -85,7 +85,24 @@ def _cmd_process(a) -> int:
             return 2
         gains = [next((c["uv_per_count"] for c in getattr(rec, "channels", []) if isinstance(c, dict) and c.get("name") == n), None) for n in names]
         limits = adc_limits(gains) if all(g for g in gains) else None
-        cfg = make_config(names, processing=dict(reference=a.reference), repair=dict(asr=a.asr, interpolate=a.interpolate))
+        proc = dict(reference=a.reference)
+        if a.reference == "bipolar":
+            from .pipeline.montage import build, pairs_of, parse_pairs
+            try:
+                if a.bipolar_pairs:
+                    proc.update(bipolar_preset="custom", bipolar_pairs=parse_pairs(a.bipolar_pairs))
+                else:
+                    proc.update(bipolar_preset=a.bipolar_preset)
+                pairing = build(pairs_of(dict(proc)), names)
+            except ValueError as e:
+                print(f"bipolar pairs: {e}", file=sys.stderr)
+                return 2
+            if not pairing.names:
+                print("bipolar: none of the pairs can be made from the channels of the record", file=sys.stderr)
+                return 2
+            for pair, lacking in pairing.dropped_pairs:
+                print(f"  pair {pair} dropped (no {', '.join(lacking)})")
+        cfg = make_config(names, processing=proc, repair=dict(asr=a.asr, interpolate=a.interpolate))
         t = time.time()
         res = run_record(lambda s, e: rec.read_uv(s, e, names).astype(np.float64), rec.samples, int(rec.fs), names, cfg, limits=limits,
                          progress=lambda f: print(f"\r  {f*100:5.1f}%", end="", flush=True))
@@ -264,7 +281,9 @@ def main(argv=None) -> int:
     r = sub.add_parser("process", help="run the preprocessing pipeline on a scalp record folder or a legacy NPZ")
     r.add_argument("record")
     r.add_argument("--out", required=True)
-    r.add_argument("--reference", choices=["preserve", "average", "robust"], default="preserve")
+    r.add_argument("--reference", choices=["preserve", "average", "robust", "bipolar"], default="preserve")
+    r.add_argument("--bipolar-preset", choices=["banana", "tcp"], default="banana", help="--reference bipolar: the 18 pairs of the double banana, or the 22 TCP pairs (needs A1/A2)")
+    r.add_argument("--bipolar-pairs", default="", help='--reference bipolar: your own pairs, e.g. "Fp1-F3,F3-C3" (the first electrode minus the second); replaces the preset')
     r.add_argument("--asr", action="store_true")
     r.add_argument("--interpolate", action="store_true")
     r.add_argument("--channels", choices=["core19", "all"], default="core19")

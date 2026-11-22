@@ -51,6 +51,8 @@ run the preprocessing pipeline on a scalp record folder or a legacy NPZ
 | `record` |  |  |
 | `--out`（必填） |  |  |
 | `--reference` |  | preserve |
+| `--bipolar-preset` | --reference bipolar: the 18 pairs of the double banana, or the 22 TCP pairs (needs A1/A2) | banana |
+| `--bipolar-pairs` | --reference bipolar: your own pairs, e.g. "Fp1-F3,F3-C3" (the first electrode minus the second); replaces the preset |  |
 | `--asr` |  |  |
 | `--interpolate` |  |  |
 | `--channels` |  | core19 |

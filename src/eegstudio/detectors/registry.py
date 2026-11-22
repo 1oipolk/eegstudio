@@ -55,6 +55,17 @@ def available(name: str) -> tuple[bool, str]:
     return (False, "缺少 " + "、".join(missing)) if missing else (True, str(need[0].parent))
 
 
+def final_problem(name: str, rows: list[str]) -> str:
+    """Why the model ``name`` cannot read a final signal with these rows ("" when it can)."""
+    if not rows:
+        return ""
+    try:
+        ok, why = make_detector(name).accepts_final(list(rows))
+    except KeyError:
+        return ""
+    return "" if ok else why
+
+
 def display_names() -> list[str]:
     """NAMES for the model drop-downs, with “（未安装）” after the ones whose files are missing."""
     return [n if available(n)[0] else f"{n}（未安装）" for n in NAMES]

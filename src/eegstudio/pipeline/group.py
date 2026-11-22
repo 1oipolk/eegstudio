@@ -133,6 +133,10 @@ class GroupSession:
             s.save_config()
         return dict(error="", changed=changed, ignored=ignored)
 
+    def final_rows(self) -> list[str]:
+        """The rows of the final signal of the shared table (of the first record)."""
+        return self.sessions[0].final_rows() if self.sessions else []
+
     def issues(self) -> list[cards.Issue]:
         seen, out = set(), []
         for s in self.sessions:

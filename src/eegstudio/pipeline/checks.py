@@ -138,8 +138,18 @@ def compute_items(fitted: Fitted, report: dict, quality: dict, duration: float, 
     # ---- reference
     mode = cfg["processing"]["reference"]
     unavailable = sum(a["end"] - a["start"] for a in report.get("actions", []) if a["reason"] == "reference_unavailable")
-    items.append(Item("reref.mode", "reref", "参考方式", {"preserve": "保留系统参考", "average": "平均参考（健康通道）", "robust": "稳健平均参考（因果）"}[mode], "info",
-                      "同一次发作在系统参考和平均参考下功率可相差十几 dB；用检查页的“导联”切换比较"))
+    deriv = report.get("reference_derivation") if mode == "bipolar" else None
+    label = {"preserve": "保留系统参考", "average": "平均参考（健康通道）", "robust": "稳健平均参考（因果）",
+             "bipolar": f"双极（{len(deriv['pairs']) if deriv else 0} 对）"}[mode]
+    items.append(Item("reref.mode", "reref", "参考方式", label, "info",
+                      "同一次发作在系统参考和平均参考下功率可相差十几 dB；用检查页的“导联”切换比较" if mode != "bipolar" else
+                      "电极对在残余复检之后由电极信号派生：坏道、插值、ASR 和残余复检都在电极上做（坏电极能归到电极、能按位置插值）；一对的任一电极被掩码，这一对就被掩码"))
+    if deriv is not None:
+        dropped, unused = deriv.get("dropped_pairs", []), deriv.get("unused_electrodes", [])
+        lacking = "；".join(f"{d['pair']}（缺 {'、'.join(d['missing'])}）" for d in dropped[:8]) + (f" 等 {len(dropped)} 对" if len(dropped) > 8 else "")
+        items.append(Item("reref.pairs", "reref", "电极对：缺电极被丢弃的对 / 没有用到的电极", f"丢弃 {len(dropped)} 对 · 未用 {len(unused)} 个电极",
+                          "review" if dropped or unused else "ok",
+                          (f"丢弃：{lacking}。" if dropped else "") + (f"未用的电极（不在最终信号里）：{'、'.join(unused)}。" if unused else "") or "所有给定的对都能做，所有电极都用到了"))
     if unavailable > 0:
         items.append(Item("reref.unavailable", "reref", "参考不可用的时间", f"{unavailable:.0f} s", "review", "健康通道不足 2 个，这些时间的信号被置零"))
     robust = report.get("robust_reference_excluded_seconds")

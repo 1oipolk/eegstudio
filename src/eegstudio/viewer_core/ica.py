@@ -21,6 +21,12 @@ from ..pipeline.engine.repair import POSITIONS
 FIT_BAND = (1.0, 40.0)  # the fit is done on band-passed data (slow drifts and mains would otherwise dominate); the matrices are applied to any data
 FRONTAL = ("Fp1", "Fp2", "F7", "F8", "F3", "F4", "Fz")
 TEMPORAL = ("T3", "T4", "T5", "T6", "F7", "F8")
+
+
+def _in_region(row: str, region: tuple[str, ...]) -> bool:
+    """Does this row belong to the region: an electrode in it, or (a row that is a bipolar pair "Fp1-F3") either of its two electrodes."""
+    names = {r.upper() for r in region}
+    return any(e.upper() in names for e in row.replace("–", "-").split("-"))
 MIN_SECONDS = 20.0
 COMPONENT_SCALE_UV = 10.0  # displayed components: 10 uV per standard deviation (arbitrary units; only shape and timing matter)
 
@@ -155,13 +161,12 @@ def _describe(model: IcaModel, activity: np.ndarray) -> tuple[list[dict], list[s
 
     low, high = share(0.5, 4.0), share(20.0, hi)
     line = share(48.0, 52.0, (1.0, min(70.0, fs / 2))) if fs / 2 > 52 else np.zeros(len(low))
-    idx = {n.upper(): i for i, n in enumerate(model.names)}
     metrics, hints = [], []
     for k in range(model.k):
         w2 = model.mixing[:, k] ** 2
         tot = w2.sum() or 1.0
-        frontal = float(sum(w2[idx[n.upper()]] for n in FRONTAL if n.upper() in idx) / tot)
-        temporal = float(sum(w2[idx[n.upper()]] for n in TEMPORAL if n.upper() in idx) / tot)
+        frontal = float(sum(w2[i] for i, n in enumerate(model.names) if _in_region(n, FRONTAL)) / tot)
+        temporal = float(sum(w2[i] for i, n in enumerate(model.names) if _in_region(n, TEMPORAL)) / tot)
         m = dict(low=float(low[k]), high=float(high[k]), line=float(line[k]), frontal=frontal, temporal=temporal, kurtosis=float(model.kurtosis[k]), variance=float(model.variance[k]))
         if line[k] > 0.15:
             h = "疑似工频"

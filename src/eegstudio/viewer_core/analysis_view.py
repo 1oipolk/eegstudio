@@ -6,6 +6,7 @@ than 20 % of the span are left out of the average and reported.
 """
 from __future__ import annotations
 
+from ..pipeline.montage import split_pair
 from . import analysis as an
 from .display import apply_montage
 from .viewmodel import ViewModel
@@ -94,6 +95,9 @@ class Analyzer:
             if matrix is not None:
                 x = apply_montage(x, matrix)
             bad = self.bad_fraction(k, t0, t1)
+            if matrix is None and any(split_pair(n) for n in names):  # rows that are pairs: as bad as the worse of their two electrodes (the masks are the electrodes')
+                up = {c.upper(): v for c, v in bad.items()}
+                bad = {n: max(up.get(e.upper(), 0.0) for e in (split_pair(n) or (n,))) for n in names}
             if matrix is not None:  # a derived row is as bad as the worst channel that feeds it
                 bad = {n: max([bad.get(c, 0.0) for c, w in zip(base, matrix[i]) if w] or [0.0]) for i, n in enumerate(names)}
             side = an.analyse_side(k, src.label, x, src.fs, names, bad, channel, params)

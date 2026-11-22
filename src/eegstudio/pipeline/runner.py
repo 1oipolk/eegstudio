@@ -17,6 +17,7 @@ import numpy as np
 from .engine.channel_quality import ResidualChannelHandler, classify_rows, final_quality, intervals, raw_detector
 from .engine.quality import CausalQuality, initial_rows
 from .engine.signal import output_rate, split_design
+from .montage import output_names, pairing_of
 from .steps import Asr, Block, HpNotch, LpDecimate, MaskTracker, Reference, Repair, Step
 
 SNAPSHOTS = {"S1": "原始（质量掩码为叠加层）", "S2": "坏道置零/插值", "S3": "高通 + 陷波", "S4": "去伪迹 (ASR)", "S5": "重参考",
@@ -128,6 +129,12 @@ class Pipeline:
         problems = order_problems(self.order, bool(self.asr))
         if problems:
             raise ValueError("; ".join(problems))
+        self.pairing = pairing_of(config, self.names)  # bipolar: the S5 / S6 snapshots and the result are pairs of the electrodes (montage.py)
+        if self.pairing is not None:
+            if self.order != list(DEFAULT_ORDER):
+                raise ValueError("双极参考只能用默认的步骤顺序（参考在去伪迹之后）")
+            if not self.pairing.names:
+                raise ValueError("双极：给定的电极对没有一对能用（电极都不在记录里）")
         by_name = {"repair": self.repair, "hp_notch": self.hp, "asr": self.asr, "reref": self.reref}
         self.steps: list[Step] = [self.tracker] + [by_name[n] for n in self.order if by_name[n] is not None] + [self.lp]
         self.taps = {t: [] for t in taps}
@@ -140,7 +147,13 @@ class Pipeline:
     def describe(self) -> list[dict]:
         return [s.describe() for s in self.steps]
 
+    def tap_rows(self, key: str) -> int:
+        """How many rows the snapshot ``key`` has: the electrodes, or the pairs of a bipolar run from S5 on."""
+        return len(self.pairing.names) if self.pairing is not None and key in ("S5", "S6") else len(self.names)
+
     def _tap(self, key: str, x: np.ndarray) -> None:
+        if self.pairing is not None and key in ("S5", "S6"):
+            x = self.pairing.apply(x)
         if key in self.taps:
             self.taps[key].append(x.copy())
         if key in self.sinks:
@@ -182,14 +195,17 @@ class Pipeline:
 
     def snapshot(self, key: str) -> np.ndarray:
         parts = self.taps[key]
-        return np.concatenate(parts, axis=1) if parts else np.empty((len(self.names), 0))
+        return np.concatenate(parts, axis=1) if parts else np.empty((self.tap_rows(key), 0))
 
     def report(self) -> dict:
         counts = dict(interpolated=self.repair.counts["interpolated"], masked_placeholder=self.repair.counts["masked_placeholder"])
         if self.asr:
             counts.update(self.asr.counts)
         robust = dict(zip(self.names, (self.reref.excluded_samples / self.fs).tolist())) if self.reref.mode == "robust" else None
+        derivation = None if self.pairing is None else dict(self.pairing.to_json(), kind="bipolar", made="after the residual check, from the electrode signal",
+                                                            residual_check_on="electrodes", preset=self.cfg["processing"].get("bipolar_preset", "banana"))
         return dict(methods=self.cfg, seconds={k: v / self.fs for k, v in counts.items()}, actions=self.actions, robust_reference_excluded_seconds=robust,
+                    reference_derivation=derivation,
                     asr_masks=self.asr.masks if self.asr else [], filter_resets=self.filter_resets,
                     filter_settling_seconds=self.settling_seconds, causal=self.causal, steps=self.describe(),
                     processing_order="protect_" + "_".join(ORDER_WORDS[n] for n in self.order) + "_lowpass_decimate",
@@ -229,14 +245,20 @@ class Fitted:
     masks: list[dict]
     calibration: list[dict]
     asr: dict | None
+    output_names: list[str] | None = None  # the rows of the final signal when they are not the electrodes (the pairs of a bipolar run); None: ``names``
+
+    @property
+    def rows(self) -> list[str]:
+        """The rows of the stored final signal (a table that has no ``output_names`` yet says what its configuration makes)."""
+        return list(self.output_names or output_names(self.config, self.names))
 
     def to_json(self) -> dict:
-        return dict(names=self.names, fs=self.fs, config=self.config, masks=self.masks, calibration=self.calibration, asr=self.asr)
+        return dict(names=self.names, fs=self.fs, config=self.config, masks=self.masks, calibration=self.calibration, asr=self.asr, output_names=self.output_names)
 
     @classmethod
     def from_json(cls, d: dict) -> "Fitted":
         from .config import complete
-        return cls(d["names"], d["fs"], complete(d["config"]), d["masks"], d["calibration"], d["asr"])
+        return cls(d["names"], d["fs"], complete(d["config"]), d["masks"], d["calibration"], d["asr"], d.get("output_names"))  # (a result of before the pairs: the electrodes)
 
 
 @dataclass
@@ -282,7 +304,8 @@ def run_record(read, samples: int, fs: float, names: list[str], config: dict, *,
     stage = ResidualStage(names, config, protected, max(p["warmup_seconds"], settling) if protect_residual else 0.0, out_fs=output_rate(p, fs))
     factor = pipe.factor
     n_out = (samples + factor - 1) // factor
-    final = out if out is not None else np.empty((len(names), n_out), np.float32)
+    # a bipolar run works on electrodes to the end and makes the pairs from the finished signal (montage.py): the result is then written below
+    final = np.empty((len(names), n_out), np.float32) if pipe.pairing is not None or out is None else out
     pos = 0
     for a in range(0, samples, chunk):
         y = stage.process(pipe.process(read(a, min(samples, a + chunk))))
@@ -292,13 +315,20 @@ def run_record(read, samples: int, fs: float, names: list[str], config: dict, *,
             progress(0.4 + 0.6 * min(1.0, (a + chunk) / samples))
     if pos != n_out:
         raise RuntimeError(f"output length {pos} != expected {n_out}")
+    if pipe.pairing is not None:
+        pairs = pipe.pairing.apply(final).astype(np.float32)
+        if out is not None:
+            out[:] = pairs
+            pairs = out
+        final = pairs
     report = pipe.report()
     report["residual_handler_actions"] = stage.handler.actions
     duration = samples / fs
     warmup = max(p["warmup_seconds"], settling)
     classify_rows(stage.rows)  # as the legacy Stage 3 did before summarising: the warm-up rows have no severity yet
     masks, flags = final_quality(names, [], duration, qc.masks, stage.rows, dict(report, actions=report["actions"] + stage.handler.actions), warmup)
-    fitted = Fitted(list(names), fs, copy.deepcopy(config), qc.masks, qc.calibration, pipe.asr.fitted_state() if pipe.asr else None)
+    fitted = Fitted(list(names), fs, copy.deepcopy(config), qc.masks, qc.calibration, pipe.asr.fitted_state() if pipe.asr else None,
+                    list(pipe.pairing.names) if pipe.pairing is not None else None)
     res = RunResult(final, fitted, report, masks, flags, stage.rows)
     res.taps = {k: pipe.snapshot(k) for k in taps}  # type: ignore[attr-defined]
     return res

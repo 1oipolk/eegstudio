@@ -11,6 +11,7 @@ import copy
 import math
 from dataclasses import dataclass, field
 
+from . import montage as mt
 from .engine.signal import output_rate, split_design
 from .runner import DEFAULT_ORDER, order_problems
 
@@ -28,7 +29,7 @@ NOTCH_CHOICES = {"50 Hz": [50], "60 Hz": [60], "不陷波": []}
 class Param:
     key: str  # "section.name"
     label: str
-    kind: str  # float | int | bool | choice
+    kind: str  # float | int | bool | choice | pairs (a list of electrode pairs written as text)
     lo: float = 0.0
     hi: float = 0.0
     step: float = 0.0
@@ -36,7 +37,7 @@ class Param:
     choices: tuple = ()
     advanced: bool = False
     help: str = ""
-    when: tuple = ()  # (config key, value): shown only while that setting has this value (e.g. the robust reference's own parameters)
+    when: tuple = ()  # (config key, value) or several of them: shown only while every one of those settings has its value (e.g. the robust reference's own parameters)
 
 
 @dataclass(frozen=True)
@@ -81,7 +82,12 @@ CARDS: tuple[Card, ...] = (
         Param("repair.asr_max_fraction", "最大可重构比例", "float", 0.05, 0.6, 0.05, "", advanced=True),
     ), "用过去的干净数据校准；发作期大幅同步节律有被当成伪迹削掉的风险"),
     Card("reref", "⑤ 重参考", "S5", (), (
-        Param("processing.reference", "参考方式", "choice", choices=("preserve", "average", "robust"), help="preserve＝保留系统参考"),
+        Param("processing.reference", "参考方式", "choice", choices=("preserve", "average", "robust", "bipolar"),
+              help="preserve＝保留系统参考；bipolar＝输出电极对（在残余复检之后由电极信号派生，之前的步骤都在电极上做）"),
+        Param("processing.bipolar_preset", "双极：电极对", "choice", choices=mt.PRESET_KEYS, when=("processing.reference", "bipolar"),
+              help="默认按文献：双香蕉 18 对（epilepsy2bids）或 TCP 22 对（TUH、DINO-EEG，需要 A1/A2）；也可以自定义"),
+        Param("processing.bipolar_pairs", "双极：自定义的对", "pairs", when=(("processing.reference", "bipolar"), ("processing.bipolar_preset", "custom")),
+              help="写成 Fp1-F3，用逗号、空格或换行分开；前一个电极减后一个。缺电极的对会被丢弃并列出"),
         Param("processing.robust_window_seconds", "稳健参考：判定窗口", "float", 2, 60, 1, "s", when=("processing.reference", "robust")),
         Param("processing.robust_z", "稳健参考：z 阈值", "float", 2, 12, 0.5, "", when=("processing.reference", "robust")),
         Param("processing.robust_iterations", "稳健参考：迭代次数", "int", 1, 6, 1, "", when=("processing.reference", "robust")),
@@ -113,6 +119,8 @@ def get_value(cfg: dict, key: str):
         v = defaults()[section][name]
     if key == "processing.notch_hz":
         return next((label for label, hz in NOTCH_CHOICES.items() if hz == list(v)), "自定义")
+    if key == "processing.bipolar_pairs":
+        return ", ".join(v)  # (shown and edited as text)
     return v
 
 
@@ -128,6 +136,9 @@ def set_value(cfg: dict, key: str, value) -> None:
         v = int(round(float(value)))
     elif p.kind == "float":
         v = float(value)
+    elif p.kind == "pairs":
+        cfg[section][name] = mt.parse_pairs(value)  # raises ValueError with what is wrong
+        return
     else:
         if key == "processing.notch_hz":
             if value not in NOTCH_CHOICES:
@@ -200,11 +211,11 @@ def set_order(cfg: dict, label: str) -> None:
 
 
 def is_shown(cfg: dict, p: Param) -> bool:
-    """A parameter with a ``when`` condition is shown only while the setting it depends on has the given value."""
+    """A parameter with ``when`` conditions is shown only while the settings it depends on have the given values."""
     if not p.when:
         return True
-    key, value = p.when
-    return str(get_value(cfg, key)) == str(value)
+    conditions = (p.when,) if isinstance(p.when[0], str) else p.when
+    return all(str(get_value(cfg, key)) == str(value) for key, value in conditions)
 
 
 def card_values(cfg: dict, card: str) -> list[dict]:
@@ -220,8 +231,9 @@ class Issue:
     text: str
 
 
-def validate(cfg: dict, fs: float, samples: int | None = None, n_channels: int | None = None) -> list[Issue]:
-    """Hard errors (the engine would refuse or the numbers would be meaningless) and warnings (allowed, but worth a second look)."""
+def validate(cfg: dict, fs: float, samples: int | None = None, n_channels: int | None = None, names: list[str] | None = None) -> list[Issue]:
+    """Hard errors (the engine would refuse or the numbers would be meaningless) and warnings (allowed, but worth a second look). ``names``: the electrodes of the
+    record (what a bipolar table is checked against)."""
     out: list[Issue] = []
     p, r, q = cfg["processing"], cfg["repair"], cfg["quality"]
     try:
@@ -258,8 +270,10 @@ def validate(cfg: dict, fs: float, samples: int | None = None, n_channels: int |
             out.append(Issue("warning", "asr", f"重构阈值 {r['asr_cutoff']:g} σ 偏激进（常用 20 左右）"))
     if p["reference"] == "robust":
         out.append(Issue("info", "reref", "稳健参考为因果滑窗版；P0.5 在现有记录中未见坏公共参考，稳健与普通平均参考的下游结果相同"))
-    if p["reference"] != "preserve" and (n_channels or 99) < 8:
+    if p["reference"] in ("average", "robust") and (n_channels or 99) < 8:
         out.append(Issue("warning", "reref", "通道很少时平均参考不稳定"))
+    if p["reference"] == "bipolar":
+        out += _validate_bipolar(cfg, names)
     if order_of(cfg) != DEFAULT_ORDER:
         out.append(Issue("warning", "asr", "步骤顺序与旧引擎不同：请先在消融台比较，再用于正式处理"))
     if r["asr"] and not p.get("highpass_enabled", True):
@@ -272,6 +286,31 @@ def validate(cfg: dict, fs: float, samples: int | None = None, n_channels: int |
         out.append(Issue("warning", "repair", "“修复坏道”已关闭，插值选项不会起作用"))
     if p["highpass_hz"] > 1.0 and p.get("highpass_enabled", True):
         out.append(Issue("warning", "hp_notch", "高通高于 1 Hz 会削弱慢波和部分发作起始的慢成分"))
+    return out
+
+
+def _validate_bipolar(cfg: dict, names: list[str] | None) -> list[Issue]:
+    out: list[Issue] = []
+    if order_of(cfg) != DEFAULT_ORDER:
+        out.append(Issue("error", "reref", "双极参考只能用默认的步骤顺序（参考在去伪迹之后）"))
+    try:
+        pairs = mt.pairs_of(cfg["processing"])
+    except ValueError as e:
+        return out + [Issue("error", "reref", f"电极对写得不对：{e}")]
+    if not pairs:
+        return out + [Issue("error", "reref", "自定义的电极对是空的：写成 Fp1-F3，用逗号、空格或换行分开")]
+    out.append(Issue("info", "reref", "双极：坏道、插值、ASR 和残余复检都在电极上做，电极对在最后由电极信号派生（坏电极能归到电极、能按位置插值）；"
+                                      "一对的任一电极被掩码，这一对就被掩码"))
+    if names is not None:
+        pairing = mt.build(pairs, list(names))
+        if not pairing.names:
+            out.append(Issue("error", "reref", "给定的电极对没有一对能用：记录的电极里没有它们"))
+            return out
+        if pairing.dropped_pairs:
+            lacking = "；".join(f"{p}（缺 {'、'.join(m)}）" for p, m in pairing.dropped_pairs[:6]) + (f" 等 {len(pairing.dropped_pairs)} 对" if len(pairing.dropped_pairs) > 6 else "")
+            out.append(Issue("info", "reref", f"{len(pairing.dropped_pairs)} 对因缺电极被丢弃：{lacking}"))
+        if pairing.unused:
+            out.append(Issue("info", "reref", f"这些电极不在最终信号里（没有对用到它们）：{'、'.join(pairing.unused)}"))
     return out
 
 

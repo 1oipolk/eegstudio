@@ -926,6 +926,17 @@ class LabelBackend(QObject):
         if not self.records:
             self._changed("没有可扫描的记录")
             return
+        if self._source == "final":  # the final signal of a bipolar run is pairs: a model that builds its own reference from electrodes cannot read it
+            from ..detectors.base import result_rows
+            for r in self.records:
+                try:
+                    rows = result_rows(json.loads((Path(r["result"]) / "fitted.json").read_text(encoding="utf-8"))) if r.get("result") else []
+                except (OSError, ValueError, KeyError):
+                    rows = []
+                problem = registry.final_problem(self._detector, rows)
+                if problem:
+                    self._changed(f"{r['id']}：{problem}")
+                    return
         ok, why = registry.available(self._detector)
         if not ok:
             self._changed(f"{self._detector} 未安装（{why}）；见技术手册第 8 章")

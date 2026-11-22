@@ -63,6 +63,16 @@ class Detector:
         """Detections for the chunk [a, b) seconds. ``read(t0, t1, names) -> (channels, n)`` float64 uV at the record rate, NaN where a channel is masked."""
         raise NotImplementedError
 
+    def accepts_final(self, rows: list[str]) -> tuple[bool, str]:
+        """Can this model read the FINAL signal whose rows are ``rows``? Every model builds what it needs (a common average, TCP pairs) from the electrodes it names in
+        ``spec.channels``; a final signal that consists of bipolar pairs ("Fp1-F3") has none of them, and cannot be turned back into electrodes. (True, "") or (False, why)."""
+        have = {r.upper() for r in rows}
+        if any(c.upper() in have for c in self.spec.channels):
+            return True, ""
+        shown = "、".join(list(rows)[:3]) + ("…" if len(rows) > 3 else "")
+        return False, (f"最终信号的行是电极对（{shown}），{self.spec.name} 需要电极信号（{'、'.join(self.spec.channels[:3])}…）自己做参考："
+                       "请读“原始＋模型自己的预处理”")
+
     def run_curve(self, read, a: float, b: float) -> tuple[list[Detection], dict | None]:
         """``run`` plus, when the model has one, its continuous probability over [a, b): ``dict(t0=a, dt=seconds per value, v=[0..1 values])`` (max over each
         step, so a threshold line compares fairly). None: the model only gives boxes (the curve is then derived from the stored detections)."""
@@ -130,6 +140,12 @@ class BranchReader:
         return x
 
 
+def result_rows(fitted: dict) -> list[str]:
+    """The rows of the stored final signal of a result (its fitted.json as a dict)."""
+    from ..pipeline.montage import output_names
+    return list(fitted.get("output_names") or output_names(fitted["config"], fitted["names"]))
+
+
 class ResultReader:
     """The alternative input: the FINAL signal of a run (S7, ``processed.npy`` at the output rate, uV) with the final quality masks (hard -> NaN). The adapter still
     does its own resampling / montage / filtering on top of it; note that S7 is already band-limited (e.g. 40 Hz low-pass), which a model trained on wider data
@@ -148,7 +164,7 @@ class ResultReader:
             masks = json.loads(q.read_text(encoding="utf-8")).get("masks", []) if q.exists() else []
         self.result_dir = d
         self.sig = np.load(d / "processed.npy", mmap_mode="r")
-        self.names = list(fitted["names"])
+        self.names = result_rows(fitted)  # the rows of the stored signal: the electrodes, or the pairs of a bipolar run
         self.fs = float(output_rate(fitted["config"]["processing"], fitted["fs"]))
         self.samples = self.sig.shape[1]
         self.duration = self.samples / self.fs

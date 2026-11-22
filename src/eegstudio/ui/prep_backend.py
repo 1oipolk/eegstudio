@@ -8,9 +8,11 @@ from pathlib import Path
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, QTimer, pyqtProperty, pyqtSignal, pyqtSlot
 
 from ..pipeline import cards as cd
+from ..pipeline import montage as mt
 from ..pipeline.session import Cancelled, PrepSession
 
-CHOICE_LABELS = {"preserve": "保留系统参考", "average": "平均参考（健康通道）", "robust": "稳健平均参考（因果）"}
+CHOICE_LABELS = {"preserve": "保留系统参考", "average": "平均参考（健康通道）", "robust": "稳健平均参考（因果）", "bipolar": "双极（输出电极对）",
+                 **{k: v[0] for k, v in mt.PRESETS.items()}}
 STATE_TEXT = {"none": "尚无处理结果", "fresh": "结果与当前参数一致", "stale": "参数已修改，结果已过期（需重新运行）"}
 
 
@@ -114,7 +116,11 @@ class PrepBackend(QObject):
     def detect(self):
         d = self.detect_settings()
         from ..detectors import registry
-        return dict(d, detectors=list(registry.NAMES), detectorTexts=registry.display_names(), sources=[dict(id=k, name=v) for k, v in self.DETECT_SOURCES.items()],
+        try:
+            problem = registry.final_problem(d["detector"], self.session.final_rows())  # (a bipolar table: the final signal is pairs)
+        except Exception:  # pragma: no cover - defensive (a getter's data path)
+            problem = ""
+        return dict(d, finalProblem=problem, detectors=list(registry.NAMES), detectorTexts=registry.display_names(), sources=[dict(id=k, name=v) for k, v in self.DETECT_SOURCES.items()],
                     detectorIndex=list(registry.NAMES).index(d["detector"]) if d["detector"] in registry.NAMES else 0, sourceIndex=list(self.DETECT_SOURCES).index(d["source"])
                     if d["source"] in self.DETECT_SOURCES else 0)
 
@@ -129,6 +135,11 @@ class PrepBackend(QObject):
 
     @pyqtSlot()
     def scanNow(self):
+        d = self.detect
+        if d["source"] == "final" and d["finalProblem"]:
+            self._message = d["finalProblem"]
+            self.changed.emit()
+            return
         self.scanRequested.emit()
 
     def __init__(self, session: PrepSession, operator: str = ""):

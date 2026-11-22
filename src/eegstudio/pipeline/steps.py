@@ -220,7 +220,10 @@ class Asr(Step):
 class Reference(Step):
     name, label = "reref", "重参考"
 
-    """preserve | average (healthy channels) | robust.
+    """preserve | average (healthy channels) | robust | bipolar.
+
+    ``bipolar`` changes nothing here: the chain keeps working on electrodes (a fault belongs to an electrode, interpolation needs its position) and the pairs are made
+    from the finished signal (``Pipeline._tap`` for the S5 / S6 snapshots, ``run_record`` for the result; montage.py says why that is the same thing for S5 / S6).
 
     ``robust`` is a causal, PREP-style reference: once per second the trailing ``window_s`` seconds are used to find channels whose
     deviation is far above the others (robust z over channels, or flat), iterating "reference from the good channels -> re-judge the
@@ -231,7 +234,7 @@ class Reference(Step):
     name, label = "reref", "重参考"
 
     def __init__(self, mode: str, names, fs, actions: list | None = None, window_s: float = 10.0, z: float = 5.0, iterations: int = 3):
-        if mode not in ("preserve", "average", "robust"):
+        if mode not in ("preserve", "average", "robust", "bipolar"):
             raise ValueError(f"unsupported reference mode {mode!r}")
         self.mode, self.names, self.fs = mode, list(names), fs
         self.actions = actions if actions is not None else []

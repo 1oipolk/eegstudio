@@ -10,7 +10,7 @@ Item {
     readonly property string err: p.error
     readonly property int base: compact ? 46 : 30
     width: parent ? parent.width : 300
-    height: base + (err !== "" ? 16 : 0)
+    height: base + (p.kind === "pairs" ? 44 : 0) + (err !== "" ? 16 : 0)
 
     component CB: Button { font.pixelSize: 12; implicitHeight: 26; implicitWidth: 26; topPadding: 2; bottomPadding: 2; leftPadding: 2; rightPadding: 2 }
 
@@ -19,12 +19,20 @@ Item {
         ToolTip.visible: tip.hovered && p.help !== ""; ToolTip.text: p.help
         HoverHandler { id: tip } }
     Loader { x: row.compact ? 0 : 210; y: row.compact ? 18 : 2
-        sourceComponent: p.kind === "bool" ? boolEdit : p.kind === "choice" ? choiceEdit : numberEdit }
+        sourceComponent: p.kind === "bool" ? boolEdit : p.kind === "choice" ? choiceEdit : p.kind === "pairs" ? pairsEdit : numberEdit }
     Component { id: boolEdit
         CheckBox { objectName: "param_" + row.p.key; checked: row.p.value; onToggled: prep.setParam(row.p.key, checked) } }
     Component { id: choiceEdit
         ComboBox { objectName: "param_" + row.p.key; implicitWidth: row.compact ? Math.min(row.width, 220) : 190; implicitHeight: 26; font.pixelSize: 12; model: row.p.choiceLabels; currentIndex: row.p.currentIndex
             onActivated: prep.setParam(row.p.key, row.p.choices[currentIndex]) } }
+    // a list of electrode pairs as text ("Fp1-F3, F3-C3"): applied when the field is left or Ctrl+Enter is pressed
+    Component { id: pairsEdit
+        ScrollView { width: row.compact ? row.width : Math.max(row.width - 215, 240); height: 40
+            TextArea { id: pairsText; objectName: "param_" + row.p.key; font.pixelSize: 12; wrapMode: TextArea.Wrap; selectByMouse: true; text: row.p.value
+                placeholderText: "Fp1-F3, F3-C3 …"
+                background: Rectangle { color: "white"; border.color: row.err !== "" ? "#d0364a" : "#9fb0bf"; radius: 2 }
+                onEditingFinished: { prep.setParam(row.p.key, text); text = row.p.value }
+                Keys.onPressed: (e) => { if ((e.key === Qt.Key_Return || e.key === Qt.Key_Enter) && (e.modifiers & Qt.ControlModifier)) { prep.setParam(row.p.key, text); e.accepted = true } } } } }
     Component { id: numberEdit
         Row { spacing: 4
             CB { text: "−"; onClicked: prep.setParam(row.p.key, row.p.value - row.p.step) }
@@ -33,5 +41,5 @@ Item {
                 background: Rectangle { color: "white"; border.color: row.err !== "" ? "#d0364a" : "#9fb0bf"; radius: 2 }
                 onEditingFinished: { prep.setParam(row.p.key, text); text = Number(row.p.value).toString() } }
             CB { text: "＋"; onClicked: prep.setParam(row.p.key, row.p.value + row.p.step) } } }
-    Text { visible: row.err !== ""; x: row.compact ? 0 : 210; y: row.base; width: row.width - (row.compact ? 0 : 210); font.pixelSize: 10; color: "#d0364a"; wrapMode: Text.WordWrap; text: row.err }
+    Text { visible: row.err !== ""; x: row.compact ? 0 : 210; y: row.base + (p.kind === "pairs" ? 44 : 0); width: row.width - (row.compact ? 0 : 210); font.pixelSize: 10; color: "#d0364a"; wrapMode: Text.WordWrap; text: row.err }
 }

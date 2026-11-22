@@ -119,3 +119,19 @@ def test_topography_picture():
     top, bottom = img[5:10, 14:26].reshape(-1, 3).mean(axis=0), img[28:34, 14:26].reshape(-1, 3).mean(axis=0)
     assert top[1] < bottom[1] - 25 and top[0] >= top[2]  # saturated red at the front, nearly white at the back
     assert (img[0, 0] == 235).all()  # outside the head
+
+
+def test_hints_and_regions_work_on_rows_that_are_bipolar_pairs():
+    """The same three sources seen through the double banana: a pair belongs to a region when either of its electrodes does, so the blink is still frontal."""
+    from eegstudio.viewer_core.display import montage_matrix
+    assert ic._in_region("F3", ic.FRONTAL) and not ic._in_region("C3", ic.FRONTAL) and ic._in_region("Fp1-F3", ic.FRONTAL) and ic._in_region("F7-T3", ic.TEMPORAL)
+    assert not ic._in_region("C3-P3", ic.FRONTAL) and not ic._in_region("C3-P3", ic.TEMPORAL) and ic._in_region("t3-t5", ic.TEMPORAL)  # (case does not matter)
+    x, src, _ = mixture(seed=2)
+    names, matrix = montage_matrix("bipolar", CH)
+    pairs = apply_montage(x, matrix).astype(np.float64)
+    m = ic.fit_ica(pairs, FS, list(names), seed=0)
+    act = m.unmix @ (pairs - pairs.mean(axis=1, keepdims=True))
+    kind = {s: m.hints[max(range(m.k), key=lambda k: abs(np.corrcoef(act[k], src[s])[0, 1]))] for s in range(3)}
+    assert kind[1] == "疑似眼动" and kind[2] == "疑似肌电", kind  # (the alpha is whatever the spectrum says: pairs of the occipital chain cancel much of it)
+    img = ic.topo_rgb(m.mixing[:, 0], list(names))  # pairs have no position: a grey picture, not an error
+    assert img.shape == (44, 44, 3) and (img == 235).all()

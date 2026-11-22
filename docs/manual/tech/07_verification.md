@@ -14,6 +14,10 @@
 | `test_channels.py`、`test_extract.py`、`test_raw_npz.py`、`test_legacy_package.py` | 通道分类、提取与核验、旧 NPZ 包 |
 | `test_import_backend.py`、`test_project.py`、`test_project_backend.py` | 导入页流程、工作文件夹、批处理、记录表 |
 | `test_pipeline_golden.py` | 与旧引擎逐位一致 |
+| `test_bipolar_engine.py` | 双极：预设与自定义对的解析、缺电极的对被丢弃、掩码的派生；同一份数据下 S5/S6/最终信号逐位等于“对矩阵 × 保留参考的信号”（含 ASR、插值、残余保护）；报告与 `Fitted` 的行；预览与阶段 |
+| `test_bipolar_flow.py` | 卡片按参考显示参数、对的文字编辑与校验、参考之前的签名不变；会话的运行、阶段包络的行数、过期判断；S8 读最终信号的拦截（预处理页、判读页、模型）；时间线状态（含旧结果的丢弃）和导出（EDF 通道名、掩码、`export.json`） |
+| `test_reference_views.py` | 参考状态与可选导联的规则；左右两窗行数不同；导联被拒绝与改回原样；叠加/差值拒绝不同行；分析、ICA 与时间线拼接 |
+| `test_qml_compile.py` | 所有 QML 文件在 `offscreen` 平台上编译通过（不开窗口；`tools/qml_check.py`） |
 | `test_pipeline_order.py`、`test_toggles.py`、`test_pipeline_extra.py` | 步骤顺序规则、可去掉的步骤、稳健参考、整条流水线的因果性、保存的结果 |
 | `test_session.py`、`test_workbench.py`、`test_step_run.py`、`test_group.py` | 存下的质量检测与 ASR 校准、逐步确认与失效、运行到此步（流式金字塔＝整段金字塔）、整个文件夹一起处理 |
 | `test_cards_checks.py`、`test_prep_backend.py`、`test_ablation.py` | 步骤卡片与参数校验、检查项、预处理页后端、消融台 |

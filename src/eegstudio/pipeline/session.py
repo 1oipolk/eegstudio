@@ -27,6 +27,7 @@ from .config import complete, make_config
 from ..viewer_core import quality_view as qv
 from ..viewer_core.envelope import StreamingEnvelope
 from ..viewer_core.source import save_stage
+from .montage import pairing_of
 from .runner import DEFAULT_ORDER, TAP_KEYS, Fitted, QcFit, adc_limits, fit_asr, fit_qc, run_record, run_to_step, save_result
 
 STAGE_BLOCK_IN, STAGE_BLOCK_OUT = 128, 64  # samples per block of the first level of a stored stage (input rate / output rate)
@@ -100,7 +101,7 @@ class PrepSession:
         loaded = params.read_params(path)
         trial, ignored = params.merged(self.cfg, loaded)
         trial["processing"]["channels"] = list(self.names)
-        errors = [i.text for i in cards.validate(trial, self.fs, self.record.samples, len(self.names)) if i.level == "error"]
+        errors = [i.text for i in cards.validate(trial, self.fs, self.record.samples, len(self.names), self.names) if i.level == "error"]
         return trial, ignored, ("；".join(dict.fromkeys(errors)) if errors else "")
 
     def import_params(self, path) -> dict:
@@ -117,7 +118,15 @@ class PrepSession:
         return dict(error="", changed=changed, ignored=ignored)
 
     def issues(self) -> list[cards.Issue]:
-        return cards.validate(self.cfg, self.fs, self.record.samples, len(self.names))
+        return cards.validate(self.cfg, self.fs, self.record.samples, len(self.names), self.names)
+
+    def final_rows(self) -> list[str]:
+        """The rows the final signal of the current table will have: the electrodes, or the pairs of a bipolar table."""
+        from .montage import output_names
+        try:
+            return output_names(self.cfg, self.names)
+        except ValueError:  # (a custom list that does not parse: the card says so)
+            return list(self.names)
 
     # ------------------------------------------------------------------ result
     @property
@@ -267,7 +276,8 @@ class PrepSession:
         out = {}
         for c in self.exec_cards():
             k = self.stage_key(c)
-            out[k] = StreamingEnvelope(len(self.names), STAGE_BLOCK_OUT if k == "S6" else STAGE_BLOCK_IN)
+            pairing = pairing_of(self.cfg, self.names) if k in ("S5", "S6") else None  # (a bipolar run: these stages are pairs)
+            out[k] = StreamingEnvelope(len(pairing.names) if pairing is not None else len(self.names), STAGE_BLOCK_OUT if k == "S6" else STAGE_BLOCK_IN)
             if c == upto_card:
                 break
         return out

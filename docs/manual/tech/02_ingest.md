@@ -311,7 +311,7 @@ CMT 时间是钟面时刻，不是记录内秒数；换算在显示时做：`lab
 - `read_uv(...)`：float32，`digital × uv_per_count`；有一个通道没有增益就拒绝（`:63-71`）；
 - `doctor_events`、`seeg_registry` 属性每次从文件读（`:40-46`）。
 
-窗口在还没打开记录时，会在工作文件夹里放一个 `.placeholder` 记录（19 导、250 Hz、1 分钟全零，格式相同），让各页面有东西可绑定（`src/eegstudio/ui/app.py:160-175`）。
+窗口在还没打开记录时，会在工作文件夹里放一个 `.placeholder` 记录（19 导、250 Hz、1 分钟全零，格式相同），让各页面有东西可绑定（`src/eegstudio/ui/app.py:162-177`）。
 
 ### 2.7 旧格式：`raw_adc_npz_v1` 与旧原始包
 
@@ -325,7 +325,7 @@ CMT 时间是钟面时刻，不是记录内秒数；换算在显示时做：`lab
 
 ### 2.8 工作文件夹
 
-一个工作文件夹（`--work`）就是一个项目。`Project(records_dir, work_root)`（`src/eegstudio/project.py:61-73`）；窗口切换工作文件夹时用 `Project.for_workspace(work)`：记录文件夹取 `project.json` 里的 `records`，没有就是 `<work>/records`（`src/eegstudio/project.py:75-87`；命令 `app` 不给记录目录时也一样，`src/eegstudio/cli.py:204`）。典型布局：
+一个工作文件夹（`--work`）就是一个项目。`Project(records_dir, work_root)`（`src/eegstudio/project.py:61-73`）；窗口切换工作文件夹时用 `Project.for_workspace(work)`：记录文件夹取 `project.json` 里的 `records`，没有就是 `<work>/records`（`src/eegstudio/project.py:75-87`；命令 `app` 不给记录目录时也一样，`src/eegstudio/cli.py:221`）。典型布局：
 
 ```
 <work>/
@@ -347,15 +347,15 @@ CMT 时间是钟面时刻，不是记录内秒数；换算在显示时做：`lab
 - `project.json`：`{"records": 记录文件夹路径, "profiles": {...}}`（`src/eegstudio/project.py:89-90`）。第一次创建时写入默认 profile：`eeg_only` 和 `seeg_with_scalp` 都是空字典（`src/eegstudio/project.py:24`、`:67-72`）。
 - **类型 profile**：扁平参数键 → 值（如 `{"processing.reference": "robust"}`），只用于**新建**的工作目录，即该记录还没有 `config.json` 时；有人改过参数的工作目录永远不会被 profile 覆盖（`src/eegstudio/project.py:172-186`）。目前没有证据表明两类记录需要不同默认值，所以默认留空，机制已在（`docs/p9_findings.md` §3）。profile 目前只能改文件，没有界面（`docs/p10_findings.md` §6）。
 - **记录列表** `Project.entries()`（`src/eegstudio/project.py:93-119`）：只收记录文件夹下有 `done.json` 和 `meta.json`、`kind` 正确的子目录（`.partial` 和 `ingest_manifest.json` 自然被跳过）；每条 `Entry` 有 id、路径、类型、采样率、小时数、通道数、开始时间、`patient_key`、是否有 A1 和 A2、sEEG 触点数、LOG 里像发作起点的行数、LOG 行数（`:27-44`）；按（`patient_key`、开始时间、id）排序。
-- **每条记录的工作目录** `work_dir(id)` = `<work>/<id>`（单记录模式下是一个固定目录，`src/eegstudio/project.py:131-132`）。里面是预处理页用的同一套文件：`config.json`（参数表）、`checks.json`（检查项确认）、`current.json`（当前结果指针）、`results/<运行号>/`（`fitted.json`、`processed.npy`、`stages/` 等）、`qc_overrides.json`、`work/`（质量检查、ASR 校准等中间状态）、`labels/labels.json`（见 `src/eegstudio/pipeline/session.py:50-66`、`:125-134`、`:231-247`、`:347`，`src/eegstudio/project.py:47-58`；详见第 3、4、6 章）。所以批量处理做的事和在页面里点“运行”完全一样，随时可以单独打开某条记录（`src/eegstudio/project.py:3-4`）。
-- `group/`：`GroupSession` 把一个工作文件夹里所有可处理的记录当作一个整体（共用一张参数表、一起预览和处理）时的目录（`src/eegstudio/pipeline/group.py:64`），里面有组级步骤确认 `steps.json`（`:349`、`:368`）和查看器缓存 `viewer_cache/`（`src/eegstudio/ui/app.py:278`）。详见第 3 章。
+- **每条记录的工作目录** `work_dir(id)` = `<work>/<id>`（单记录模式下是一个固定目录，`src/eegstudio/project.py:131-132`）。里面是预处理页用的同一套文件：`config.json`（参数表）、`checks.json`（检查项确认）、`current.json`（当前结果指针）、`results/<运行号>/`（`fitted.json`、`processed.npy`、`stages/` 等）、`qc_overrides.json`、`work/`（质量检查、ASR 校准等中间状态）、`labels/labels.json`（见 `src/eegstudio/pipeline/session.py:51-67`、`:134-143`、`:240-256`、`:357`，`src/eegstudio/project.py:47-58`；详见第 3、4、6 章）。所以批量处理做的事和在页面里点“运行”完全一样，随时可以单独打开某条记录（`src/eegstudio/project.py:3-4`）。
+- `group/`：`GroupSession` 把一个工作文件夹里所有可处理的记录当作一个整体（共用一张参数表、一起预览和处理）时的目录（`src/eegstudio/pipeline/group.py:64`），里面有组级步骤确认 `steps.json`（`:353`、`:372`）和查看器缓存 `viewer_cache/`（`src/eegstudio/ui/app.py:280`）。详见第 3 章。
 - **批处理** `batch_process`（`src/eegstudio/project.py:211-247`）：默认处理所有可处理记录（`eeg_only`、`seeg_with_scalp`，可按类型或 id 筛选）；结果已是最新的跳过（`--force` 强制重做）；每处理完一条就重写一次 `batch_report.json`，可以中断后重跑；一条失败只记 `error`，不影响其余（`process_one`，`:190-208`）；`jobs > 1` 时用 `ProcessPoolExecutor` 多进程并行。`seeg_only` 记录列出，但跳过，理由是“没有头皮导联（仅 sEEG）”（`:197-198`）。上一次批处理的错误会显示在记录表的状态里（`:148-158`）。
 
 注意：记录工作目录 `<work>/<id>` 和 `records/`、`import/`、`group/` 在同一层，代码没有防止某个记录 id 恰好叫 `records`、`import` 或 `group`。NK 文件名（如 `DC…`、`DT…` 开头的 8 位）一般不会这样，但这一点没有检查。
 
 ### 2.9 命令行
 
-入口是 `eegstudio = eegstudio.cli:main`（`pyproject.toml`）。与接入相关的子命令（`src/eegstudio/cli.py:244-263`、`:291-304`）：
+入口是 `eegstudio = eegstudio.cli:main`（`pyproject.toml`）。与接入相关的子命令（`src/eegstudio/cli.py:261-280`、`:310-323`）：
 
 ```
 eegstudio ingest-survey <NKT文件夹> --out plan.json
@@ -374,8 +374,8 @@ eegstudio batch <work>/records --work <work> --jobs 3
 | `ingest-confirm` | `--by` 必填；`--layout` 可重复，确认指定布局（可带 `--include-aux`，可重复）；或 `--all-defaults` 显式接受所有未确认布局的自动建议；两者都不给时退出码 2 | `src/eegstudio/cli.py:24-38` |
 | `ingest-extract` | 调用 `extract_batch`；`--only` 限定 id；`--no-verify` 跳过逐点核验；有失败时退出码 1 | `src/eegstudio/cli.py:41-57` |
 | `ingest-legacy` | 打印旧原始包的记录数、时长、起点和已审核事件数 | `src/eegstudio/cli.py:60-65` |
-| `project` | 列出记录及处理状态；`--type` 过滤 | `src/eegstudio/cli.py:146-157` |
-| `batch` | 批量处理；`--type`、`--ids`、`--force`、`--jobs`、`--params`（所有记录用同一份参数文件）；有失败时退出码 1 | `src/eegstudio/cli.py:160-173` |
+| `project` | 列出记录及处理状态；`--type` 过滤 | `src/eegstudio/cli.py:163-174` |
+| `batch` | 批量处理；`--type`、`--ids`、`--force`、`--jobs`、`--params`（所有记录用同一份参数文件）；有失败时退出码 1 | `src/eegstudio/cli.py:177-190` |
 
 命令行写计划的位置由 `--out` 决定；要让窗口看到同一个计划，就放在 `<work>/import/plan.json`。
 

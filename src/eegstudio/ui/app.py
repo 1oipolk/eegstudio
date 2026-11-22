@@ -16,6 +16,7 @@ from ..labels.rules import markers_from_log
 from ..pipeline.engine.signal import output_rate
 from ..pipeline.runner import DEFAULT_ORDER, SNAPSHOTS, TAP_KEYS, Fitted
 from ..viewer_core.quality_view import load_overrides, load_quality
+from ..viewer_core.reference import snapshot_reference
 from ..viewer_core.source import ArraySource, ReaderSource, StagedSource, StepSource
 from ..viewer_core.timeline import Timeline
 from ..viewer_core.viewmodel import LabelItem, ViewModel
@@ -74,7 +75,8 @@ def build_state(record: ScalpRecord, processed: str | Path, cache_dir: str | Pat
     kept = processed / "stages"  # a run keeps the envelope of every stage with its result
     sources = _step_sources(record, fitted, cache_dir, raw if raw and "S1" in raw else None, {p.stem: p for p in kept.glob("*.npz")} if kept.exists() else None)
     out_fs = output_rate(fitted.config["processing"], fitted.fs)
-    sources["S7"] = ArraySource("S7", SNAPSHOTS["S7"], names, out_fs, np.load(processed / "processed.npy", mmap_mode="r"), first_block=16, cache=processed / "pyramid.npz")
+    sources["S7"] = ArraySource("S7", SNAPSHOTS["S7"], fitted.rows, out_fs, np.load(processed / "processed.npy", mmap_mode="r"), first_block=16, cache=processed / "pyramid.npz",
+                                reference=snapshot_reference("S7", fitted.config))  # (the pairs of a bipolar run, else the electrodes)
     if labels is None:
         labels = doctor_flags(record.doctor_events["log"])
     vm = ViewModel(sources, names, record.samples / record.fs, masks_raw=fitted.masks, masks_final=quality["masks"], flags_final=quality["flags"],

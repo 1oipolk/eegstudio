@@ -34,6 +34,6 @@ def make_config(channels: list[str], **sections) -> dict:
                 raise KeyError(f"unknown parameter {section}.{key}")
             cfg[section][key] = value
     p = cfg["processing"]
-    if p["reference"] not in ("preserve", "average", "robust"):
-        raise ValueError("reference must be preserve, average or robust (linked_ears of the legacy software is not ported)")
+    if p["reference"] not in ("preserve", "average", "robust", "bipolar"):
+        raise ValueError("reference must be preserve, average, robust or bipolar (linked_ears of the legacy software is not ported)")
     return cfg
