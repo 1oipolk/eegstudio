@@ -310,6 +310,9 @@ class TimelineSource(SignalSource):
             if src is not None and seg.end > t0 and seg.offset < t1:
                 yield seg, src, max(t0, seg.offset) - seg.offset, min(t1, seg.end) - seg.offset
 
+    def has_data(self, t0, t1):
+        return any(True for _ in self._overlap(t0, t1))
+
     def pyramid_for(self, t0, t1):
         return all(src.pyramid_for(a, a + (t1 - t0)) for _, src, a, b in self._overlap(t0, t1))  # (the length of the whole view decides, not the sliver of it inside one record)
 

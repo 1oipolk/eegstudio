@@ -652,6 +652,9 @@ class ViewModel:
             mixed = len({tuple(self.base_names(s)) for s in srcs}) > 1  # two stages whose rows differ (electrodes | pairs) cannot be laid over or subtracted
             if mixed:
                 notice = "这两个阶段的通道不同（电极 / 电极对）：不能叠加或相减，请用左右分屏分别看"
+            if not notice and not srcs[0].has_data(t0, t1) and any(sg.end > t0 and sg.offset < t1 for sg in self.timeline.segments):
+                # a view over records that have no result of this stage (not processed yet, or the result is in another reference than the other records')
+                notice = f"{srcs[0].label}：这段时间的记录还没有这个阶段的结果（没处理，或结果的参考与其他记录不同，需要重新运行）"
             layers, rect_masks = [], []
             bad_spans = self._bad_spans(self._mask_source(srcs[0].key), vp, width)
             if not mixed and not (notice and (diff or any(not s.pyramid_for(t0, t1) for s in srcs))):

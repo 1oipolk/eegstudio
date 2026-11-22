@@ -66,6 +66,10 @@ class SignalSource:
     def prepare(self, t0: float, t1: float) -> None:
         return None
 
+    def has_data(self, t0: float, t1: float) -> bool:
+        """Does this source have anything for [t0, t1)? (A stage that is stitched from several records may lack some of them.)"""
+        return True
+
     def pyramid_for(self, t0: float, t1: float) -> bool:
         """Can [t0, t1) be drawn from an envelope (at once, any length)? Otherwise it needs real samples (computed on demand, a short span only)."""
         return self.uses_pyramid

@@ -207,3 +207,10 @@ def test_a_timeline_source_of_pairs_takes_the_pairs_every_record_has_and_drops_s
     m = ViewModel({"S0": ArraySource("S0", "原始", CH, FS, np.tile(x, (1, 3))), "S5": src}, CH, t.total, timeline=t)
     m.set_step(1, "S5")
     assert m.render(300, 400).panes[1].rows == src.names
+    m.jump_to(t.segments[0].offset + 30.0, span=10.0)
+    assert m.render(300, 400).panes[1].notice == ""  # a record that has the stage: nothing to say
+    m.jump_to(t.segments[2].offset + 30.0, span=10.0)  # the stale record: the pane is empty, and says why
+    pane = m.render(300, 400).panes[1]
+    assert "还没有这个阶段的结果" in pane.notice and "参考" in pane.notice
+    m.jump_to(t.segments[1].offset + 50.0, span=30.0)  # a view across the end of B (has it) into C (has not): the part that exists is shown, no notice
+    assert m.render(300, 400).panes[1].notice == ""
