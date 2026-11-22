@@ -16,6 +16,7 @@ import numpy as np
 from ..pipeline.engine.signal import output_rate
 from ..pipeline.runner import SNAPSHOTS, Fitted, preview
 from .envelope import MinMaxPyramid
+from .reference import SYSTEM, snapshot_reference
 
 MAX_STEP_WINDOW_S = 330.0  # the viewer limits sample views to 300 s; the rest absorbs the 10 s filter margins
 
@@ -49,6 +50,7 @@ class SignalSource:
     duration: float
     max_window_s: float | None = None  # None: envelope works for any span
     uses_pyramid = True
+    reference = SYSTEM  # the reference of the rows (reference.py): system | average | robust | bipolar (then ``names`` are electrode pairs)
 
     def envelope(self, t0: float, t1: float, px: int) -> tuple[np.ndarray, np.ndarray]:  # pragma: no cover - interface
         raise NotImplementedError
@@ -97,8 +99,10 @@ def _pad_window(arr: np.ndarray, start_sample: int, n: int, total: int) -> np.nd
 class ArraySource(SignalSource):
     """In-memory or memory-mapped float array (channels, samples) with its own pyramid; used for the stored final result and in tests."""
 
-    def __init__(self, key: str, label: str, names: list[str], fs: float, data: np.ndarray, first_block: int = 1, cache: str | Path | None = None):
+    def __init__(self, key: str, label: str, names: list[str], fs: float, data: np.ndarray, first_block: int = 1, cache: str | Path | None = None,
+                 reference: str = SYSTEM):
         self.key, self.label, self.names, self.fs = key, label, list(names), float(fs)
+        self.reference = reference
         self.data = data
         self.duration = data.shape[1] / fs
         levels = load_levels(cache)  # the pyramid of a stored result is computed once (seconds per hour of recording), not at every opening
@@ -206,6 +210,7 @@ class StepSource(SignalSource):
             raise ValueError(f"{key} is not a computable step snapshot")
         self.key, self.label = key, SNAPSHOTS[key]
         self.read, self.samples, self.fitted = read, samples, fitted
+        self.reference = snapshot_reference(key, fitted.config)
         self.names = list(fitted.names)
         self.fs = float(fitted.fs) if key != "S6" else float(output_rate(fitted.config["processing"], fitted.fs))
         self.duration = samples / fitted.fs

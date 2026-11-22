@@ -464,18 +464,18 @@ def apply_overrides(masks: list[dict], overrides: list[QcOverride]) -> list[dict
 
 界面上的几种操作都由这两种原子决定组成（`src/eegstudio/ui/viewer_backend.py`）：
 
-- “不是坏段”（单条）：一条 `dismiss`，`status` 取被点那条掩码的状态（`viewer_backend.py:1081-1090`）。界面设定状态，是为了撤一条 `invalid` 时不会顺带删掉 `unknown` 的处理状态（`quality_view.py:180`）。
-- “不是坏段”（坏道清单的一整段）：这段里每条成员掩码各记一条 `dismiss`，可以逐条撤销（`viewer_backend.py:1092-1106`）。
-- “标为坏段”：框选或标起止定出时间段，对选中的一个、几个或全部（`"*"`）通道各记一条 `add`（`viewer_backend.py:1108-1122`；`docs/p16_findings.md` §3）。
-- “调整坏段”：对原段的每条成员记 `dismiss`（旧范围），再对同样的通道在新范围上记 `add`（`viewer_backend.py:468-490`）。
-- 撤销：删掉列表中的第 i 条决定，再从原始掩码重新计算（`viewer_backend.py:1075-1079`、`viewer_backend.py:1055-1062`）。
+- “不是坏段”（单条）：一条 `dismiss`，`status` 取被点那条掩码的状态（`viewer_backend.py:1089-1098`）。界面设定状态，是为了撤一条 `invalid` 时不会顺带删掉 `unknown` 的处理状态（`quality_view.py:180`）。
+- “不是坏段”（坏道清单的一整段）：这段里每条成员掩码各记一条 `dismiss`，可以逐条撤销（`viewer_backend.py:1100-1114`）。
+- “标为坏段”：框选或标起止定出时间段，对选中的一个、几个或全部（`"*"`）通道各记一条 `add`（`viewer_backend.py:1116-1130`；`docs/p16_findings.md` §3）。
+- “调整坏段”：对原段的每条成员记 `dismiss`（旧范围），再对同样的通道在新范围上记 `add`（`viewer_backend.py:470-492`）。
+- 撤销：删掉列表中的第 i 条决定，再从原始掩码重新计算（`viewer_backend.py:1083-1087`、`viewer_backend.py:1063-1070`）。
 
 #### 3.7.2 `apply_overrides` 的语义（`quality_view.py:206-240`）
 
 - 按通道分组，**按决定的先后顺序**依次应用。后一条可以抵消前一条：先撤后加等于重新标坏；手工加的段状态是 `invalid`，所以后面也能被撤掉。
 - `dismiss` 只作用于这个通道上状态属于 `HARD = ("invalid", "unknown")`（`quality_view.py:18`）的掩码；指定了 `status` 时只作用于这一状态。被覆盖的时间范围从这些掩码里精确扣掉，部分重叠的掩码会被切开（`_subtract`，`quality_view.py:193-203`）。`suspect` 和 `reconstructed` 不能撤。
 - `add` 追加一条 `{reason: "manual", status: "invalid"}` 的掩码。
-- 最后按“通道 + 状态”把重叠或首尾相接的区间合并，原因取并集，按 `(start, channel)` 排序（`quality_view.py:225-240`）。查看器载入时先用空决定列表调一次，把逐秒的小段并成连续段（`viewer_backend.py:95`）。
+- 最后按“通道 + 状态”把重叠或首尾相接的区间合并，原因取并集，按 `(start, channel)` 排序（`quality_view.py:225-240`）。查看器载入时先用空决定列表调一次，把逐秒的小段并成连续段（`viewer_backend.py:96`）。
 
 #### 3.7.3 决定怎样进入流水线（从 S2 起生效）
 
@@ -487,7 +487,7 @@ def apply_overrides(masks: list[dict], overrides: list[QcOverride]) -> list[dict
 
 #### 3.7.4 查看器里的坏道清单：`bad_groups` 并集
 
-`bad_groups`（`quality_view.py:130-149`）把**所有通道**的 `invalid` 掩码合成一张按时间排序的列表：起点不晚于当前段终点加 `gap`（默认 1 s）的掩码并进同一段，不区分通道。每段带 `start`、`end`、`duration`、`channels`（排好序的通道集合）、`reasons`（原因并集）、`members`（成员掩码，用于整段撤掉）、`id`（第一个成员的 `mask_id` 加成员数）。界面用它做“坏道”页签的清单（`viewer_backend.py:534-546`），只取 `invalid`：预热和恢复属于处理状态，不需要人来决定（`viewer_backend.py:550`）。`docs/p16_findings.md` §1 在 23 个记录的测试项目上统计过：每通道每段 5019 行，合并后 331 段，最宽的一段跨 19 个通道。标签色带的“坏道”泳道用的是 `union_spans`，按状态分别以 `gap=0` 求并集（`quality_view.py:152-158`）。
+`bad_groups`（`quality_view.py:130-149`）把**所有通道**的 `invalid` 掩码合成一张按时间排序的列表：起点不晚于当前段终点加 `gap`（默认 1 s）的掩码并进同一段，不区分通道。每段带 `start`、`end`、`duration`、`channels`（排好序的通道集合）、`reasons`（原因并集）、`members`（成员掩码，用于整段撤掉）、`id`（第一个成员的 `mask_id` 加成员数）。界面用它做“坏道”页签的清单（`viewer_backend.py:536-548`），只取 `invalid`：预热和恢复属于处理状态，不需要人来决定（`viewer_backend.py:552`）。`docs/p16_findings.md` §1 在 23 个记录的测试项目上统计过：每通道每段 5019 行，合并后 331 段，最宽的一段跨 19 个通道。标签色带的“坏道”泳道用的是 `union_spans`，按状态分别以 `gap=0` 求并集（`quality_view.py:152-158`）。
 
 ### 3.8 由掩码算出的人工检查项
 

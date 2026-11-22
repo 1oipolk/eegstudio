@@ -79,7 +79,7 @@ Rectangle {
             Row { anchors.right: parent.right; anchors.rightMargin: 4; anchors.verticalCenter: parent.verticalCenter; spacing: 4
                 visible: backend.mode === "split" || backend.mode === "single" || index === 0
                 CL { text: "导联"; font.pixelSize: 10; color: "#41546a"; anchors.verticalCenter: parent.verticalCenter }
-                PaneCC { objectName: "paneMontage_" + pane.index; implicitWidth: 124; model: backend.montageNames
+                PaneCC { objectName: "paneMontage_" + pane.index; implicitWidth: 124; model: pane.info ? pane.info.montageChoices : backend.montageNames
                     currentIndex: pane.info ? pane.info.montageIndex : 0; onActivated: backend.setPaneMontage(pane.index, currentText) }
                 CL { text: "滤波"; font.pixelSize: 10; color: "#41546a"; anchors.verticalCenter: parent.verticalCenter }
                 PaneCC { objectName: "paneFilter_" + pane.index; implicitWidth: 138; model: backend.filterNames

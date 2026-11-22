@@ -39,7 +39,7 @@ def test_ica_montages_need_a_model(tmp_path):
     with pytest.raises(ValueError, match="ICA"):
         an.vm.set_montage("ica")
     an.viewer.setMontage("ICA 成分（回顾性）")  # through the slot: a message, not an exception
-    assert "ICA" in an.viewer._status and an.vm.montage == "as_recorded"
+    assert "ICA" in an.viewer._note and an.vm.montage == "as_recorded"  # (said after the status line; the status line itself is rebuilt at every frame)
     assert an.ica["fitted"] is False and "不保存" in an.ica["message"]
 
 

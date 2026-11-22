@@ -91,6 +91,7 @@ class ViewerBackend(QObject):
         self._overview: dict = {}
         self._bad: list = []
         self._status = ""
+        self._note = ""  # said after the status line until the next change of stage / montage (the status line itself is rebuilt at every frame)
         self._operator = operator
         self.original_masks = qv.apply_overrides(list(vm.masks_raw), [])  # touching one-second pieces become continuous stretches: one list row each
         vm.masks_raw = list(self.original_masks)
@@ -187,7 +188,7 @@ class ViewerBackend(QObject):
 
     @pyqtProperty("QVariantList", notify=channelsChanged)
     def channels(self):
-        return [dict(name=n, hidden=n in self.vm.hidden, solo=n in self.vm.solo, gain=self.vm.channel_gain.get(n, 1.0)) for n in self.vm.names]
+        return [dict(name=n, hidden=n in self.vm.hidden, solo=n in self.vm.solo, gain=self.vm.channel_gain.get(n, 1.0)) for n in self.vm.display_rows()]
 
     @pyqtProperty("QVariantList", notify=selectionChanged)
     def selection(self):
@@ -231,7 +232,8 @@ class ViewerBackend(QObject):
             self._status = "这个阶段还没有处理：先在预处理里确认前面的步骤，或点“预览”"
             self.statusChanged.emit()
             return
-        self.vm.set_step(pane, key)
+        self._note = self.vm.set_step(pane, key)  # (a montage that makes no sense for this stage went back to the rows as they are)
+        self.channelsChanged.emit()
         self.stateChanged.emit()
         self.refresh()
 
@@ -742,8 +744,11 @@ class ViewerBackend(QObject):
                     it.set_vertices(np.zeros((0, 0, 2), np.float32))
             self._draw_masks(p, pane, w, h, row_h)
             self._draw_bad_lane(p, pane)
-            info.append(dict(title=pane.title, active=self.vm.active_pane == p, montageIndex=self._montage_index(self.vm.pane_montage[p if self.vm.mode == "split" else 0]),
-                             filterName=self._filter_name(self.vm.pane_filter[p if self.vm.mode == "split" else 0]), notice=self._errors.get(pane.layers[0]["key"] if pane.layers else "", "") or pane.notice,
+            mp = p if self.vm.mode == "split" else 0
+            choices = [label for label, kind in MONTAGES.items() if kind in self.vm.available_montages(mp)]  # (only what makes sense for the stage the pane shows)
+            info.append(dict(title=pane.title, active=self.vm.active_pane == p, montageChoices=choices,
+                             montageIndex=max(0, choices.index(next(l for l, k in MONTAGES.items() if k == self.vm.effective_montage(mp)))),
+                             filterName=self._filter_name(self.vm.pane_filter[mp]), notice=self._errors.get(pane.layers[0]["key"] if pane.layers else "", "") or pane.notice,
                              rows=[dict(name=n, y=c) for n, c in zip(pane.rows, pane.centres)], maskCount=len(pane.masks), labels=self._draw_labels(p, pane, pane.v_height),
                              cursorX=-1.0 if pane.cursor_x is None else float(pane.cursor_x), sel=[] if pane.selection is None else list(pane.selection),
                              t0=pane.t0, t1=pane.t1, ticks=pane.ticks, bands=pane.bands,
@@ -754,7 +759,7 @@ class ViewerBackend(QObject):
         self._overview = dict(density=int((ov["density"] > 0).sum()), labels=len(ov["labels"]),
                               view=dict(x=ov["view"][0], w=ov["view"][1] - ov["view"][0]), cursor=-1.0 if ov["cursor"] is None else ov["cursor"],
                               records=[dict(x=r["x0"], w=max(r["x1"] - r["x0"], 0.001), kind=r["kind"], label=r["label"]) for r in ov.get("records", [])])
-        self._status = pk.status
+        self._status = pk.status + (f"    ⚠ {self._note}" if self._note else "")
         self.render_ms = (time.perf_counter() - t) * 1000
         for key, a, b in pk.needs:
             tag = (key, round(a, 3), round(b, 3))
@@ -932,11 +937,12 @@ class ViewerBackend(QObject):
 
     @pyqtSlot(str)
     def setMontage(self, label):
+        self._note = ""
         try:
             self.vm.set_montage(MONTAGES[label])
         except ValueError as e:  # e.g. an ICA view without a fitted model: say so, do not raise inside a slot
-            self._status = str(e)
-            self.statusChanged.emit()
+            self._note = str(e)
+        self.channelsChanged.emit()
         self.stateChanged.emit()
         self.refresh()
 
@@ -962,11 +968,12 @@ class ViewerBackend(QObject):
     @pyqtSlot(int, str)
     def setPaneMontage(self, pane, label):
         """The montage of one pane (split view). The analysis page follows the pane in use."""
+        self._note = ""
         try:
             self.vm.set_pane_montage(pane, MONTAGES[label])
         except ValueError as e:
-            self._status = str(e)
-            self.statusChanged.emit()
+            self._note = str(e)
+        self.channelsChanged.emit()
         self.stateChanged.emit()
         self.refresh()
 
@@ -984,6 +991,7 @@ class ViewerBackend(QObject):
     def setActivePane(self, pane):
         if pane != self.vm.active_pane and pane in (0, 1):
             self.vm.set_active_pane(pane)
+            self.channelsChanged.emit()
             self.stateChanged.emit()
             self.refresh()
 

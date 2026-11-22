@@ -53,9 +53,16 @@ class Analyzer:
     def keys(self) -> list[str]:
         vm = self.vm
         a, b = vm.pane_keys
-        if vm.mode == "single" or a == b or not (self.compare and vm.mode == "split"):
+        if vm.mode == "single" or a == b or not (self.compare and self.can_compare()):
             return [vm.pane_keys[self.pane()]]
         return [a, b]
+
+    def can_compare(self) -> bool:
+        """Two panes of different stages whose rows are the same kind (electrodes with electrodes, pairs with pairs): the sides share one set of rows."""
+        vm = self.vm
+        if vm.mode != "split" or vm.pane_keys[0] == vm.pane_keys[1]:
+            return False
+        return vm.base_names(vm.sources[vm.pane_keys[0]]) == vm.base_names(vm.sources[vm.pane_keys[1]])
 
     def bad_fraction(self, key: str, t0: float, t1: float) -> dict[str, float]:
         out: dict[str, float] = {}
@@ -82,12 +89,13 @@ class Analyzer:
         res = an.AnalysisResult(t0, t1, channel, params)
         for k in keys:
             src = vm.sources[k]
-            x = src.window(t0, t1)[[src.names.index(n) for n in vm.names]].astype("float64")
+            base = vm.base_names(src)
+            x = src.window(t0, t1)[[src.names.index(n) for n in base]].astype("float64")
             if matrix is not None:
                 x = apply_montage(x, matrix)
             bad = self.bad_fraction(k, t0, t1)
             if matrix is not None:  # a derived row is as bad as the worst channel that feeds it
-                bad = {n: max([bad.get(c, 0.0) for c, w in zip(vm.names, matrix[i]) if w] or [0.0]) for i, n in enumerate(names)}
+                bad = {n: max([bad.get(c, 0.0) for c, w in zip(base, matrix[i]) if w] or [0.0]) for i, n in enumerate(names)}
             side = an.analyse_side(k, src.label, x, src.fs, names, bad, channel, params)
             res.sides.append(side)
             if side.excluded:

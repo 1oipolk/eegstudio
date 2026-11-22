@@ -290,6 +290,12 @@ class TimelineSource(SignalSource):
         have = [s for _, s in parts if s is not None]
         if not have:
             raise ValueError("no record has this stage")
+        # one source has one kind of rows: a record whose result of this stage is in another reference (an old result next to a new run) counts as not there
+        self.reference = have[0].reference
+        parts = [(seg, s if s is not None and s.reference == self.reference else None) for seg, s in parts]
+        have = [s for _, s in parts if s is not None]
+        if self.reference == "bipolar":  # the rows are pairs: the pairs every record has (the electrodes of the viewer do not apply)
+            names = [n for n in have[0].names if all(n in s.names for s in have)]
         self.key, self.label, self.names = key, label, list(names)
         self.timeline, self.parts = timeline, parts
         self.fs = float(max(s.fs for s in have))

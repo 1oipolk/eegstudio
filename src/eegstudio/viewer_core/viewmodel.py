@@ -16,6 +16,8 @@ import numpy as np
 
 from . import quality_view as qv
 from .display import DisplayFilter, apply_montage, montage_matrix, order_channels
+from .reference import NAMES as REFERENCE_NAMES
+from .reference import allowed_montages, why_not
 from .envelope import MAX_STRIP_VERTICES, MinMaxPyramid, strip_vertices
 from .source import NotAvailable, SignalSource
 from .viewport import SplitView, Viewport, classify_wheel
@@ -92,7 +94,7 @@ class ViewModel:
         if not sources:
             raise ValueError("need at least one source")
         for k, s in sources.items():
-            missing = [n for n in names if n not in s.names]
+            missing = [] if s.reference == "bipolar" else [n for n in names if n not in s.names]  # (a stage of electrode pairs has rows of its own)
             if missing:
                 raise ValueError(f"source {k} lacks channels {missing}")
         self.sources, self.names, self.duration = sources, list(names), float(duration)
@@ -127,7 +129,37 @@ class ViewModel:
 
     # ------------------------------------------------------------------ simple state
     def _pidx(self) -> int:
-        return self._ctx_pane if self._ctx_pane is not None else self.active_pane
+        if self._ctx_pane is not None:
+            return self._ctx_pane
+        return self.active_pane if self.mode == "split" else 0
+
+    # ------------------------------------------------------------------ what a pane shows: its source, the rows that source has, the montages that make sense for it
+    def pane_source(self, pane: int) -> SignalSource:
+        """The source a pane shows (the single, overlay and difference layouts take the first pane's)."""
+        return self.sources[self.pane_keys[pane if self.mode == "split" else 0]]
+
+    def base_names(self, src: SignalSource) -> list[str]:
+        """The rows a source can supply before any montage: the viewer's electrodes (in this order), or its own rows when it is not made of those (bipolar pairs)."""
+        return list(self.names) if all(n in src.names for n in self.names) else list(src.names)
+
+    def display_rows(self, pane: int | None = None) -> list[str]:
+        """The names of the rows a pane shows (after its montage): what the channel list offers to hide, solo or scale."""
+        saved = self._ctx_pane
+        self._ctx_pane = self._pidx() if pane is None else pane
+        try:
+            return list(self._rows()[0])
+        finally:
+            self._ctx_pane = saved
+
+    def available_montages(self, pane: int | None = None) -> tuple[str, ...]:
+        """The montages that make sense for what the pane shows (reference.py)."""
+        return allowed_montages(self.pane_source(self._pidx() if pane is None else pane).reference)
+
+    def effective_montage(self, pane: int | None = None) -> str:
+        """The montage in force for a pane: the one chosen, unless the pane's signal is in a reference where it makes no sense (then the rows as they are)."""
+        p = self._pidx() if pane is None else pane
+        want = self.pane_montage[p]
+        return want if want in self.available_montages(p) else "as_recorded"
 
     @property
     def montage(self) -> str:
@@ -151,26 +183,38 @@ class ViewModel:
         self.active_pane = pane
 
     def set_pane_montage(self, pane: int, kind: str) -> None:
-        self.active_pane, saved = pane, self.active_pane
+        self._ctx_pane = pane
         try:
             self.set_montage(kind)
         finally:
-            self.active_pane = saved
+            self._ctx_pane = None
 
     def set_pane_filter(self, pane: int, **kw) -> None:
-        self.active_pane, saved = pane, self.active_pane
+        self._ctx_pane = pane
         try:
             self.set_filter(**kw)
         finally:
-            self.active_pane = saved
+            self._ctx_pane = None
 
     def vp(self, pane: int) -> Viewport:
         return self.split.left if pane == 0 else self.split.right
 
-    def set_step(self, pane: int, key: str) -> None:
+    def set_step(self, pane: int, key: str) -> str:
         if key not in self.sources:
             raise KeyError(key)
         self.pane_keys[pane] = key
+        return self._fix_montages()
+
+    def _fix_montages(self) -> str:
+        """After another stage is shown: a montage that makes no sense for it (average of an average-referenced signal, pairs of pairs) goes back to the rows as they are;
+        returns what was said to the person ("" when nothing changed)."""
+        said = []
+        for p in (0, 1):
+            src = self.sources[self.pane_keys[p]]
+            if self.pane_montage[p] not in allowed_montages(src.reference):
+                said.append(f"{'左' if p == 0 else '右'}窗：" + why_not(src.reference, self.pane_montage[p]) + "，已改回原样")
+                self.pane_montage[p] = "as_recorded"
+        return "；".join(said)
 
     def inherit_view(self, other: "ViewModel") -> None:
         """Take over where another state of the same record was looking (window, panes, layout, gain, rows), as far as this one has the same things:
@@ -249,11 +293,18 @@ class ViewModel:
         self.channel_gain[name] = factor
 
     def set_montage(self, kind: str) -> None:
+        src = self.pane_source(self._pidx())
+        why = why_not(src.reference, kind) if kind in ("as_recorded", "average", "bipolar", "ica", "ica_clean") else ""
+        if why:
+            raise ValueError(why)
+        base = self.base_names(src)
         if kind in ICA_KINDS:
             if self.ica is None:
                 raise ValueError("还没有 ICA：先在“分析”页对一段数据做 ICA")
+            if list(self.ica.names) != base:
+                raise ValueError("这个 ICA 是对另一组通道做的（这个窗格的行不同）：在这个窗格的信号上重新做一次")
         else:
-            montage_matrix(kind, self.names, tuple(self.exclude_from_average))  # validates
+            montage_matrix(kind, base, tuple(self.exclude_from_average))  # validates
         self.montage = kind
 
     def set_ica(self, model) -> None:
@@ -345,15 +396,17 @@ class ViewModel:
     # ------------------------------------------------------------------ helpers
     def _rows(self) -> tuple[list[str], np.ndarray | None]:
         """Displayed channel names (after the montage) and the montage matrix (None when as recorded)."""
-        if self.montage == "as_recorded":
-            return list(self.names), None
-        if self.montage in ICA_KINDS:
-            if self.ica is None:
-                return list(self.names), None
-            if self.montage == "ica":
+        base = self.base_names(self.pane_source(self._pidx()))
+        kind = self.effective_montage()
+        if kind == "as_recorded":
+            return base, None
+        if kind in ICA_KINDS:
+            if self.ica is None or list(self.ica.names) != base:
+                return base, None
+            if kind == "ica":
                 return self.ica.component_names, self.ica.display_unmix()
-            return list(self.names), self.ica.clean_matrix(self.ica_removed)
-        out, m = montage_matrix(self.montage, self.names, tuple(self.exclude_from_average))
+            return base, self.ica.clean_matrix(self.ica_removed)
+        out, m = montage_matrix(kind, base, tuple(self.exclude_from_average))
         return out, m
 
     def _visible(self, display_names: list[str]) -> list[int]:
@@ -361,36 +414,60 @@ class ViewModel:
         idx = [i for i in order if display_names[i] not in self.hidden and (not self.solo or display_names[i] in self.solo)]
         return idx
 
-    def _amp_reference(self, display_names: list[str], matrix) -> np.ndarray:
+    def _amp_reference(self, display_names: list[str], matrix, src: SignalSource | None = None) -> np.ndarray:
+        src = src or self.pane_source(self._pidx())
+        kind = self.effective_montage()
         if self.gain_mode == "fixed":
             return np.full(len(display_names), 100.0, np.float32)
-        if self.montage == "ica":  # components are in arbitrary units (10 uV per SD): a fixed reference
+        if kind == "ica":  # components are in arbitrary units (10 uV per SD): a fixed reference
             return np.full(len(display_names), 25.0, np.float32)
-        key = (self.montage, tuple(display_names))
+        base = self.base_names(src)
+        key = (kind, tuple(base), tuple(display_names))
         if key not in self._amp_cache:
             ref = None
-            for s in self.sources.values():
+            for s in [src] + [x for x in self.sources.values() if x is not src]:  # (the same scale for every stage that has these rows)
+                if self.base_names(s) != base:
+                    continue
                 try:
                     amp = s.robust_amplitude()
-                    ref = np.array([amp[s.names.index(n)] for n in self.names], np.float32)
+                    ref = np.array([amp[s.names.index(n)] for n in base], np.float32)
                     break
                 except NotAvailable:
                     continue
             if ref is None:
-                ref = np.full(len(self.names), 100.0, np.float32)
+                ref = self._pair_amplitude(base)
             out = ref if matrix is None else (np.abs(matrix) @ ref)
             self._amp_cache[key] = np.maximum(out, 1.0).astype(np.float32)
         return self._amp_cache[key]
+
+    def _pair_amplitude(self, base: list[str]) -> np.ndarray:
+        """The reference amplitude of rows that are pairs "A-B" when the source cannot say: from the electrodes' (the two amplitudes added, as for any montage row);
+        100 uV where nothing is known."""
+        out = np.full(len(base), 100.0, np.float32)
+        electrodes = {}
+        for s in self.sources.values():
+            if all(n in s.names for n in self.names):
+                try:
+                    amp = s.robust_amplitude()
+                    electrodes = {n: float(amp[s.names.index(n)]) for n in self.names}
+                    break
+                except NotAvailable:
+                    continue
+        for i, n in enumerate(base):
+            a, _, b = n.partition("-")
+            if a in electrodes and b in electrodes:
+                out[i] = electrodes[a] + electrodes[b]
+        return out
 
     def _display_baseline(self, src: SignalSource, display_names: list[str], matrix) -> np.ndarray:
         """Per-row offset (uV) removed for display only: the source's own baseline in the montage; none when a high-pass already removed the DC."""
         if self.filter.highpass:
             return np.zeros(len(display_names), np.float32)
-        base = np.array([src.baseline()[src.names.index(n)] for n in self.names], np.float32)
+        base = np.array([src.baseline()[src.names.index(n)] for n in self.base_names(src)], np.float32)
         return base if matrix is None else (matrix @ base).astype(np.float32)
 
     def _needs_samples(self) -> bool:
-        return self.montage != "as_recorded" or self.filter.active
+        return self.effective_montage() != "as_recorded" or self.filter.active
 
     def _margin_span(self, t0: float, t1: float) -> tuple[float, float]:
         """The span actually loaded for [t0, t1): a margin on each side when a display filter needs context (zero-phase edge effects)."""
@@ -400,7 +477,7 @@ class ViewModel:
     def _samples_for(self, src: SignalSource, t0: float, t1: float, matrix) -> np.ndarray:
         """Real samples of [t0, t1) in display rows: loaded with a margin, filtered, re-montaged, cropped."""
         a, b = self._margin_span(t0, t1)
-        x = src.window(a, b)[[src.names.index(n) for n in self.names]]
+        x = src.window(a, b)[[src.names.index(n) for n in self.base_names(src)]]
         if self.filter.active:
             x = self.filter.apply(x, src.fs)
         if matrix is not None:
@@ -414,7 +491,7 @@ class ViewModel:
             arr = self._samples_for(src, t0, t1, matrix)
             return MinMaxPyramid(arr, src.fs).window(0.0, arr.shape[1] / src.fs, px)
         lo, hi = src.envelope(t0, t1, px)
-        rows = [src.names.index(n) for n in self.names]
+        rows = [src.names.index(n) for n in self.base_names(src)]
         return lo[rows], hi[rows]
 
     def _apply_bad_display(self, lo, hi, rect_masks, px, px_per_uv_rows, display_rows):
@@ -551,15 +628,18 @@ class ViewModel:
             names, matrix = self._rows()
             vis = self._visible(names)
             centres = [(k + 0.5) * row_h - self.v_offset for k in range(len(vis))]
-            ref = self._amp_reference(names, matrix)
+            ref = self._amp_reference(names, matrix, self.pane_source(p))
             vp = self.vp(p)
             t0, t1 = vp.t0, vp.t1
             diff = "diff" in keys
             srcs = [self.sources[self.pane_keys[0]], self.sources[self.pane_keys[1]]] if diff else [self.sources[k] for k in keys]
             use_samples, notice = self._decide_path(srcs, diff, t0, t1)
+            mixed = len({tuple(self.base_names(s)) for s in srcs}) > 1  # two stages whose rows differ (electrodes | pairs) cannot be laid over or subtracted
+            if mixed:
+                notice = "这两个阶段的通道不同（电极 / 电极对）：不能叠加或相减，请用左右分屏分别看"
             layers, rect_masks = [], []
             bad_spans = self._bad_spans(self._mask_source(srcs[0].key), vp, width)
-            if not (notice and (diff or any(not s.pyramid_for(t0, t1) for s in srcs))):
+            if not mixed and not (notice and (diff or any(not s.pyramid_for(t0, t1) for s in srcs))):
                 key0 = srcs[0].key
                 masks = self._mask_source(key0) if self.show_masks else []
                 rect_masks = self._mask_table(masks).rects([names[i] for i in vis], t0, t1, width) if masks else []
@@ -640,13 +720,19 @@ class ViewModel:
             off = [k for k, v in (("时间", self.split.link["time"]), ("光标", self.split.link["cursor"]), ("幅值", self.split.link["gain"])) if not v]
             parts.append("两窗联动" if not off else "不联动：" + "、".join(off))
         parts.append(self.clock_summary())
-        if self.montage in ICA_KINDS:
-            gone = f"，已去除 {sorted(i + 1 for i in self.ica_removed)}" if self.montage == "ica_clean" else ""
-            parts.append(f"ICA{'成分' if self.montage == 'ica' else '去除后'}（回顾性，仅显示，不保存{gone}）")
-        elif self.montage != "as_recorded":
-            parts.append(f"导联:{self.montage}（仅显示）")
-        if self.filter.active:
-            parts.append("显示滤波（不写入数据）")
+        panes = (0, 1) if self.mode == "split" else (0,)
+        for p in panes:
+            tag = ("左窗 " if p == 0 else "右窗 ") if len(panes) == 2 else ""
+            kind, src = self.effective_montage(p), self.pane_source(p)
+            if src.reference != "system":
+                parts.append(f"{tag}信号已是{REFERENCE_NAMES.get(src.reference, src.reference)}")
+            if kind in ICA_KINDS:
+                gone = f"，已去除 {sorted(i + 1 for i in self.ica_removed)}" if kind == "ica_clean" else ""
+                parts.append(f"{tag}ICA{'成分' if kind == 'ica' else '去除后'}（回顾性，仅显示，不保存{gone}）")
+            elif kind != "as_recorded":
+                parts.append(f"{tag}导联:{kind}（仅显示）")
+            if self.pane_filter[p].active:
+                parts.append(f"{tag}显示滤波（不写入数据）")
         return "    ".join(parts)
 
 

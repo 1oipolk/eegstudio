@@ -149,12 +149,13 @@ class AnalysisBackend(QObject):
         def work():
             self.az.prepare(t0, t1)
             src = self.vm.sources[key]
-            x = src.window(t0, t1)[[src.names.index(n) for n in self.vm.names]].astype("float64")
+            base = self.vm.base_names(src)  # (the rows this stage has: electrodes, or pairs)
+            x = src.window(t0, t1)[[src.names.index(n) for n in base]].astype("float64")
             bad = self.az.bad_fraction(key, t0, t1)
-            for i, n in enumerate(self.vm.names):
+            for i, n in enumerate(base):
                 if bad.get(n, 0.0) > 0.2:  # a channel masked for most of the span would only teach the decomposition about the artefact
                     x[i] = float("nan")
-            model = icamod.fit_ica(x, src.fs, list(self.vm.names), span=(t0, t1))
+            model = icamod.fit_ica(x, src.fs, list(base), span=(t0, t1))
             self._sig.ica_done.emit((model, src.label, [n for n, b in bad.items() if b > 0.2]))
 
         self._pool.start(_Job(lambda: self._run_ica(work), self._sig))
@@ -275,7 +276,7 @@ class AnalysisBackend(QObject):
 
     @pyqtProperty(bool, notify=changed)
     def canCompare(self):
-        return self.vm.mode == "split" and self.vm.pane_keys[0] != self.vm.pane_keys[1]
+        return self.az.can_compare()
 
     @pyqtSlot(bool)
     def setCompareAB(self, on):
