@@ -7,10 +7,12 @@ Item {
     id: row
     property var p
     property bool compact: false
+    property bool showHelp: false  // the folded-away parameters: the one-line explanation is written under the row (no need to hover)
     readonly property string err: p.error
     readonly property int base: compact ? 46 : 30
+    readonly property real helpH: showHelp && p.help !== "" ? helpText.contentHeight + 2 : 0
     width: parent ? parent.width : 300
-    height: base + (p.kind === "pairs" ? 44 : 0) + (err !== "" ? 16 : 0)
+    height: base + (p.kind === "pairs" ? 44 : 0) + helpH + (err !== "" ? 16 : 0)
 
     component CB: Button { font.pixelSize: 12; implicitHeight: 26; implicitWidth: 26; topPadding: 2; bottomPadding: 2; leftPadding: 2; rightPadding: 2 }
 
@@ -41,5 +43,6 @@ Item {
                 background: Rectangle { color: "white"; border.color: row.err !== "" ? "#d0364a" : "#9fb0bf"; radius: 2 }
                 onEditingFinished: { prep.setParam(row.p.key, text); text = Number(row.p.value).toString() } }
             CB { text: "＋"; onClicked: prep.setParam(row.p.key, row.p.value + row.p.step) } } }
-    Text { visible: row.err !== ""; x: row.compact ? 0 : 210; y: row.base + (p.kind === "pairs" ? 44 : 0); width: row.width - (row.compact ? 0 : 210); font.pixelSize: 10; color: "#d0364a"; wrapMode: Text.WordWrap; text: row.err }
+    Text { id: helpText; objectName: "paramHelp"; visible: row.helpH > 0; x: 0; y: row.base + (p.kind === "pairs" ? 44 : 0) - 2; width: row.width; font.pixelSize: 10; color: "#6b7a89"; wrapMode: Text.WordWrap; text: row.p.help }
+    Text { visible: row.err !== ""; x: row.compact ? 0 : 210; y: row.base + (p.kind === "pairs" ? 44 : 0) + row.helpH; width: row.width - (row.compact ? 0 : 210); font.pixelSize: 10; color: "#d0364a"; wrapMode: Text.WordWrap; text: row.err }
 }

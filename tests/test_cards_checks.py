@@ -24,6 +24,7 @@ def test_every_declared_parameter_exists_in_the_default_config_and_is_inside_its
             assert v in p.choices or key == "processing.notch_hz", (key, v)
     assert cards.get_value(d, "processing.notch_hz") == "50 Hz"
     assert [c.name for c in cards.CARDS] == ["qc_mask", "repair", "hp_notch", "asr", "reref", "lp_decimate", "residual"]
+    assert all(p.help for c in cards.CARDS for p in c.params if p.advanced)  # every folded-away parameter says in a line what it does
     assert all(any(not p.advanced for p in c.params) or c.name == "residual" for c in cards.CARDS)  # every card has a key parameter, except the all-advanced residual check
 
 

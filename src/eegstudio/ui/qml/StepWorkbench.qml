@@ -86,7 +86,7 @@ Column {
     // ---------------------------------------------------------------- rarely needed: the other parameters of the step
     CB { objectName: "moreSettings"; text: wb.showMore ? "▾ 更多设置" : "▸ 更多设置"; onClicked: wb.showMore = !wb.showMore }
     Column { width: parent.width; spacing: 4; visible: wb.showMore
-        Repeater { model: wb.card && wb.showMore ? wb.card.advanced : []; ParamRow { p: modelData; compact: wb.compact; enabled: !prep.running } } }
+        Repeater { model: wb.card && wb.showMore ? wb.card.advanced : []; ParamRow { p: modelData; showHelp: true; compact: wb.compact; enabled: !prep.running } } }
 
     // ---------------------------------------------------------------- manual checks of the stored result
     Rectangle { visible: wb.showChecks; width: parent.width; height: 1; color: "#c9d3db" }

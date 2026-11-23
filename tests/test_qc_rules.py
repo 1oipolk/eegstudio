@@ -321,8 +321,9 @@ def test_the_clip_level_is_a_parameter_of_the_card_with_a_range_and_shown_in_the
     from eegstudio.pipeline import cards as cd
     from eegstudio.pipeline.checks import compute_items
     cfg = make_config(NAMES)
-    adv = {p["key"]: p for p in cd.card_values(cfg, "qc_mask") if p["advanced"]}
-    assert adv["quality.clip_level_counts"]["value"] == 0 and adv["quality.clip_level_counts"]["hi"] == 32767 and adv["quality.clip_estimate"]["value"] is True
+    shown = {p["key"]: p for p in cd.card_values(cfg, "qc_mask") if not p["advanced"]}  # the clip level and the common-mode switch are not folded away
+    assert shown["quality.clip_level_counts"]["value"] == 0 and shown["quality.clip_level_counts"]["hi"] == 32767 and shown["quality.clip_estimate"]["value"] is True
+    assert "quality.common_mode_enabled" in shown
     cd.set_value(cfg, "quality.clip_level_counts", 30000)
     assert cfg["quality"]["clip_level_counts"] == 30000
     for bad in (-1, 32768):

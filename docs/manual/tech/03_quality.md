@@ -130,7 +130,7 @@
 | 分类 | `classify_rows(hard=True)` | `classify_rows()` | `ResidualChannelHandler.apply` 内 `classify_rows`，跨块保存状态 |
 | 保留的严重度 | `invalid`、`unknown` | `invalid`、`unknown`、`suspect` | 全部行；最终按状态分入 masks 或 flags |
 
-由此得到一个审计时很重要的结论：**真正决定 S2 置零或插值哪些数据的，只有平直、饱和、非有限三类硬故障**（加上它们的恢复保持和开头的预热窗）。幅值上限、最低通道相关、工频占比、最小标准差、稳健 z 这些参数，在第一轮只影响 `calibration`（插值供体和 ASR 校准的排除范围），在第二轮才会让信号被置零。按代码，`high_amplitude` 不属于 `HARD`，也不属于 `RESIDUAL`，两轮里都只是 `suspect`。卡片的提示文字已据此改正（P19）：幅值上限为“超过则该窗判为疑似：不作插值供体、不进 ASR 校准（不置零）”，最低通道相关为“与其余通道相关过低、且同时幅度或高频偏离时判综合离群（单独一项不判）”（`cards.py:55-56`；之前分别写的是“判为无效”和“几乎不相关则判疑似”）。
+由此得到一个审计时很重要的结论：**真正决定 S2 置零或插值哪些数据的，只有平直、饱和、非有限三类硬故障**（加上它们的恢复保持和开头的预热窗）。幅值上限、最低通道相关、工频占比、最小标准差、稳健 z 这些参数，在第一轮只影响 `calibration`（插值供体和 ASR 校准的排除范围），在第二轮才会让信号被置零。按代码，`high_amplitude` 不属于 `HARD`，也不属于 `RESIDUAL`，两轮里都只是 `suspect`。卡片的提示文字已据此改正（P19）：幅值上限为“超过则该窗判为疑似：不作插值供体、不进 ASR 校准（不置零）”，最低通道相关为“与其余通道相关过低、且同时幅度或高频偏离时判综合离群（单独一项不判）”（`cards.py:55-55`；之前分别写的是“判为无效”和“几乎不相关则判疑似”）。
 
 #### 3.3.4 第二轮：`ResidualStage` 与 `ResidualChannelHandler`
 
@@ -179,21 +179,21 @@
 | `quality.flat_tolerance_uv` | 相邻差不超过多少算平直 | µV | 0.05 | 平坦容差（高级） | 0.001–5（0.01） | `quality.py:22`、`quality.py:98` |
 | `quality.flat_seconds` | 平直持续多久判 `flat` | s | 2 | 平坦判定时长（高级） | 0.5–30（0.5） | `quality.py:46`、`quality.py:179` |
 | `quality.common_mode_enabled` | 标记共模大摆幅（全通道“可疑”，不置零） | — | true | 标记共模大摆幅 | bool | `quality.py` `_decide`（第一轮原始检测器） |
-| `quality.common_mode_ptp_uv` | 共模：2 s 窗内峰峰值阈值 | µV | 2000 | 共模：峰峰值阈值（高级） | 500–6000（100） | 同上 |
+| `quality.common_mode_ptp_uv` | 共模：2 s 窗内峰峰值阈值 | µV | 2000 | 共模：峰峰值阈值 | 500–6000（100） | 同上 |
 | `quality.common_mode_fraction` | 共模：超限通道的比例下限 | 比例 | 0.5 | 共模：同时超限的通道比例（高级） | 0.1–1.0（0.05） | 同上；至少 4 个通道 |
-| `quality.clip_estimate` | 限幅值从数据估计 | — | true | 限幅值从数据估计（高级） | bool | `channel_quality.py` `estimate_clip_limits` |
-| `quality.clip_level_counts` | 手动设置的限幅值（计数）；0 = 自动 | 计数 | 0 | 限幅值（手动，0＝自动）（高级） | 0–32767（1） | `channel_quality.py` `estimate_clip_limits(manual_level=…)`：大于 0 时不读记录、不管数据，也不管 `clip_estimate` |
+| `quality.clip_estimate` | 限幅值从数据估计 | — | true | 限幅值从数据估计 | bool | `channel_quality.py` `estimate_clip_limits` |
+| `quality.clip_level_counts` | 手动设置的限幅值（计数）；0 = 自动 | 计数 | 0 | 限幅值（手动，0＝自动） | 0–32767（1） | `channel_quality.py` `estimate_clip_limits(manual_level=…)`：大于 0 时不读记录、不管数据，也不管 `clip_estimate` |
 | `quality.clip_tolerance_counts` | 限幅容差 | 计数 | 3 | 限幅容差（高级） | 0–20（1） | 同上 |
 | `quality.saturation_fraction` | 严格模式下触轨样本比例下限 | 比例 | 0.01 | 饱和比例（高级） | 0.001–0.5（0.005） | `quality.py:170`（只对原始硬故障检测器生效） |
 | `quality.std_min_uv` | 标准差低于此值判 `low_std` | µV | 0.1 | 最小标准差（高级） | 0.01–5（0.05） | `quality.py:45`、`quality.py:164` |
-| `quality.abs_max_uv` | 幅值上限，判 `high_amplitude`（疑似） | µV | 1000 | 幅值上限 | 200–5000（50） | `quality.py:45`；`quality.py:176` 用作 `raw_abs_max_uv` 缺省时的基数 |
+| `quality.abs_max_uv` | 幅值上限，判 `high_amplitude`（疑似） | µV | 1000 | 幅值上限（高级） | 200–5000（50） | `quality.py:45`；`quality.py:176` 用作 `raw_abs_max_uv` 缺省时的基数 |
 | `quality.step_max_uv` | 相邻点跳变上限，判 `step`（疑似） | µV | 200 | 相邻点跳变上限（高级） | 20–2000（10） | `quality.py:46`；`quality.py:177` |
 | `quality.line_hz` | 工频基频 | Hz | 50 | —（与陷波不一致时给警告，`cards.py:269-272`） | — | `quality.py:10-11` |
 | `quality.line_harmonics` | 是否包含倍频 | 布尔 | true | — | — | `quality.py:11` |
 | `quality.line_max_hz` | 工频比分母频带上限，也是倍频上限 | Hz | 100 | — | — | `quality.py:9`、`quality.py:35` |
 | `quality.line_halfwidth_hz` | 每个工频中心两侧的半带宽 | Hz | 1 | — | — | `quality.py:38` |
-| `quality.line_ratio_max` | 工频功率占比上限，判 `line_noise` | 比例 | 0.3 | 工频占比上限 | 0.05–1.0（0.05） | `quality.py:47` |
-| `quality.correlation_min` | 复合规则中的相关下限 | 相关系数 | 0.4 | 最低通道相关 | 0.0–0.9（0.05） | `quality.py:182` |
+| `quality.line_ratio_max` | 工频功率占比上限，判 `line_noise` | 比例 | 0.3 | 工频占比上限（高级） | 0.05–1.0（0.05） | `quality.py:47` |
+| `quality.correlation_min` | 复合规则中的相关下限 | 相关系数 | 0.4 | 最低通道相关（高级） | 0.0–0.9（0.05） | `quality.py:182` |
 | `quality.robust_z` | 复合规则的稳健 z 阈值，也用于自适应阈值 | z | 5.0 | 稳健 z 阈值（高级） | 2–12（0.5） | `quality.py:141`、`quality.py:181-182` |
 | `quality.adaptive` | 是否启用随记录自适应的幅度阈值 | 布尔 | false | — | — | `quality.py:135`（原始检测器强制关，`channel_quality.py:18-19`） |
 | `quality.baseline_seconds` | 自适应生效前需要积累的干净历史 | s | 60 | — | — | `quality.py:135` |
