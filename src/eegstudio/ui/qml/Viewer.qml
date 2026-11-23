@@ -50,11 +50,6 @@ Rectangle {
     component CB: Button { font.pixelSize: 12; implicitHeight: 24; implicitWidth: Math.max(implicitContentWidth + leftPadding + rightPadding, 28); topPadding: 2; bottomPadding: 2; leftPadding: 8; rightPadding: 8 }
     component CK: CheckBox { font.pixelSize: 12; implicitHeight: 24; topPadding: 0; bottomPadding: 0; spacing: 4 }
     component CC: ComboBox { font.pixelSize: 12; implicitHeight: 24; topPadding: 0; bottomPadding: 0 }
-    // the small pickers of a pane's title bar: tall enough for the text, the list items as tall as the box
-    component PaneCC: ComboBox { font.pixelSize: 10; implicitHeight: 22; topPadding: 0; bottomPadding: 0; leftPadding: 6; rightPadding: 22
-        delegate: ItemDelegate { width: ListView.view ? ListView.view.width : 120; height: 22; topPadding: 0; bottomPadding: 0; font.pixelSize: 10; highlighted: ListView.isCurrentItem }
-        contentItem: Text { text: parent.displayText; font: parent.font; color: "#243746"; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight }
-        popup.font.pixelSize: 10 }
     component CL: Label { font.pixelSize: 12 }
     component Chip: Button { id: chip; property color accent: "#286579"; checkable: true; font.pixelSize: 11; implicitHeight: 24; topPadding: 1; bottomPadding: 1; leftPadding: 8; rightPadding: 8
         implicitWidth: implicitContentWidth + leftPadding + rightPadding
