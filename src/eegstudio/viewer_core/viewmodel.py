@@ -10,6 +10,7 @@ instead of a wrong picture.
 """
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -111,7 +112,7 @@ class ViewModel:
         # montage and display filter belong to a pane (each pane of a split view has its own); ``montage`` / ``filter`` below are the pane in use
         self.pane_montage, self.pane_filter = ["as_recorded", "as_recorded"], [DisplayFilter(), DisplayFilter()]
         self.active_pane = 0  # the pane the person last clicked: the analysis page works on it
-        self._ctx_pane: int | None = None  # set while rendering a pane
+        self._local = threading.local()  # the pane a calculation works for is the thread's own: the analysis asks for rows on a worker while the window renders
         self.gain_mode, self.bad_display = "auto", "as_is"
         self.row_px: float | None = None  # None: fit all rows into the window (not thinner than MIN_ROW_PX); a number: fixed row height, the rows scroll
         self.v_offset = 0.0
@@ -129,6 +130,15 @@ class ViewModel:
         self.lanes_shown: list[str] = list(LANES)  # which label lanes are drawn (the person chooses; a hidden lane's labels are not drawn at all)
 
     # ------------------------------------------------------------------ simple state
+    @property
+    def _ctx_pane(self) -> int | None:
+        """The pane the calculation of THIS thread works for (set while rendering a pane, or while asking for a pane's rows); None: the pane in use."""
+        return getattr(self._local, "pane", None)
+
+    @_ctx_pane.setter
+    def _ctx_pane(self, value: int | None) -> None:
+        self._local.pane = value
+
     def _pidx(self) -> int:
         if self._ctx_pane is not None:
             return self._ctx_pane

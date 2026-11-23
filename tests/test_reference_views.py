@@ -1,4 +1,6 @@
 """Stages in different references, and stages whose rows are not the same (electrodes | bipolar pairs): what the viewer offers and shows for each pane."""
+import sys
+
 import numpy as np
 import pytest
 
@@ -214,3 +216,41 @@ def test_a_timeline_source_of_pairs_takes_the_pairs_every_record_has_and_drops_s
     assert "还没有这个阶段的结果" in pane.notice and "参考" in pane.notice
     m.jump_to(t.segments[1].offset + 50.0, span=30.0)  # a view across the end of B (has it) into C (has not): the part that exists is shown, no notice
     assert m.render(300, 400).panes[1].notice == ""
+
+
+def test_a_worker_thread_asking_for_rows_does_not_disturb_the_rendering_of_the_window():
+    """The analysis runs on a worker thread and asks the view model for the rows of its pane while the window renders its own panes: the pane a calculation works
+    for belongs to the thread (a shared one let each thread put the other's back)."""
+    import threading
+    m, x, _, pair_names = make_vm()
+    m.set_step(0, "S0")
+    m.set_step(1, "S5")
+    m.set_active_pane(1)
+    az = Analyzer(m)
+    errors, stop = [], threading.Event()
+    old_interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)  # (threads switch about every microsecond instead of every 5 ms: the race has a chance to show)
+
+    def worker():
+        try:
+            for _ in range(4000):
+                if az.rows()[0] != pair_names or m.display_rows(1) != pair_names or m.display_rows(0) != CH:
+                    errors.append("worker saw the wrong rows")
+                    break
+        except Exception as e:  # pragma: no cover - the failure being tested for
+            errors.append(repr(e))
+        finally:
+            stop.set()
+
+    t = threading.Thread(target=worker)
+    t.start()
+    renders = 0
+    while not stop.is_set() and renders < 4000:
+        pk = m.render(200, 300)
+        renders += 1
+        if pk.panes[0].rows != CH or pk.panes[1].rows != pair_names:
+            errors.append(f"render {renders} got {len(pk.panes[0].rows)} | {len(pk.panes[1].rows)} rows")
+            break
+    t.join()
+    sys.setswitchinterval(old_interval)
+    assert errors == [] and renders > 0

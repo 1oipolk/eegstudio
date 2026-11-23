@@ -46,7 +46,7 @@ def order_problems(order, asr_on: bool = True) -> list[str]:
     return problems
 ```
 
-按这两条规则，4! = 24 种排列里有 12 种能通过。第二条规则不看 ASR 是否打开（参数 `asr_on` 没有用到）。界面上不能随意拖动顺序，只能从 4 个预设里选（`src/eegstudio/pipeline/cards.py:19-24`，`ORDERS`）：
+按这两条规则，4! = 24 种排列里有 12 种能通过。第二条规则不看 ASR 是否打开（参数 `asr_on` 没有用到）。界面上原来只能从 4 个预设里选（`src/eegstudio/pipeline/cards.py:19-24`，`ORDERS`），P20 去掉了这个选项（预处理页和查看器抽屉里都没有顺序下拉框，顺序固定为默认）；`processing.order` 和 `ORDERS` 仍保留给参数文件、消融台和命令行：
 
 | 预设名 | 顺序 |
 |---|---|
@@ -56,6 +56,24 @@ def order_problems(order, asr_on: bool = True) -> list[str]:
 | 参考→修复→高通→ASR | reref, repair, hp_notch, asr |
 
 违反规则时，`Pipeline.__init__` 抛 `ValueError`（`src/eegstudio/pipeline/runner.py:128-131`），`cards.validate` 把它报成 ASR 卡片上的硬错误（`src/eegstudio/pipeline/cards.py:255-256`）。顺序不是默认值时会给出警告“请先在消融台比较”（`src/eegstudio/pipeline/cards.py:277-278`）。报告里写入实际顺序，如 `processing_order = "protect_interpolate_highpass_notch_asr_reference_lowpass_decimate"` 和 `step_order`（`src/eegstudio/pipeline/runner.py:211-212`）。默认顺序生成的这个字符串和旧引擎报告里的一样（`../prep/src/eegprep/repair.py:212`）。
+
+#### 4.2.1 为什么高通在前、低通和降采样在最后（调研与实测，2026-11-23）
+
+文档和计划里查不到旧引擎当初选这个顺序的理由。调研和实测的结论：
+
+- **高通 + 陷波在 ASR 之前有依据**：ASR 的校准要求输入零均值（先高通），`clean_rawdata` 的 `asr_calibrate.m` 头注释和 `readme-asr.txt` 都这么写（来自检索摘要，原文未能抓取，**未核实**）；EEGLAB 的 Makoto 流程也是先 1 Hz 高通再去工频、clean_rawdata。
+- **低通 + 降采样放在最后不是 EEGLAB 或 PREP 的做法**：Makoto 流程先降采样（“如有必要”），流程里没有低通；PREP 不做高通、低通和降采样（原文：高通留给下游）。我们的做法是旧引擎的遗留。
+- **合成一个带通在数学上可以**：高通、陷波、低通都是线性时不变滤波，互相可交换；不可交换的是夹在中间的 ASR 和按掩码的插值（随时间变化）。所以问题只是低通在不在 ASR 之前。
+- **实测**（真实记录 DA0422J7，500 Hz，19 通道，两个 30 分钟片段，ASR 和插值都开，三种做法共用同一份来自原始信号的第一轮质量掩码；脚本：`spikes/order_experiment.py <记录目录> <起始小时>`，这里的数字来自 2026-11-23 起始 1.0 h 和 2.3 h 两次运行）：
+
+| 做法 | 最终信号与默认顺序的差（RMS） | 各频段功率差 | ASR 重构时长（默认 / 该做法） | 用时 |
+|---|---|---|---|---|
+| 低通先做（同一个因果低通放在输入端），再高通、ASR、降采样 | 1.5%、3.2% | 0.5–40 Hz 在 0.13 dB 以内 | 27 s / 14 s；22 s / 17 s | 2.2–2.3 s |
+| 降采样先做（整条链在 250 Hz，EEGLAB 式） | 1.6%、3.2% | 同上 | 27 s / 16 s；22 s / 17 s | 2.2–2.3 s |
+
+  默认顺序下 ASR 处理的信号里高于 40 Hz 的功率只有 0.0–0.2%，所以低通在前对它影响不大；差别主要是 ASR“重构掉的时间”少了约三分之一到一半。**必须让质量检测仍读原始信号**：第一次测试时 B、C 的质量检测也读了低通后的信号，掩码数从 19 变成 196 和 320，最终信号差 21%–29%，那是检测输入变了，不是顺序本身。
+- **没测的**：sEEG 文件里的头皮导联（2000 Hz，高频成分更多）；EEGLAB 自己的 ASR（我们的是因果变体，见 4.11.4）。
+- **结论**：保持默认。改成“先带通”会让 S3 快照含义变化，并失去与旧引擎逐位一致的金标准测试（4.16），而数值收益几乎为零。要比较时，把它做成消融台的一个变体（需要引擎先支持低通放在 ASR 之前，目前不支持）。
 
 ### 4.3 因果流式处理
 
@@ -818,6 +836,8 @@ P5 的数据：P1、P3 各两个已审核发作（每段 10 分钟），加上�
 - `default.toml` 中 `reference` 的注释曾提到引擎不支持的 `linked_ears`，P19 已改正。
 
 ### 4.18 参考文献与参考项目
+
+（4.2.1 引用的 EEGLAB 流程：Miyakoshi M. Makoto's preprocessing pipeline, EEGLAB wiki, SCCN；ASR 代码：sccn/clean_rawdata，`asr_calibrate.m`、`readme-asr.txt`；PREP：Bigdely-Shamlo 等 2015，Frontiers in Neuroinformatics 9:16。均为检索所得，**未核实原文**。）
 
 仓库内能核实的来源注明了出处；仓库里查不到的书目细节标为“（未核实）”。
 
