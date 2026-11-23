@@ -12,7 +12,7 @@
 
 - **S1（第一轮）**：`fit_qc`（`runner.py:67-90`）分块扫一遍原始记录，产出 `QcFit(masks, calibration)`。**S1 不改信号**（卡片说明“只产生掩码，不改信号；掩码是之后每一步的输入”，`src/eegstudio/pipeline/cards.py:73`），S1 快照就是原始信号，掩码作为叠加层显示。
 - **S2 到 S6**：`Pipeline` 把 `qc.masks` 和 `qc.calibration` 交给 `MaskTracker`（`runner.py:126`，`src/eegstudio/pipeline/steps.py:47-104`），把它们变成每个数据块逐通道的 `bad` 和 `caution` 标志，后面每一步都看这两个标志。
-- **S7（第二轮）**：`ResidualStage`（`runner.py:227-245`）在 S6 输出（输出采样率，默认 250 Hz）上再跑一次检测器，把新发现的残余异常**往后**置零或插值，并写进最终的质量掩码（`runner.py:324`、`runner.py:341-342`）。
+- **S7（第二轮）**：`ResidualStage`（`runner.py:227-251`）在 S6 输出（输出采样率，默认 250 Hz）上再跑一次检测器，把新发现的残余异常写进最终的质量掩码和可疑标记（`runner.py:330`、`runner.py:347-348`）。**P21 起默认是只读审计**：信号原样通过（最终信号 = S6 的值），`processing.residual_apply = true` 才像旧引擎那样把判为无效的通道**往后**置零或插值。
 
 #### 3.1.2 掩码契约：四种状态
 
@@ -32,7 +32,7 @@
 - **S1 的 `masks`**（原始硬故障检测器产生，只有 `invalid` 和 `unknown`）：`MaskTracker` 只要某个通道当前被任何一条 mask 覆盖就记为 `bad`，**不区分 status**（`steps.py:91`）。所以开头 `quality_warmup` 那一个窗口（默认 0–2 s）在所有通道上也会被当作坏段。`bad` 的通道在 S2 置零或插值（`steps.py:116-130`）；`bad` 状态一变，S3/S6 的滤波器状态就重置，ASR 重新计时，同时记一段 `filter_recovery`（`runner.py:180-187`）；平均参考只用 `~bad` 的通道（`steps.py:265-267`）；任何通道 `bad` 时 ASR 都不作用于这个块（`steps.py:189`）。
 - **S1 的 `calibration`**（诊断检测器产生，`invalid`/`unknown`/`suspect` 三种都收）：变成 `caution`（`steps.py:58-61`、`steps.py:95`）。`caution` 的通道不能当插值的供体（`steps.py:120`），这些时段也不能拿来做 ASR 校准（`steps.py:162-167`、`steps.py:206-215`；`fit_asr` 同样用 `qc.calibration`，`runner.py:96`）。**它不会让信号被置零。**
 - **S7 的行**：`invalid` 从判定时刻起往后填充（插值，否则置零）；不是 `good` 的通道（含 `unknown`、`suspect`）不当插值供体（`channel_quality.py:217-225`）。
-- **最终的 `quality.json`**：`final_quality`（`channel_quality.py:147-166`）把 `invalid` 和 `unknown` 归入 `masks`，把 `suspect` 和 `reconstructed` 归入 `flags`，然后按“通道 + 状态”裁剪、合并（`normalized_intervals`，`channel_quality.py:106-129`），写进 `quality.json`（`runner.py:391`）。
+- **最终的 `quality.json`**：`final_quality`（`channel_quality.py:147-166`）把 `invalid` 和 `unknown` 归入 `masks`，把 `suspect` 和 `reconstructed` 归入 `flags`，然后按“通道 + 状态”裁剪、合并（`normalized_intervals`，`channel_quality.py:106-129`），写进 `quality.json`（`runner.py:397`）。
 
 ### 3.2 检测器 `CausalQuality`：逐步算法
 
@@ -134,13 +134,13 @@
 
 #### 3.3.4 第二轮：`ResidualStage` 与 `ResidualChannelHandler`
 
-- `run_record` 先构造 `Pipeline`，再构造 `ResidualStage`（`runner.py:312-317`）。`protect_residual=True`（默认）时，第一轮的每条 mask 向后延长一个滤波稳定时间 `settling`，作为保护区间；预热时长取 `max(processing.warmup_seconds, settling)`。
-- 每个块的处理顺序是 `stage.process(pipe.process(x))`（`runner.py:324`）。`ResidualStage.process` 先在**未填充**的 S6 输出上 `detector.feed(y)`，再 `handler.apply(y, rows)`（`runner.py:239-245`）。检测看到的始终是处理后、尚未被本轮填充的波形，“填补不会把它认证为好数据”（`channel_quality.py:170-173`）。
+- `run_record` 先构造 `Pipeline`，再构造 `ResidualStage`（`runner.py:318-323`）。`protect_residual=True`（默认）时，第一轮的每条 mask 向后延长一个滤波稳定时间 `settling`，作为保护区间；预热时长取 `max(processing.warmup_seconds, settling)`。
+- 每个块的处理顺序是 `stage.process(pipe.process(x))`（`runner.py:330`）。`ResidualStage.process` 先在**未填充**的 S6 输出上 `detector.feed(y)`，再 `handler.apply(y, rows)`（`runner.py:242-251`）。检测看到的始终是处理后、尚未被本轮填充的波形，“填补不会把它认证为好数据”（`channel_quality.py:170-173`）。
 - `apply` 先把观察范围落在预热期内的行改成 `filter_warmup`，与保护区间重叠的行改成 `filter_recovery`，两者都标 `quality_unassessed`（`channel_quality.py:200-205`）。这样做是为了不在第一轮置零的边缘或滤波器恢复期里检出“离群”，越修越多（`docs/p16_findings.md` §2）。然后分类（`channel_quality.py:206`，`hard=False`，即 `RESIDUAL` 算无效）。
 - 填充严格往后：在每个判定边界 `round(start·fs)` 处更新 `bad = (severity == 'invalid')`、`untrusted = (severity != 'good')`；从这个边界到下一个边界，对 `bad` 通道用空间插值（排除 `bad`、`untrusted` 和受保护的通道），插值条件不满足时置零，并记 `output_spatial_idw` 或 `output_masked_placeholder`（`channel_quality.py:210-226`）。
-- `processing.residual_enabled = false` 时直接放行，只剩 `initial_rows`（`runner.py:233`、`runner.py:240-241`）。
-- 跑完后再对 `stage.rows` 统一做一次 `classify_rows`（`runner.py:341`），因为开头的预热行从没进过 `apply`，还没有严重度。然后 `final_quality` 合成最终结果：第一轮 masks + 全通道 `[0, warmup)` 的 `filter_warmup`（unknown）+ 残余的 invalid/unknown + `filter_resets`（unknown）+ 处理动作（`reference_unavailable` 为 invalid，插值和 ASR 重构为 reconstructed，`asr_excess_mask` 改名为 `asr_limit_or_unstable` 并记 suspect；`masked_placeholder` 已由 masks 覆盖，跳过）（`channel_quality.py:147-166`）。
-- **S7 之后不再修补**：残余段作为掩码随数据交给下游，“不是坏段”的决定对它们不起作用（`docs/p16_findings.md` §2）。
+- `processing.residual_enabled = false` 时直接放行，只剩 `initial_rows`（`runner.py:235`、`runner.py:243-244`）。
+- 跑完后再对 `stage.rows` 统一做一次 `classify_rows`（`runner.py:347`），因为开头的预热行从没进过 `apply`，还没有严重度。然后 `final_quality` 合成最终结果：第一轮 masks + 全通道 `[0, warmup)` 的 `filter_warmup`（unknown）+ 残余的 invalid/unknown + `filter_resets`（unknown）+ 处理动作（`reference_unavailable` 为 invalid，插值和 ASR 重构为 reconstructed，`asr_excess_mask` 改名为 `asr_limit_or_unstable` 并记 suspect；`masked_placeholder` 已由 masks 覆盖，跳过）（`channel_quality.py:147-166`）。
+- **S7 之后不再修补**：残余段作为掩码随数据交给下游，“不是坏段”的决定对它们不起作用（`docs/p16_findings.md` §2）。P21 起默认连置零也不做（`ResidualStage.apply`，`residual_apply`）：`handler.apply` 照常运行（它给行分类，预热期和第一轮已掩码的段不被判），但返回的置零结果被丢弃，`handler.actions` 清空，所以报告里没有“置零/重构”的记录，也不会有“重构”标记。实测（4 条记录各 1 h，S7 开关各跑一次）：它只改动 0.09%–0.16% 的输出样本，原因是 `composite_outlier`（约 60%）和恢复保持（约 40%），其中 5%–20% 本来就被第一轮盖住（`spikes/residual_effect.py`）。
 
 `channel_quality.combine`（`channel_quality.py:88-103`）和 `quality.window_bad`（`quality.py:219-225`）是旧软件 Stage 2 的辅助函数，一同移植过来，但 `eegstudio/src` 里没有地方调用。
 
@@ -169,11 +169,11 @@
 
 ### 3.5 参数表
 
-默认值来自 `src/eegstudio/pipeline/default.toml:6-31`（`[quality]`）和 `default.toml:76`、`default.toml:87`、`default.toml:90-91`（`[processing]`），由 `config.defaults()` 读入（`src/eegstudio/pipeline/config.py:10-11`）。旧版本保存的参数表缺键时，由 `config.complete` 补上默认值（`config.py:14-22`）。`make_config` 拒绝未知的节和键（`config.py:29-35`）。界面名称和范围来自 `cards.py:54-73`（① 坏道质量掩码）与 `cards.py:109-113`（⑦ 残余复检）。`cards.set_value` 对卡片上的数值参数检查 `lo ≤ v ≤ hi`，越界时报“…应在 lo–hi 之间”（`cards.py:160-161`）。不在卡片上的参数不受界面范围约束，只受引擎自身的检查。
+默认值来自 `src/eegstudio/pipeline/default.toml:6-31`（`[quality]`）和 `default.toml:76`、`default.toml:88`、`default.toml:91-92`（`[processing]`），由 `config.defaults()` 读入（`src/eegstudio/pipeline/config.py:10-11`）。旧版本保存的参数表缺键时，由 `config.complete` 补上默认值（`config.py:14-22`）。`make_config` 拒绝未知的节和键（`config.py:29-35`）。界面名称和范围来自 `cards.py:54-73`（① 坏道质量掩码）与 `cards.py:109-114`（⑦ 残余复检）。`cards.set_value` 对卡片上的数值参数检查 `lo ≤ v ≤ hi`，越界时报“…应在 lo–hi 之间”（`cards.py:161-162`）。不在卡片上的参数不受界面范围约束，只受引擎自身的检查。
 
 | TOML 键 | 含义 | 单位 | 默认 | 界面名称 | 界面范围（步进） | 使用位置 |
 |---|---|---|---|---|---|---|
-| `quality.window_seconds` | 观察窗长 | s | 2 | 判定窗长（高级） | 1–10（0.5） | `quality.py:63`、`quality.py:65-68`、`runner.py:79-80`、`runner.py:237` |
+| `quality.window_seconds` | 观察窗长 | s | 2 | 判定窗长（高级） | 1–10（0.5） | `quality.py:63`、`quality.py:65-68`、`runner.py:79-80`、`runner.py:240` |
 | `quality.step_seconds` | 更新步长，也是每行的长度 | s | 1 | 判定步长（高级） | 0.25–5（0.25） | `quality.py:64`、`quality.py:87`、`quality.py:135` |
 | `quality.recovery_updates` | 连续多少次干净判定才恢复 | 次 | 3 | — | — | `quality.py:202` |
 | `quality.flat_tolerance_uv` | 相邻差不超过多少算平直 | µV | 0.05 | 平坦容差（高级） | 0.001–5（0.01） | `quality.py:22`、`quality.py:98` |
@@ -188,7 +188,7 @@
 | `quality.std_min_uv` | 标准差低于此值判 `low_std` | µV | 0.1 | 最小标准差（高级） | 0.01–5（0.05） | `quality.py:45`、`quality.py:164` |
 | `quality.abs_max_uv` | 幅值上限，判 `high_amplitude`（疑似） | µV | 1000 | 幅值上限 | 200–5000（50） | `quality.py:45`；`quality.py:176` 用作 `raw_abs_max_uv` 缺省时的基数 |
 | `quality.step_max_uv` | 相邻点跳变上限，判 `step`（疑似） | µV | 200 | 相邻点跳变上限（高级） | 20–2000（10） | `quality.py:46`；`quality.py:177` |
-| `quality.line_hz` | 工频基频 | Hz | 50 | —（与陷波不一致时给警告，`cards.py:268-271`） | — | `quality.py:10-11` |
+| `quality.line_hz` | 工频基频 | Hz | 50 | —（与陷波不一致时给警告，`cards.py:269-272`） | — | `quality.py:10-11` |
 | `quality.line_harmonics` | 是否包含倍频 | 布尔 | true | — | — | `quality.py:11` |
 | `quality.line_max_hz` | 工频比分母频带上限，也是倍频上限 | Hz | 100 | — | — | `quality.py:9`、`quality.py:35` |
 | `quality.line_halfwidth_hz` | 每个工频中心两侧的半带宽 | Hz | 1 | — | — | `quality.py:38` |
@@ -204,14 +204,15 @@
 | `quality.raw_abs_max_uv` | 原始极端幅值（疑似） | µV | 3000（P21 前 5000，超过 ADC 范围） | — | — | `quality.py:176`（只在诊断检测器中生效） |
 | `quality.raw_step_max_uv` | 原始极端突跳（疑似） | µV | 1000 | — | — | `quality.py:177`（同上） |
 | `quality.suggest_bad_fraction` | 旧软件中“优先检查”的标记比例 | 比例 | 0.2 | — | — | `eegstudio/src` 未读取；旧软件 `prep/src/eegprep/assess.py:128` |
-| `processing.residual_enabled` | 是否做 S7 残余复检 | 布尔 | true | ⑦ 残余复检开关 | — | `runner.py:233` |
-| `processing.warmup_seconds` | S7 不评估的开头时长（取它与滤波稳定时间中的较大者） | s | 30 | 预热时长（高级） | 5–120（5） | `runner.py:317`、`runner.py:340` |
+| `processing.residual_enabled` | 是否做 S7 残余复检 | 布尔 | true | ⑦ 残余复检开关 | — | `runner.py:235` |
+| `processing.residual_apply` | S7 是否把判为无效的通道置零/插值 | 布尔 | false | 把判为无效的通道置零/插值 | — | `ResidualStage.apply`；不影响 ASR 校准的键 |
+| `processing.warmup_seconds` | S7 不评估的开头时长（取它与滤波稳定时间中的较大者） | s | 30 | 预热时长（高级） | 5–120（5） | `runner.py:323`、`runner.py:346` |
 | `processing.physical_min_uv`、`processing.physical_max_uv` | 旧软件写 EDF 用的物理量程 | µV | −5000 / 5000 | 物理下限 / 物理上限（高级） | −20000–0 / 0–20000（100） | `eegstudio/src` 未读取（全文检索确认） |
 
 使用时要注意：
 
-- 残余检测器在**输出采样率**下用同一组 `window_seconds`、`step_seconds`，两个采样率下都必须是整样本（`quality.py:67-68`）。例如输出 250 Hz 时步长 0.25 s 等于 62.5 个样本，引擎会报 “QC durations must use whole samples”。参数校验 `validate` 在输入和输出两个采样率下都检查这一条，不是整样本时报错（输入采样率记在 ① 卡，输出采样率记在 ⑦ 卡，`cards.py:257-261`，P19 补上），所以这样的参数表不能保存或运行。
-- 质量检测的缓存键覆盖整个 `[quality]` 节，再加上通道、样本数和采样率（`session.py:368-372`）。所以哪怕只改一个只影响第二轮的参数（例如 `line_ratio_max`），第一轮也会重跑（`session.py:401-405`）。
+- 残余检测器在**输出采样率**下用同一组 `window_seconds`、`step_seconds`，两个采样率下都必须是整样本（`quality.py:67-68`）。例如输出 250 Hz 时步长 0.25 s 等于 62.5 个样本，引擎会报 “QC durations must use whole samples”。参数校验 `validate` 在输入和输出两个采样率下都检查这一条，不是整样本时报错（输入采样率记在 ① 卡，输出采样率记在 ⑦ 卡，`cards.py:258-262`，P19 补上），所以这样的参数表不能保存或运行。
+- 质量检测的缓存键覆盖整个 `[quality]` 节，再加上通道、样本数和采样率（`session.py:368-372`）。所以哪怕只改一个只影响第二轮的参数（例如 `line_ratio_max`），第一轮也会重跑（`session.py:402-406`）。
 
 ### 3.6 关键代码摘录
 
@@ -543,10 +544,10 @@ def apply_overrides(masks: list[dict], overrides: list[QcOverride]) -> list[dict
 
 #### 3.7.3 决定怎样进入流水线（从 S2 起生效）
 
-- `PrepSession.effective_qc`（`session.py:197-203`）把同一组决定**分别**应用到存储的 `QcFit.masks` 和 `QcFit.calibration` 上。这里的 QcFit 是第一轮结果，以 `qc_key` 为键缓存在 `work/qc.json`（`session.py:401-408`）。逐步预览（`session.py:336`）、ASR 校准（`session.py:466`）和最终运行（`session.py:237`）用的都是它。所以被手工标坏的段会在 S2 置零或插值，ASR 不从中学习，滤波器在边界重置；被撤掉的段不再置零（`docs/p12_findings.md` §3 的实测：给 F3 标了 880–920 s，最终结果里该段 F3 全为 0，其他通道不变）。
+- `PrepSession.effective_qc`（`session.py:197-203`）把同一组决定**分别**应用到存储的 `QcFit.masks` 和 `QcFit.calibration` 上。这里的 QcFit 是第一轮结果，以 `qc_key` 为键缓存在 `work/qc.json`（`session.py:402-409`）。逐步预览（`session.py:336`）、ASR 校准（`session.py:467`）和最终运行（`session.py:237`）用的都是它。所以被手工标坏的段会在 S2 置零或插值，ASR 不从中学习，滤波器在边界重置；被撤掉的段不再置零（`docs/p12_findings.md` §3 的实测：给 F3 标了 880–920 s，最终结果里该段 F3 全为 0，其他通道不变）。
 - 一点不对称：`calibration` 里的 `suspect` 段撤不掉，所以撤掉一段之后，这段数据仍可能不被当作插值供体或 ASR 校准数据。这是按代码推出的行为，没有在真实数据上单独验证。
-- 人工决定不改变第一轮检测本身。`qc_key` 不含决定，所以不会重跑检测；但 `overrides_sig`（`session.py:193-195`，决定列表的 SHA-1）进入阶段签名和 ASR 键（`session.py:291`、`session.py:378`）。决定一改，旧结果就变成“已过期”（`session.py:161-171`；结果目录里保存了 `overrides_sig.txt`，`session.py:250`）。
-- `run_record` 把收到的 `qc.masks`（即已应用决定的掩码）写进 `fitted.json`（`runner.py:342`），也写进最终 `quality.json` 的第一轮部分（`runner.py:342`）。
+- 人工决定不改变第一轮检测本身。`qc_key` 不含决定，所以不会重跑检测；但 `overrides_sig`（`session.py:193-195`，决定列表的 SHA-1）进入阶段签名和 ASR 键（`session.py:291`、`session.py:379`）。决定一改，旧结果就变成“已过期”（`session.py:161-171`；结果目录里保存了 `overrides_sig.txt`，`session.py:250`）。
+- `run_record` 把收到的 `qc.masks`（即已应用决定的掩码）写进 `fitted.json`（`runner.py:348`），也写进最终 `quality.json` 的第一轮部分（`runner.py:348`）。
 - S7 残余段不受“不是坏段”影响：它们不进入预处理的输入，撤掉也不会改变结果（`docs/p16_findings.md` §2 与“没做 / 后续”）。
 
 #### 3.7.4 查看器里的坏道清单：`bad_groups` 并集
@@ -588,7 +589,7 @@ def apply_overrides(masks: list[dict], overrides: list[QcOverride]) -> list[dict
 
 人的决定（“不是坏段”）按**看到的标注**切掩码：`apply_overrides` 切掉的是标注区间，剩下的片段只在标注还碰到它的地方保留门控，剩下的回溯缩短；合并时取较早的证据。
 
-**第二轮**：保留，但定位成**只读审计**（在最终信号上看还剩什么），PREP 也是插值后再检测一次只报告、不再修补。实测（92 h × 19 通道）它净新增的检测只有 `composite_outlier` 约 0.10% 的通道时间，其中仅 12% 落在共模片段里；这一轮的置零（残余处理）没有改。
+**第二轮**：保留，且已经改成**只读审计**（`residual_apply` 默认关：在最终信号上看还剩什么，写掩码和可疑标记，不改信号），PREP 也是插值后再检测一次只报告、不再修补。实测（92 h × 19 通道）它净新增的检测只有 `composite_outlier` 约 0.10% 的通道时间，其中仅 12% 落在共模片段里；这一轮原来的置零（残余处理）也改成了默认不做（`residual_apply`，见 3.3.4），最终信号 = S6 的值。
 
 **旧结果**：第一轮的规则变了，所以 `QC_VERSION` 从 1 变成 2：写进 `fitted.json`，也进了 `qc_key`。旧结果显示为“已过期”，旧的 `qc.json` 不会被复用；需要重新运行。
 

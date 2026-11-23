@@ -26,7 +26,7 @@ def legacy_case_signal():
 
 
 def config_for(ref, interp, asr):
-    return make_config(NAMES, repair=dict(asr_calibration_seconds=10, asr_cutoff=3., interpolate=interp, asr=asr), processing=dict(reference=ref))
+    return make_config(NAMES, repair=dict(asr_calibration_seconds=10, asr_cutoff=3., interpolate=interp, asr=asr), processing=dict(reference=ref, residual_apply=True))  # (the legacy engine zeroed what its second round judged invalid)
 
 
 def run(x, cfg, **kw):

@@ -333,3 +333,50 @@ def test_the_clip_level_is_a_parameter_of_the_card_with_a_range_and_shown_in_the
     res = run_record(lambda a, b: x[:, a:b], x.shape[1], FS, NAMES, cfg, limits=LIMITS)
     items = {i.id: i for i in compute_items(res.fitted, res.report, dict(masks=res.quality_masks, flags=res.quality_flags), 90.0)}
     assert items["qc.clip"].title == "限幅值（手动设置）" and "30000" in items["qc.clip"].value
+
+
+# ------------------------------------------------------------------------------------------------ S7 is an audit
+def noisy_channel_case():
+    x = noise(120)
+    x[2, 40 * FS:80 * FS] *= 30.0  # one channel far noisier than the rest for 40 s: not flat, not clipped, not common to the others
+    return x
+
+
+def run_s7(x, **processing):
+    return run_record(lambda a, b: x[:, a:b], x.shape[1], FS, NAMES, make_config(NAMES, processing=processing))
+
+
+def test_the_residual_check_by_default_only_marks_it_does_not_touch_the_signal():
+    x = noisy_channel_case()
+    audit = run_s7(x)
+    off = run_s7(x, residual_enabled=False)
+    assert np.array_equal(audit.signal, off.signal)  # the final signal is S6, sample for sample
+    found = [m for m in audit.quality_masks if m["channel"] == NAMES[2] and "composite_outlier" in m["reason"]]
+    assert found and min(m["start"] for m in found) < 48 and not [m for m in off.quality_masks if "composite_outlier" in m["reason"]]  # still found and written as masks
+    assert audit.report["residual_handler_actions"] == []  # nothing is recorded as zeroed or reconstructed
+    assert not [f for f in audit.quality_flags if f["status"] == "reconstructed"]
+
+
+def test_the_old_behaviour_is_a_switch_the_channel_judged_invalid_is_zeroed_in_the_output():
+    x = noisy_channel_case()
+    audit, apply = run_s7(x), run_s7(x, residual_apply=True)
+    zeroed = (apply.signal[2] == 0.0) & (audit.signal[2] != 0.0)
+    assert zeroed.sum() > 250 * 10 and not (apply.signal[[0, 1, 3, 4, 5, 6, 7]] != audit.signal[[0, 1, 3, 4, 5, 6, 7]]).any()  # only that channel, only where the second round judged it
+    assert [a for a in apply.report["residual_handler_actions"] if a["reason"] == "output_masked_placeholder"]
+    interp = run_record(lambda a, b: x[:, a:b], x.shape[1], FS, NAMES, make_config(NAMES, repair=dict(interpolate=True), processing=dict(residual_apply=True)))
+    assert [f for f in interp.quality_flags if f["status"] == "reconstructed"]  # reconstructed means it really was
+    plain = run_record(lambda a, b: x[:, a:b], x.shape[1], FS, NAMES, make_config(NAMES, repair=dict(interpolate=True)))
+    assert not [f for f in plain.quality_flags if f["status"] == "reconstructed"]  # and an audit claims no reconstruction
+
+
+def test_the_switch_is_on_the_card_and_does_not_change_the_asr_calibration_key(tmp_path):
+    from eegstudio.pipeline import cards as cd
+    from eegstudio.pipeline.session import PrepSession
+    from test_session import FakeRecord
+    cfg = make_config(NAMES)
+    p = next(p for p in cd.card_values(cfg, "residual") if p["key"] == "processing.residual_apply")
+    assert p["value"] is False and p["kind"] == "bool" and not p["advanced"]
+    s = PrepSession(FakeRecord(), tmp_path / "work")
+    before = s.asr_key()
+    assert s.set_value("processing.residual_apply", True) == "" and s.asr_key() == before  # the ASR calibration comes before the residual check
+    assert cd.signature(s.cfg, "residual") != cd.signature(make_config(s.names), "residual")

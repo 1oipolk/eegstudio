@@ -74,6 +74,7 @@ notch_enabled = true
 lowpass_enabled = true
 resample_enabled = true # false: no decimation, the output keeps the input rate (and output_hz is ignored)
 residual_enabled = true
+residual_apply = false # the residual check (S7) only marks what it finds (final masks, suspect flags); true: the channels it judges invalid are also zeroed / interpolated in the output, as the legacy engine did
 highpass_hz = 0.5
 highpass_order = 2
 lowpass_pass_hz = 40

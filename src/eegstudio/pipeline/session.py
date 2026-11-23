@@ -375,6 +375,7 @@ class PrepSession:
         cfg = cfg or self.cfg
         c = copy.deepcopy(cfg)
         c["processing"].pop("residual_enabled", None)  # the residual check comes after ASR
+        c["processing"].pop("residual_apply", None)
         return hashlib.sha1((json.dumps(c, sort_keys=True) + self.qc_key(cfg) + self.overrides_sig()).encode()).hexdigest()[:16]
 
     def _read_json(self, name: str):

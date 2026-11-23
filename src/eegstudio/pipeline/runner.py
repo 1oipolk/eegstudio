@@ -225,12 +225,15 @@ class Pipeline:
 
 
 class ResidualStage(Step):
-    """Second round on the final signal: residual anomalies become masks and are zeroed/interpolated forward in time."""
+    """Second round on the final signal: what is still wrong becomes masks and flags (an audit of the output). With ``processing.residual_apply`` the channels it
+    judges invalid are also zeroed / interpolated forward in time in the output, as the legacy engine did; by default the signal passes unchanged (the audit
+    changed 0.1 % of the samples on real records, and "fixing" what a soft rule found in the output is not what a check is for)."""
     name, label = "residual", "残余复检（第二轮）"
 
     def __init__(self, names, config, protected=(), warmup_seconds=0.0, out_fs=None):
         self.config = config
         self.enabled = bool(config["processing"].get("residual_enabled", True))
+        self.apply = bool(config["processing"].get("residual_apply", False))
         out_fs = out_fs or config["processing"]["output_hz"]
         self.detector = residual_detector(config, names, out_fs)
         self.handler = ResidualChannelHandler(names, out_fs, config["repair"], protected, warmup_seconds)
@@ -240,8 +243,11 @@ class ResidualStage(Step):
         if not self.enabled:  # no second round: the signal passes, there are no residual rows
             return y
         rows = self.detector.feed(y)
-        out = self.handler.apply(y, rows)
+        out = self.handler.apply(y, rows)  # (it also classifies the rows: warm-ups and the stretches the first round already masked are not judged)
         self.rows.extend(rows)
+        if not self.apply:  # an audit: the signal is not touched, and nothing is recorded as zeroed or reconstructed
+            self.handler.actions.clear()
+            return y
         return out
 
 

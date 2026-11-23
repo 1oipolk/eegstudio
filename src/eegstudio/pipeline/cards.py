@@ -107,10 +107,11 @@ CARDS: tuple[Card, ...] = (
         Param("processing.stop_attenuation_db", "阻带衰减", "float", 30, 120, 5, "dB", advanced=True),
     ), "抗混叠低通 + 整数倍降采样"),
     Card("residual", "⑦ 残余复检", "S7", (("processing.residual_enabled", "残余复检"),), (
+        Param("processing.residual_apply", "把判为无效的通道置零/插值", "bool", help="默认只检测、标掩码和可疑标记，最终信号不变（实测只涉及约 0.1% 的样本）；打开后还会在输出里把它判为无效的通道置零（开了插值就插值），与旧引擎一致"),
         Param("processing.warmup_seconds", "预热时长", "float", 5, 120, 5, "s", advanced=True),
         Param("processing.physical_min_uv", "物理下限", "float", -20000, 0, 100, "µV", advanced=True),
         Param("processing.physical_max_uv", "物理上限", "float", 0, 20000, 100, "µV", advanced=True),
-    ), "对最终信号再做一轮检测；残余异常成为掩码"),
+    ), "对最终信号再做一轮检测（只读审计）：还剩的异常成为最终掩码和可疑标记，信号不变；可选再置零"),
 )
 CARD_BY_NAME = {c.name: c for c in CARDS}
 PARAM_BY_KEY = {p.key: p for c in CARDS for p in c.params}
