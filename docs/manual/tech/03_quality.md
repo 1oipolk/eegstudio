@@ -10,13 +10,13 @@
 
 快照的定义见 `src/eegstudio/pipeline/runner.py:24-25`：`S1 原始（质量掩码为叠加层）→ S2 坏道置零/插值 → S3 高通+陷波 → S4 去伪迹 (ASR) → S5 重参考 → S6 低通+降采样 → S7 残余复检（最终）`。S2 到 S5 的顺序可以从预设里选（`runner.py:28-41`），但 S1 永远在最前，S6 永远在最后，S7 接在 S6 的输出后面。
 
-- **S1（第一轮）**：`fit_qc`（`runner.py:67-89`）分块扫一遍原始记录，产出 `QcFit(masks, calibration)`。**S1 不改信号**（卡片说明“只产生掩码，不改信号；掩码是之后每一步的输入”，`src/eegstudio/pipeline/cards.py:71`），S1 快照就是原始信号，掩码作为叠加层显示。
-- **S2 到 S6**：`Pipeline` 把 `qc.masks` 和 `qc.calibration` 交给 `MaskTracker`（`runner.py:125`，`src/eegstudio/pipeline/steps.py:47-104`），把它们变成每个数据块逐通道的 `bad` 和 `caution` 标志，后面每一步都看这两个标志。
-- **S7（第二轮）**：`ResidualStage`（`runner.py:226-244`）在 S6 输出（输出采样率，默认 250 Hz）上再跑一次检测器，把新发现的残余异常**往后**置零或插值，并写进最终的质量掩码（`runner.py:323`、`runner.py:340-341`）。
+- **S1（第一轮）**：`fit_qc`（`runner.py:67-90`）分块扫一遍原始记录，产出 `QcFit(masks, calibration)`。**S1 不改信号**（卡片说明“只产生掩码，不改信号；掩码是之后每一步的输入”，`src/eegstudio/pipeline/cards.py:73`），S1 快照就是原始信号，掩码作为叠加层显示。
+- **S2 到 S6**：`Pipeline` 把 `qc.masks` 和 `qc.calibration` 交给 `MaskTracker`（`runner.py:126`，`src/eegstudio/pipeline/steps.py:47-104`），把它们变成每个数据块逐通道的 `bad` 和 `caution` 标志，后面每一步都看这两个标志。
+- **S7（第二轮）**：`ResidualStage`（`runner.py:227-245`）在 S6 输出（输出采样率，默认 250 Hz）上再跑一次检测器，把新发现的残余异常**往后**置零或插值，并写进最终的质量掩码（`runner.py:324`、`runner.py:341-342`）。
 
 #### 3.1.2 掩码契约：四种状态
 
-一条掩码的结构是 `{channel, start, end, reason, status}`，时间以秒计、从记录开头算起（`src/eegstudio/viewer_core/quality_view.py:4`）。`status` 只取下面四个值；没有记录就等于没有存标记，**不代表“临床上干净”**（`src/eegstudio/pipeline/engine/channel_quality.py:128-131`）。
+一条掩码的结构是 `{channel, start, end, reason, status}`，时间以秒计、从记录开头算起（`src/eegstudio/viewer_core/quality_view.py:4`）。`status` 只取下面四个值；没有记录就等于没有存标记，**不代表“临床上干净”**（`src/eegstudio/pipeline/engine/channel_quality.py:132-135`）。
 
 | status | 界面名与颜色（`quality_view.py:16-17`） | 含义 | 来源 |
 |---|---|---|---|
@@ -25,14 +25,14 @@
 | `suspect` | 疑似，黄 `#e0a020` | 触发了软规则，需要留意但不判死 | 单独的大幅值 `high_amplitude`、突跳 `step`、原始极端值 `raw_extreme_*`；ASR 超限 `asr_limit_or_unstable` |
 | `reconstructed` | 重构，蓝 `#3a78c8` | 这里的数值是算出来的，不是采集到的 | 插值 `spatial_idw`/`output_spatial_idw`，ASR 重构 `asr_reconstructed` |
 
-`sample_flags`（`channel_quality.py:128-140`）把四种状态编码成 uint8 位域：无效 1、未知 2、疑似 4、重构 8。这个函数是从旧软件的数据集格式移植来的，`eegstudio/src` 里目前没有地方调用它（全文检索确认）。
+`sample_flags`（`channel_quality.py:132-144`）把四种状态编码成 uint8 位域：无效 1、未知 2、疑似 4、重构 8。这个函数是从旧软件的数据集格式移植来的，`eegstudio/src` 里目前没有地方调用它（全文检索确认）。
 
 #### 3.1.3 下游怎么对待每种状态
 
-- **S1 的 `masks`**（原始硬故障检测器产生，只有 `invalid` 和 `unknown`）：`MaskTracker` 只要某个通道当前被任何一条 mask 覆盖就记为 `bad`，**不区分 status**（`steps.py:91`）。所以开头 `quality_warmup` 那一个窗口（默认 0–2 s）在所有通道上也会被当作坏段。`bad` 的通道在 S2 置零或插值（`steps.py:116-130`）；`bad` 状态一变，S3/S6 的滤波器状态就重置，ASR 重新计时，同时记一段 `filter_recovery`（`runner.py:179-186`）；平均参考只用 `~bad` 的通道（`steps.py:265-267`）；任何通道 `bad` 时 ASR 都不作用于这个块（`steps.py:189`）。
-- **S1 的 `calibration`**（诊断检测器产生，`invalid`/`unknown`/`suspect` 三种都收）：变成 `caution`（`steps.py:58-61`、`steps.py:95`）。`caution` 的通道不能当插值的供体（`steps.py:120`），这些时段也不能拿来做 ASR 校准（`steps.py:162-167`、`steps.py:206-215`；`fit_asr` 同样用 `qc.calibration`，`runner.py:95`）。**它不会让信号被置零。**
-- **S7 的行**：`invalid` 从判定时刻起往后填充（插值，否则置零）；不是 `good` 的通道（含 `unknown`、`suspect`）不当插值供体（`channel_quality.py:213-221`）。
-- **最终的 `quality.json`**：`final_quality`（`channel_quality.py:143-162`）把 `invalid` 和 `unknown` 归入 `masks`，把 `suspect` 和 `reconstructed` 归入 `flags`，然后按“通道 + 状态”裁剪、合并（`normalized_intervals`，`channel_quality.py:102-125`），写进 `quality.json`（`runner.py:390`）。
+- **S1 的 `masks`**（原始硬故障检测器产生，只有 `invalid` 和 `unknown`）：`MaskTracker` 只要某个通道当前被任何一条 mask 覆盖就记为 `bad`，**不区分 status**（`steps.py:91`）。所以开头 `quality_warmup` 那一个窗口（默认 0–2 s）在所有通道上也会被当作坏段。`bad` 的通道在 S2 置零或插值（`steps.py:116-130`）；`bad` 状态一变，S3/S6 的滤波器状态就重置，ASR 重新计时，同时记一段 `filter_recovery`（`runner.py:180-187`）；平均参考只用 `~bad` 的通道（`steps.py:265-267`）；任何通道 `bad` 时 ASR 都不作用于这个块（`steps.py:189`）。
+- **S1 的 `calibration`**（诊断检测器产生，`invalid`/`unknown`/`suspect` 三种都收）：变成 `caution`（`steps.py:58-61`、`steps.py:95`）。`caution` 的通道不能当插值的供体（`steps.py:120`），这些时段也不能拿来做 ASR 校准（`steps.py:162-167`、`steps.py:206-215`；`fit_asr` 同样用 `qc.calibration`，`runner.py:96`）。**它不会让信号被置零。**
+- **S7 的行**：`invalid` 从判定时刻起往后填充（插值，否则置零）；不是 `good` 的通道（含 `unknown`、`suspect`）不当插值供体（`channel_quality.py:217-225`）。
+- **最终的 `quality.json`**：`final_quality`（`channel_quality.py:147-166`）把 `invalid` 和 `unknown` 归入 `masks`，把 `suspect` 和 `reconstructed` 归入 `flags`，然后按“通道 + 状态”裁剪、合并（`normalized_intervals`，`channel_quality.py:106-129`），写进 `quality.json`（`runner.py:391`）。
 
 ### 3.2 检测器 `CausalQuality`：逐步算法
 
@@ -41,7 +41,7 @@
 - 观察窗 `window = round(fs × window_seconds)`，更新步长 `step = round(fs × step_seconds)`（`quality.py:63-64`）。要求窗长至少 2 个样本、步长至少 1 个样本、窗长是步长的整数倍，而且两者乘以 fs 后都必须是整样本（误差 ≤ 1e-8），否则抛 `ValueError`（`quality.py:65-68`）。默认 2 s / 1 s；在 500 Hz 下就是 1000 / 500 个样本。
 - `feed` 把任意长的输入块切到步长网格上（`quality.py:95`：`n=min(self.step-self.position%self.step, ...)`）。只有当 `position % step == 0` 且 `position >= window` 时才做一次判定（`quality.py:113-114`）。所以判定时刻固定在“从记录开头起的步长整数倍”，**和读文件的块大小无关**（`quality.py:58`；`p1_p2_findings.md` §2 实测块大小的影响 < 1e-12）。
 - 判定时刻为 `t = position/fs`。只用缓冲区里最近 `window` 个样本，即 `[t − window_seconds, t)`（`quality.py:103`、`quality.py:111`），结论写到 `[t, t + step_seconds)`（`quality.py:203-204`：`start=start, end=start+self.step/self.fs, observation_start=(position-window)/fs, observation_end=start`）。例：在 t = 10 s 看 [8, 10)，结论对 [10, 11) 生效，**不回填过去，不用未来样本**（旧手册 `prep/src/eegprep/manual/stage2-quality.md` “时序”一节的说法相同）。
-- 文件末尾不补判：没收满一步的尾巴不产生判定（`quality.py:59`）。最后一行可能超出记录末尾，最终合并时会裁到记录时长（`channel_quality.py:109-110`）。
+- 文件末尾不补判：没收满一步的尾巴不产生判定（`quality.py:59`）。最后一行可能超出记录末尾，最终合并时会裁到记录时长（`channel_quality.py:113-114`）。
 - 第一个观察窗收满之前没有判定。`initial_rows`（`quality.py:214-216`）为每个通道补一行 `[0, window_seconds)`，`reasons='quality_warmup'`、`state='unknown'`。
 
 #### 3.2.2 检测前的滤波（只用于诊断检测器）
@@ -75,7 +75,7 @@
 
 #### 3.2.4 判定时追加的规则（`_decide`，`quality.py:117-211`）
 
-- `nonfinite`：原始窗口里有非有限值（`quality.py:119`、`quality.py:160`）。实际运行中 `Pipeline.process` 遇到非有限输入会直接报错（`runner.py:175-176`），而从 int16 计数换算来的 µV 也不会出现非有限值，所以这一条主要是保护性的。
+- `nonfinite`：原始窗口里有非有限值（`quality.py:119`、`quality.py:160`）。实际运行中 `Pipeline.process` 遇到非有限输入会直接报错（`runner.py:176-177`），而从 int16 计数换算来的 µV 也不会出现非有限值，所以这一条主要是保护性的。
 - 原始 `low_std`：在**未滤波**的原始窗口上 `std < std_min_uv` 也记 `low_std`，防止陷波或高通掩盖断线或平直（`quality.py:163-164`）。严格模式（`hard_strict`）下不加这一条。
 - `saturation`：有 ADC 限值 `limits[i] = (lo, hi, tol)` 时，把 `raw <= lo + tol` 或 `raw >= hi − tol` 的样本算作触轨。严格模式要求触轨样本比例 `>= saturation_fraction`，非严格模式只要有一个样本触轨就算（`quality.py:166-170`）。限值由 `adc_limits`（`runner.py:54-56`）按每通道增益算：`(−32768·g, 32767·g, g)`，容差是一个计数。增益从记录的 `uv_per_count` 读，读不全就传 `None`，此时不做饱和检测（`src/eegstudio/pipeline/session.py:360-362`）。旧软件用 EDF 的物理量程、容差取 0.25 个分辨率（`prep/src/eegprep/assess.py:73-77`）。这是新旧之间的一处输入差异：检测算法相同，限值的来源不同。
 - `raw_extreme_amplitude`、`raw_extreme_step`：只在 `raw_extreme_guard` 打开时检查（诊断检测器会打开），条件是原始窗口最大绝对值 `> raw_abs_max_uv`、原始相邻差 `> raw_step_max_uv`（`quality.py:175-177`）。按 `p0_findings.md` §9 记录的 NK 增益 0.09765625 µV/计数，int16 的满量程约为 ±3200 µV，低于默认的 5000 µV，所以在这类数据上 `raw_extreme_amplitude` 理论上不会触发。这是推算，没有在结果文件上核对。
@@ -99,7 +99,7 @@
 
 ### 3.3 从行到严重度，再到区间
 
-#### 3.3.1 `classify_rows`（`channel_quality.py:51-68`）
+#### 3.3.1 `classify_rows`（`channel_quality.py:55-72`）
 
 三个集合在 `channel_quality.py:12-14` 定义：`HARD = {flat, saturation, nonfinite}`，`RESIDUAL = HARD ∪ {low_std, line_noise, composite_outlier}`，`UNKNOWN = {quality_warmup, notch_warmup, filter_warmup, filter_recovery}`。每一行按下面的顺序判定：
 
@@ -110,13 +110,13 @@
 - 只有 `recovery_hold`：沿用这个通道上一行的严重度（`states`），没有上一行时为 `unknown`。如果沿用的是 `invalid`，`invalid_reasons` 写 `recovery_hold`。
 - 都不满足：`good`。
 
-#### 3.3.2 `intervals`（`channel_quality.py:71-74`）
+#### 3.3.2 `intervals`（`channel_quality.py:75-78`）
 
-把指定严重度的行直接转成区间 `{channel, start, end, reason, status}`，每行一段（默认一步 1 s）。`reason` 优先取 `invalid_reasons`。合并发生在后面：最终结果在 `normalized_intervals` 里按“通道 + 状态”合并（`channel_quality.py:102-125`）；人工决定生效时在 `apply_overrides` 里合并（`quality_view.py:230-246`）。
+把指定严重度的行直接转成区间 `{channel, start, end, reason, status}`，每行一段（默认一步 1 s）。`reason` 优先取 `invalid_reasons`。合并发生在后面：最终结果在 `normalized_intervals` 里按“通道 + 状态”合并（`channel_quality.py:106-129`）；人工决定生效时在 `apply_overrides` 里合并（`quality_view.py:230-246`）。
 
 #### 3.3.3 三种检测器配置对照
 
-第一轮 `fit_qc` 在同一遍读数中并行喂给两个检测器（`runner.py:76-84`）。第二轮在 S6 输出上用第三种配置：
+第一轮 `fit_qc` 在同一遍读数中并行喂给两个检测器（`runner.py:77-85`）。第二轮在 S6 输出上用第三种配置：
 
 | | 原始硬故障检测器 `raw_detector` | 诊断检测器 `diagnostic_detector` | 残余检测器 `residual_detector` |
 |---|---|---|---|
@@ -134,15 +134,15 @@
 
 #### 3.3.4 第二轮：`ResidualStage` 与 `ResidualChannelHandler`
 
-- `run_record` 先构造 `Pipeline`，再构造 `ResidualStage`（`runner.py:311-316`）。`protect_residual=True`（默认）时，第一轮的每条 mask 向后延长一个滤波稳定时间 `settling`，作为保护区间；预热时长取 `max(processing.warmup_seconds, settling)`。
-- 每个块的处理顺序是 `stage.process(pipe.process(x))`（`runner.py:323`）。`ResidualStage.process` 先在**未填充**的 S6 输出上 `detector.feed(y)`，再 `handler.apply(y, rows)`（`runner.py:238-244`）。检测看到的始终是处理后、尚未被本轮填充的波形，“填补不会把它认证为好数据”（`channel_quality.py:166-169`）。
-- `apply` 先把观察范围落在预热期内的行改成 `filter_warmup`，与保护区间重叠的行改成 `filter_recovery`，两者都标 `quality_unassessed`（`channel_quality.py:196-201`）。这样做是为了不在第一轮置零的边缘或滤波器恢复期里检出“离群”，越修越多（`docs/p16_findings.md` §2）。然后分类（`channel_quality.py:202`，`hard=False`，即 `RESIDUAL` 算无效）。
-- 填充严格往后：在每个判定边界 `round(start·fs)` 处更新 `bad = (severity == 'invalid')`、`untrusted = (severity != 'good')`；从这个边界到下一个边界，对 `bad` 通道用空间插值（排除 `bad`、`untrusted` 和受保护的通道），插值条件不满足时置零，并记 `output_spatial_idw` 或 `output_masked_placeholder`（`channel_quality.py:206-222`）。
-- `processing.residual_enabled = false` 时直接放行，只剩 `initial_rows`（`runner.py:232`、`runner.py:239-240`）。
-- 跑完后再对 `stage.rows` 统一做一次 `classify_rows`（`runner.py:340`），因为开头的预热行从没进过 `apply`，还没有严重度。然后 `final_quality` 合成最终结果：第一轮 masks + 全通道 `[0, warmup)` 的 `filter_warmup`（unknown）+ 残余的 invalid/unknown + `filter_resets`（unknown）+ 处理动作（`reference_unavailable` 为 invalid，插值和 ASR 重构为 reconstructed，`asr_excess_mask` 改名为 `asr_limit_or_unstable` 并记 suspect；`masked_placeholder` 已由 masks 覆盖，跳过）（`channel_quality.py:143-162`）。
+- `run_record` 先构造 `Pipeline`，再构造 `ResidualStage`（`runner.py:312-317`）。`protect_residual=True`（默认）时，第一轮的每条 mask 向后延长一个滤波稳定时间 `settling`，作为保护区间；预热时长取 `max(processing.warmup_seconds, settling)`。
+- 每个块的处理顺序是 `stage.process(pipe.process(x))`（`runner.py:324`）。`ResidualStage.process` 先在**未填充**的 S6 输出上 `detector.feed(y)`，再 `handler.apply(y, rows)`（`runner.py:239-245`）。检测看到的始终是处理后、尚未被本轮填充的波形，“填补不会把它认证为好数据”（`channel_quality.py:170-173`）。
+- `apply` 先把观察范围落在预热期内的行改成 `filter_warmup`，与保护区间重叠的行改成 `filter_recovery`，两者都标 `quality_unassessed`（`channel_quality.py:200-205`）。这样做是为了不在第一轮置零的边缘或滤波器恢复期里检出“离群”，越修越多（`docs/p16_findings.md` §2）。然后分类（`channel_quality.py:206`，`hard=False`，即 `RESIDUAL` 算无效）。
+- 填充严格往后：在每个判定边界 `round(start·fs)` 处更新 `bad = (severity == 'invalid')`、`untrusted = (severity != 'good')`；从这个边界到下一个边界，对 `bad` 通道用空间插值（排除 `bad`、`untrusted` 和受保护的通道），插值条件不满足时置零，并记 `output_spatial_idw` 或 `output_masked_placeholder`（`channel_quality.py:210-226`）。
+- `processing.residual_enabled = false` 时直接放行，只剩 `initial_rows`（`runner.py:233`、`runner.py:240-241`）。
+- 跑完后再对 `stage.rows` 统一做一次 `classify_rows`（`runner.py:341`），因为开头的预热行从没进过 `apply`，还没有严重度。然后 `final_quality` 合成最终结果：第一轮 masks + 全通道 `[0, warmup)` 的 `filter_warmup`（unknown）+ 残余的 invalid/unknown + `filter_resets`（unknown）+ 处理动作（`reference_unavailable` 为 invalid，插值和 ASR 重构为 reconstructed，`asr_excess_mask` 改名为 `asr_limit_or_unstable` 并记 suspect；`masked_placeholder` 已由 masks 覆盖，跳过）（`channel_quality.py:147-166`）。
 - **S7 之后不再修补**：残余段作为掩码随数据交给下游，“不是坏段”的决定对它们不起作用（`docs/p16_findings.md` §2）。
 
-`channel_quality.combine`（`channel_quality.py:84-99`）和 `quality.window_bad`（`quality.py:219-225`）是旧软件 Stage 2 的辅助函数，一同移植过来，但 `eegstudio/src` 里没有地方调用。
+`channel_quality.combine`（`channel_quality.py:88-103`）和 `quality.window_bad`（`quality.py:219-225`）是旧软件 Stage 2 的辅助函数，一同移植过来，但 `eegstudio/src` 里没有地方调用。
 
 ### 3.4 实际调用的包与函数
 
@@ -161,19 +161,19 @@
 | `numpy.exp` | 自适应阈值换回 µV | `quality.py:208` |
 | `collections.deque(maxlen=)` | 自适应历史 | `quality.py:2`、`quality.py:87` |
 | `numpy.isfinite`、`numpy.where` | 非有限检测与置零 | `quality.py:106-108`、`quality.py:119-120`、`quality.py:161` |
-| `bisect.bisect_right` | S7 中查行是否落在保护区间内 | `channel_quality.py:195-199` |
-| `numpy.ceil`、uint8 位或 | 样本级位域 | `channel_quality.py:136-139` |
-| `engine.repair.spatial_weights` | 近似 10-20 平面坐标的反距离加权插值矩阵（最多 `interpolation_max_bad` 个坏道） | `src/eegstudio/pipeline/engine/repair.py:19-33`，在 `channel_quality.py:214` 和 `steps.py:120` 调用 |
-| `engine.repair.add_interval` | 连续动作区间的追加或延长 | `repair.py:73-81`，在 `channel_quality.py:217` 调用 |
+| `bisect.bisect_right` | S7 中查行是否落在保护区间内 | `channel_quality.py:199-203` |
+| `numpy.ceil`、uint8 位或 | 样本级位域 | `channel_quality.py:140-143` |
+| `engine.repair.spatial_weights` | 近似 10-20 平面坐标的反距离加权插值矩阵（最多 `interpolation_max_bad` 个坏道） | `src/eegstudio/pipeline/engine/repair.py:19-33`，在 `channel_quality.py:218` 和 `steps.py:120` 调用 |
+| `engine.repair.add_interval` | 连续动作区间的追加或延长 | `repair.py:73-81`，在 `channel_quality.py:221` 调用 |
 | `hashlib.sha1` | 掩码 ID、质量检测缓存键、决定签名 | `quality_view.py:21-23`、`session.py:193-195`、`session.py:368-372` |
 
 ### 3.5 参数表
 
-默认值来自 `src/eegstudio/pipeline/default.toml:6-31`（`[quality]`）和 `default.toml:75`、`default.toml:86`、`default.toml:89-90`（`[processing]`），由 `config.defaults()` 读入（`src/eegstudio/pipeline/config.py:10-11`）。旧版本保存的参数表缺键时，由 `config.complete` 补上默认值（`config.py:14-22`）。`make_config` 拒绝未知的节和键（`config.py:29-35`）。界面名称和范围来自 `cards.py:54-71`（① 坏道质量掩码）与 `cards.py:107-111`（⑦ 残余复检）。`cards.set_value` 对卡片上的数值参数检查 `lo ≤ v ≤ hi`，越界时报“…应在 lo–hi 之间”（`cards.py:158-159`）。不在卡片上的参数不受界面范围约束，只受引擎自身的检查。
+默认值来自 `src/eegstudio/pipeline/default.toml:6-31`（`[quality]`）和 `default.toml:76`、`default.toml:87`、`default.toml:90-91`（`[processing]`），由 `config.defaults()` 读入（`src/eegstudio/pipeline/config.py:10-11`）。旧版本保存的参数表缺键时，由 `config.complete` 补上默认值（`config.py:14-22`）。`make_config` 拒绝未知的节和键（`config.py:29-35`）。界面名称和范围来自 `cards.py:54-73`（① 坏道质量掩码）与 `cards.py:109-113`（⑦ 残余复检）。`cards.set_value` 对卡片上的数值参数检查 `lo ≤ v ≤ hi`，越界时报“…应在 lo–hi 之间”（`cards.py:160-161`）。不在卡片上的参数不受界面范围约束，只受引擎自身的检查。
 
 | TOML 键 | 含义 | 单位 | 默认 | 界面名称 | 界面范围（步进） | 使用位置 |
 |---|---|---|---|---|---|---|
-| `quality.window_seconds` | 观察窗长 | s | 2 | 判定窗长（高级） | 1–10（0.5） | `quality.py:63`、`quality.py:65-68`、`runner.py:78-79`、`runner.py:236` |
+| `quality.window_seconds` | 观察窗长 | s | 2 | 判定窗长（高级） | 1–10（0.5） | `quality.py:63`、`quality.py:65-68`、`runner.py:79-80`、`runner.py:237` |
 | `quality.step_seconds` | 更新步长，也是每行的长度 | s | 1 | 判定步长（高级） | 0.25–5（0.25） | `quality.py:64`、`quality.py:87`、`quality.py:135` |
 | `quality.recovery_updates` | 连续多少次干净判定才恢复 | 次 | 3 | — | — | `quality.py:202` |
 | `quality.flat_tolerance_uv` | 相邻差不超过多少算平直 | µV | 0.05 | 平坦容差（高级） | 0.001–5（0.01） | `quality.py:22`、`quality.py:98` |
@@ -182,12 +182,13 @@
 | `quality.common_mode_ptp_uv` | 共模：2 s 窗内峰峰值阈值 | µV | 2000 | 共模：峰峰值阈值（高级） | 500–6000（100） | 同上 |
 | `quality.common_mode_fraction` | 共模：超限通道的比例下限 | 比例 | 0.5 | 共模：同时超限的通道比例（高级） | 0.1–1.0（0.05） | 同上；至少 4 个通道 |
 | `quality.clip_estimate` | 限幅值从数据估计 | — | true | 限幅值从数据估计（高级） | bool | `channel_quality.py` `estimate_clip_limits` |
+| `quality.clip_level_counts` | 手动设置的限幅值（计数）；0 = 自动 | 计数 | 0 | 限幅值（手动，0＝自动）（高级） | 0–32767（1） | `channel_quality.py` `estimate_clip_limits(manual_level=…)`：大于 0 时不读记录、不管数据，也不管 `clip_estimate` |
 | `quality.clip_tolerance_counts` | 限幅容差 | 计数 | 3 | 限幅容差（高级） | 0–20（1） | 同上 |
 | `quality.saturation_fraction` | 严格模式下触轨样本比例下限 | 比例 | 0.01 | 饱和比例（高级） | 0.001–0.5（0.005） | `quality.py:170`（只对原始硬故障检测器生效） |
 | `quality.std_min_uv` | 标准差低于此值判 `low_std` | µV | 0.1 | 最小标准差（高级） | 0.01–5（0.05） | `quality.py:45`、`quality.py:164` |
 | `quality.abs_max_uv` | 幅值上限，判 `high_amplitude`（疑似） | µV | 1000 | 幅值上限 | 200–5000（50） | `quality.py:45`；`quality.py:176` 用作 `raw_abs_max_uv` 缺省时的基数 |
 | `quality.step_max_uv` | 相邻点跳变上限，判 `step`（疑似） | µV | 200 | 相邻点跳变上限（高级） | 20–2000（10） | `quality.py:46`；`quality.py:177` |
-| `quality.line_hz` | 工频基频 | Hz | 50 | —（与陷波不一致时给警告，`cards.py:266-269`） | — | `quality.py:10-11` |
+| `quality.line_hz` | 工频基频 | Hz | 50 | —（与陷波不一致时给警告，`cards.py:268-271`） | — | `quality.py:10-11` |
 | `quality.line_harmonics` | 是否包含倍频 | 布尔 | true | — | — | `quality.py:11` |
 | `quality.line_max_hz` | 工频比分母频带上限，也是倍频上限 | Hz | 100 | — | — | `quality.py:9`、`quality.py:35` |
 | `quality.line_halfwidth_hz` | 每个工频中心两侧的半带宽 | Hz | 1 | — | — | `quality.py:38` |
@@ -203,13 +204,13 @@
 | `quality.raw_abs_max_uv` | 原始极端幅值（疑似） | µV | 3000（P21 前 5000，超过 ADC 范围） | — | — | `quality.py:176`（只在诊断检测器中生效） |
 | `quality.raw_step_max_uv` | 原始极端突跳（疑似） | µV | 1000 | — | — | `quality.py:177`（同上） |
 | `quality.suggest_bad_fraction` | 旧软件中“优先检查”的标记比例 | 比例 | 0.2 | — | — | `eegstudio/src` 未读取；旧软件 `prep/src/eegprep/assess.py:128` |
-| `processing.residual_enabled` | 是否做 S7 残余复检 | 布尔 | true | ⑦ 残余复检开关 | — | `runner.py:232` |
-| `processing.warmup_seconds` | S7 不评估的开头时长（取它与滤波稳定时间中的较大者） | s | 30 | 预热时长（高级） | 5–120（5） | `runner.py:316`、`runner.py:339` |
+| `processing.residual_enabled` | 是否做 S7 残余复检 | 布尔 | true | ⑦ 残余复检开关 | — | `runner.py:233` |
+| `processing.warmup_seconds` | S7 不评估的开头时长（取它与滤波稳定时间中的较大者） | s | 30 | 预热时长（高级） | 5–120（5） | `runner.py:317`、`runner.py:340` |
 | `processing.physical_min_uv`、`processing.physical_max_uv` | 旧软件写 EDF 用的物理量程 | µV | −5000 / 5000 | 物理下限 / 物理上限（高级） | −20000–0 / 0–20000（100） | `eegstudio/src` 未读取（全文检索确认） |
 
 使用时要注意：
 
-- 残余检测器在**输出采样率**下用同一组 `window_seconds`、`step_seconds`，两个采样率下都必须是整样本（`quality.py:67-68`）。例如输出 250 Hz 时步长 0.25 s 等于 62.5 个样本，引擎会报 “QC durations must use whole samples”。参数校验 `validate` 在输入和输出两个采样率下都检查这一条，不是整样本时报错（输入采样率记在 ① 卡，输出采样率记在 ⑦ 卡，`cards.py:255-259`，P19 补上），所以这样的参数表不能保存或运行。
+- 残余检测器在**输出采样率**下用同一组 `window_seconds`、`step_seconds`，两个采样率下都必须是整样本（`quality.py:67-68`）。例如输出 250 Hz 时步长 0.25 s 等于 62.5 个样本，引擎会报 “QC durations must use whole samples”。参数校验 `validate` 在输入和输出两个采样率下都检查这一条，不是整样本时报错（输入采样率记在 ① 卡，输出采样率记在 ⑦ 卡，`cards.py:257-261`，P19 补上），所以这样的参数表不能保存或运行。
 - 质量检测的缓存键覆盖整个 `[quality]` 节，再加上通道、样本数和采样率（`session.py:368-372`）。所以哪怕只改一个只影响第二轮的参数（例如 `line_ratio_max`），第一轮也会重跑（`session.py:401-405`）。
 
 ### 3.6 关键代码摘录
@@ -359,7 +360,7 @@
 
 #### 3.6.5 严重度契约与原始硬故障检测器
 
-`src/eegstudio/pipeline/engine/channel_quality.py:12-68`
+`src/eegstudio/pipeline/engine/channel_quality.py:12-72`
 
 ```
 HARD = {'flat', 'saturation', 'nonfinite'}
@@ -373,7 +374,7 @@ def raw_detector(fs, names, config, limits=None):
         common_mode=bool(config['quality'].get('common_mode_enabled', True))), limits)
 
 
-def estimate_clip_limits(read, samples, fs, limits, chunk_seconds=60.0, tolerance_counts=3, progress=None):
+def estimate_clip_limits(read, samples, fs, limits, chunk_seconds=60.0, tolerance_counts=3, progress=None, manual_level=0):
     """The level at which the signal really clips, from the data. The ADC's digital range (+-32768 counts) is not where this hardware stops: the converted records
     clip at +-32255 counts (+-3150 uV at 97.7 nV/count), the same in all 23 records of the test project, so a rail test at the digital range sees almost nothing.
 
@@ -382,6 +383,10 @@ def estimate_clip_limits(read, samples, fs, limits, chunk_seconds=60.0, toleranc
     if limits is None:
         return limits, None
     gain = np.array([l[2] for l in limits], float)  # (the limits' tolerance is one count: its size is the gain in uV per count)
+    if manual_level and manual_level > 0:  # the person's own level: no pass over the record, it is what they said
+        level = int(manual_level)
+        new = [(-level * g, level * g, tolerance_counts * g) for g in gain]
+        return new, dict(source="manual", level_counts=level, level_uv=float(level * np.median(gain)), samples_at_level=None, tolerance_counts=tolerance_counts)
     hist = np.zeros(34000, np.int64)
     step = max(1, round(fs * chunk_seconds))
     for a in range(0, samples, step):
@@ -423,7 +428,7 @@ def classify_rows(rows, hard=False, states=None):
 
 #### 3.6.6 第一轮：两个检测器、一遍读数
 
-`src/eegstudio/pipeline/runner.py:67-89`
+`src/eegstudio/pipeline/runner.py:67-90`
 
 ```
 def fit_qc(read, samples: int, fs: float, names: list[str], config: dict, limits=None, chunk_seconds: float = 60.0, progress=None) -> QcFit:
@@ -431,10 +436,11 @@ def fit_qc(read, samples: int, fs: float, names: list[str], config: dict, limits
     ``read(a, b)`` returns a (channels, n) float array in uV. With ``limits`` (the ADC's range per channel) the level at which the signal really clips is first
     estimated from the record (one extra pass, ``quality.clip_estimate``)."""
     clip = None
-    if limits is not None and config["quality"].get("clip_estimate", True):
+    manual = int(config["quality"].get("clip_level_counts", 0) or 0)  # a level the person set wins over the estimate
+    if limits is not None and (manual > 0 or config["quality"].get("clip_estimate", True)):
         limits, clip = estimate_clip_limits(read, samples, fs, limits, chunk_seconds, int(config["quality"].get("clip_tolerance_counts", 3)),
-                                            progress=(lambda f: progress(0.15 * f)) if progress else None)
-    base = 0.15 if clip is not None and progress else 0.0
+                                            progress=(lambda f: progress(0.15 * f)) if progress and not manual else None, manual_level=manual)
+    base = 0.15 if clip is not None and progress and clip.get("source") != "manual" else 0.0
     raw = raw_detector(fs, names, config, limits)
     diag = diagnostic_detector(fs, names, config, limits)
     raw_rows = initial_rows(names, config["quality"]["window_seconds"])
@@ -453,7 +459,7 @@ def fit_qc(read, samples: int, fs: float, names: list[str], config: dict, limits
 
 #### 3.6.7 第二轮：保护、分类、按判定边界往后填充
 
-`src/eegstudio/pipeline/engine/channel_quality.py:194-223`
+`src/eegstudio/pipeline/engine/channel_quality.py:198-227`
 
 ```
     def apply(self,y,rows):
@@ -540,7 +546,7 @@ def apply_overrides(masks: list[dict], overrides: list[QcOverride]) -> list[dict
 - `PrepSession.effective_qc`（`session.py:197-203`）把同一组决定**分别**应用到存储的 `QcFit.masks` 和 `QcFit.calibration` 上。这里的 QcFit 是第一轮结果，以 `qc_key` 为键缓存在 `work/qc.json`（`session.py:401-408`）。逐步预览（`session.py:336`）、ASR 校准（`session.py:466`）和最终运行（`session.py:237`）用的都是它。所以被手工标坏的段会在 S2 置零或插值，ASR 不从中学习，滤波器在边界重置；被撤掉的段不再置零（`docs/p12_findings.md` §3 的实测：给 F3 标了 880–920 s，最终结果里该段 F3 全为 0，其他通道不变）。
 - 一点不对称：`calibration` 里的 `suspect` 段撤不掉，所以撤掉一段之后，这段数据仍可能不被当作插值供体或 ASR 校准数据。这是按代码推出的行为，没有在真实数据上单独验证。
 - 人工决定不改变第一轮检测本身。`qc_key` 不含决定，所以不会重跑检测；但 `overrides_sig`（`session.py:193-195`，决定列表的 SHA-1）进入阶段签名和 ASR 键（`session.py:291`、`session.py:378`）。决定一改，旧结果就变成“已过期”（`session.py:161-171`；结果目录里保存了 `overrides_sig.txt`，`session.py:250`）。
-- `run_record` 把收到的 `qc.masks`（即已应用决定的掩码）写进 `fitted.json`（`runner.py:341`），也写进最终 `quality.json` 的第一轮部分（`runner.py:341`）。
+- `run_record` 把收到的 `qc.masks`（即已应用决定的掩码）写进 `fitted.json`（`runner.py:342`），也写进最终 `quality.json` 的第一轮部分（`runner.py:342`）。
 - S7 残余段不受“不是坏段”影响：它们不进入预处理的输入，撤掉也不会改变结果（`docs/p16_findings.md` §2 与“没做 / 后续”）。
 
 #### 3.7.4 查看器里的坏道清单：`bad_groups` 并集
@@ -549,14 +555,14 @@ def apply_overrides(masks: list[dict], overrides: list[QcOverride]) -> list[dict
 
 ### 3.8 由掩码算出的人工检查项
 
-`compute_items`（`src/eegstudio/pipeline/checks.py:108-231`）为这两步生成检查项。时长统计只算 `invalid` 和 `unknown`（`checks.py:41-46`），用的是 `fitted.masks`，即已应用人工决定的第一轮掩码。开头的 `quality_warmup` 也计入在内。
+`compute_items`（`src/eegstudio/pipeline/checks.py:108-234`）为这两步生成检查项。时长统计只算 `invalid` 和 `unknown`（`checks.py:41-46`），用的是 `fitted.masks`，即已应用人工决定的第一轮掩码。开头的 `quality_warmup` 也计入在内。
 
 - `qc.share`：各通道被掩码的时长占记录时长的比例。最高一个通道超过 20 %，或者至少 3 个通道超过 10 % 时，标为需要人看（review）；详情列出排名前 4 的通道（`checks.py:114-118`）。
 - `qc.together`：按整秒统计同时有至少 `max(3, n//4)` 个通道被掩码的秒数占比，超过 5 % 时 review。说明文字指出这通常是公共参考或运动伪迹，而不是单个坏电极（`checks.py:119-125`）。
-- `qc.list`：“坏道清单已人工浏览”，值是无效段数，总是 review，要求在检查页逐段浏览后确认（`checks.py:145-146`）。
-- `residual.counts`：最终掩码段数和提示处数，属于 info（`checks.py:221-230`）。其中“由残余复检新增”的段数，是与同一通道的任何第一轮掩码都不重叠的最终掩码（`checks.py:224-227`）。原因词不说明是哪一轮发现的，所以按时间重叠来判断。P19 之前这里靠原因字符串里有没有 `residual` 识别，而现有原因词都不含这个子串，计数总是 0（`tests/test_cards_checks.py` 的 `test_residual_count_is_the_final_masks_that_overlap_no_first_round_mask` 覆盖了新规则）。
+- `qc.list`：“坏道清单已人工浏览”，值是无效段数，总是 review，要求在检查页逐段浏览后确认（`checks.py:148-149`）。
+- `residual.counts`：最终掩码段数和提示处数，属于 info（`checks.py:224-233`）。其中“由残余复检新增”的段数，是与同一通道的任何第一轮掩码都不重叠的最终掩码（`checks.py:227-230`）。原因词不说明是哪一轮发现的，所以按时间重叠来判断。P19 之前这里靠原因字符串里有没有 `residual` 识别，而现有原因词都不含这个子串，计数总是 0（`tests/test_cards_checks.py` 的 `test_residual_count_is_the_final_masks_that_overlap_no_first_round_mask` 覆盖了新规则）。
 
-确认结果连同操作者姓名和结果 ID 存进 `checks.json`。参数或掩码一变，结果 ID 就变（`result_id` 对配置、masks 和 ASR 状态做哈希，`checks.py:35-38`），旧的确认随之失效（`checks.py:235-253`）。
+确认结果连同操作者姓名和结果 ID 存进 `checks.json`。参数或掩码一变，结果 ID 就变（`result_id` 对配置、masks 和 ASR 状态做哈希，`checks.py:35-38`），旧的确认随之失效（`checks.py:238-256`）。
 
 ### 3.9 与 PREP / EEGLAB 的对照和已知局限
 
@@ -572,7 +578,7 @@ def apply_overrides(masks: list[dict], overrides: list[QcOverride]) -> list[dict
 
 调研和实测见 `docs/p21_qc_findings.md`（23 条真实记录、pyprep 源码、EEGLAB / MNE / autoreject / FASTER 的对照）。三个问题和对应的改动：
 
-**1. 饱和规则曾经几乎不起作用。** 这批记录实际在 **±32255 个计数（±3150 µV）** 处限幅（23 条记录一致，0.2%–4.0% 的样本贴在上面，中位 1.5%），而 `adc_limits` 按数字满量程 ±32768 判，碰不到。现在 `estimate_clip_limits`（`channel_quality.py`）在第一轮前多读一遍记录，取 |计数| ≥ 30000 里最常见的值，出现 ≥ 50 次且低于数字满量程就当作限幅值；限值改成 `(−L·g, +L·g, 3·g)`（容差 3 个计数，`quality.clip_tolerance_counts`）；没有证据（没有重复的大值）或信号确实到了数字轨（≥ 32766）就沿用数字满量程。估到的值写进报告 `report.quality_clip` 和检查项 `qc.clip`。`quality.clip_estimate = false` 回到旧行为。`raw_abs_max_uv` 从 5000 改成 3000（5000 比 ADC 能显示的 ±3200 µV 还大，从未触发；它只影响诊断检测器的“可疑”，即 ASR 校准和插值供体的排除）。
+**1. 饱和规则曾经几乎不起作用。** 这批记录实际在 **±32255 个计数（±3150 µV）** 处限幅（23 条记录一致，0.2%–4.0% 的样本贴在上面，中位 1.5%），而 `adc_limits` 按数字满量程 ±32768 判，碰不到。现在 `estimate_clip_limits`（`channel_quality.py`）在第一轮前多读一遍记录，取 |计数| ≥ 30000 里最常见的值，出现 ≥ 50 次且低于数字满量程就当作限幅值；限值改成 `(−L·g, +L·g, 3·g)`（容差 3 个计数，`quality.clip_tolerance_counts`）；没有证据（没有重复的大值）或信号确实到了数字轨（≥ 32766）就沿用数字满量程。估到的值写进报告 `report.quality_clip` 和检查项 `qc.clip`。**手动设置**：`quality.clip_level_counts > 0` 时就用这个值（优先于估计，不读记录，`clip_estimate` 关着也算；报告里 `source = manual`，检查项写“手动设置”）；0 = 自动。1 个计数 = 增益 µV（本批记录 0.0977 µV，所以 32255 计数 = 3150 µV）。次序：手动 > 自动估计 > 数字满量程。`quality.clip_estimate = false` 且不手动设置，回到旧行为。`raw_abs_max_uv` 从 5000 改成 3000（5000 比 ADC 能显示的 ±3200 µV 还大，从未触发；它只影响诊断检测器的“可疑”，即 ASR 校准和插值供体的排除）。
 
 **注意后果**：规则生效后，限幅的时间会被当作硬故障掩码，S2 置零（默认不插值）。测试项目最严重的一条（J4，12.4% 的时间有共模摆幅）最终信号里精确为 0 的样本从 1.1% 升到 12.0%（单通道最高 14.2%），J5、J6 从 0.27%、0.19% 到 2.47%、1.90%。限幅是成片发生的，窗口内贴限幅样本的占比阈值（`saturation_fraction`，0.01）几乎不影响结果：占比 ≥ 1% 与 ≥ 25% 相比，覆盖的时间只从 16% 降到 9%。
 

@@ -69,10 +69,11 @@ def fit_qc(read, samples: int, fs: float, names: list[str], config: dict, limits
     ``read(a, b)`` returns a (channels, n) float array in uV. With ``limits`` (the ADC's range per channel) the level at which the signal really clips is first
     estimated from the record (one extra pass, ``quality.clip_estimate``)."""
     clip = None
-    if limits is not None and config["quality"].get("clip_estimate", True):
+    manual = int(config["quality"].get("clip_level_counts", 0) or 0)  # a level the person set wins over the estimate
+    if limits is not None and (manual > 0 or config["quality"].get("clip_estimate", True)):
         limits, clip = estimate_clip_limits(read, samples, fs, limits, chunk_seconds, int(config["quality"].get("clip_tolerance_counts", 3)),
-                                            progress=(lambda f: progress(0.15 * f)) if progress else None)
-    base = 0.15 if clip is not None and progress else 0.0
+                                            progress=(lambda f: progress(0.15 * f)) if progress and not manual else None, manual_level=manual)
+    base = 0.15 if clip is not None and progress and clip.get("source") != "manual" else 0.0
     raw = raw_detector(fs, names, config, limits)
     diag = diagnostic_detector(fs, names, config, limits)
     raw_rows = initial_rows(names, config["quality"]["window_seconds"])

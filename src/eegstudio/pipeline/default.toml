@@ -34,6 +34,7 @@ common_mode_ptp_uv = 2000 # peak-to-peak (in a 2 s window) above which a channel
 common_mode_fraction = 0.5 # share of the channels that must count
 clip_estimate = true # the level at which the signal really clips is taken from the record (the digital range is not where this hardware stops)
 clip_tolerance_counts = 3
+clip_level_counts = 0 # 0: the clip level is estimated (clip_estimate); > 0: this level in counts is used, whatever the data say
 
 [repair]
 drop_manual_bad_channels = false

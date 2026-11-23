@@ -20,7 +20,7 @@ def raw_detector(fs, names, config, limits=None):
         common_mode=bool(config['quality'].get('common_mode_enabled', True))), limits)
 
 
-def estimate_clip_limits(read, samples, fs, limits, chunk_seconds=60.0, tolerance_counts=3, progress=None):
+def estimate_clip_limits(read, samples, fs, limits, chunk_seconds=60.0, tolerance_counts=3, progress=None, manual_level=0):
     """The level at which the signal really clips, from the data. The ADC's digital range (+-32768 counts) is not where this hardware stops: the converted records
     clip at +-32255 counts (+-3150 uV at 97.7 nV/count), the same in all 23 records of the test project, so a rail test at the digital range sees almost nothing.
 
@@ -29,6 +29,10 @@ def estimate_clip_limits(read, samples, fs, limits, chunk_seconds=60.0, toleranc
     if limits is None:
         return limits, None
     gain = np.array([l[2] for l in limits], float)  # (the limits' tolerance is one count: its size is the gain in uV per count)
+    if manual_level and manual_level > 0:  # the person's own level: no pass over the record, it is what they said
+        level = int(manual_level)
+        new = [(-level * g, level * g, tolerance_counts * g) for g in gain]
+        return new, dict(source="manual", level_counts=level, level_uv=float(level * np.median(gain)), samples_at_level=None, tolerance_counts=tolerance_counts)
     hist = np.zeros(34000, np.int64)
     step = max(1, round(fs * chunk_seconds))
     for a in range(0, samples, step):

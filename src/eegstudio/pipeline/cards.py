@@ -59,6 +59,8 @@ CARDS: tuple[Card, ...] = (
         Param("quality.common_mode_ptp_uv", "共模：峰峰值阈值", "float", 500, 6000, 100, "µV", advanced=True),
         Param("quality.common_mode_fraction", "共模：同时超限的通道比例", "float", 0.1, 1.0, 0.05, "", advanced=True),
         Param("quality.clip_estimate", "限幅值从数据估计", "bool", advanced=True, help="这批记录实际在 ±32255 计数处限幅，不是数字满量程 ±32768；关掉就只认数字满量程"),
+        Param("quality.clip_level_counts", "限幅值（手动，0＝自动）", "int", 0, 32767, 1, "计数", advanced=True,
+              help="0：按“限幅值从数据估计”；大于 0：就用这个计数值（±这个值）当限幅，不管数据怎么说。1 个计数 = 增益 µV（本批记录 0.0977 µV）"),
         Param("quality.clip_tolerance_counts", "限幅容差", "int", 0, 20, 1, "计数", advanced=True),
         Param("quality.flat_seconds", "平坦判定时长", "float", 0.5, 30, 0.5, "s", advanced=True),
         Param("quality.flat_tolerance_uv", "平坦容差", "float", 0.001, 5, 0.01, "µV", advanced=True),

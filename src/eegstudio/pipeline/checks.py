@@ -136,7 +136,10 @@ def compute_items(fitted: Fitted, report: dict, quality: dict, duration: float, 
                           "多为参考电极或运动，平均参考能去掉大部分（实测约 87 %），剩下的仍比平时大一个量级；这些时间的发作判读要格外小心"))
     clip = report.get("quality_clip")
     if clip is not None:
-        if clip.get("source") == "data":
+        if clip.get("source") == "manual":
+            items.append(Item("qc.clip", "qc_mask", "限幅值（手动设置）", f"±{clip['level_counts']} 计数 = ±{clip['level_uv']:.0f} µV", "info",
+                              f"你设的值，没有看数据；饱和按它判（窗内 ≥ {100 * cfg['quality'].get('saturation_fraction', .01):.0f} % 的样本在 ±{clip.get('tolerance_counts', 3)} 计数内）。"))
+        elif clip.get("source") == "data":
             items.append(Item("qc.clip", "qc_mask", "限幅值（从数据估计）", f"±{clip['level_counts']} 计数 = ±{clip['level_uv']:.0f} µV", "info",
                               f"这个值上有 {clip['samples_at_level']} 个样本；饱和按它判（窗内 ≥ {100 * cfg['quality'].get('saturation_fraction', .01):.0f} % 的样本在 ±{clip.get('tolerance_counts', 3)} 计数内）。"
                               "数字满量程 ±32768 计数，这批记录在这之前就已限幅"))

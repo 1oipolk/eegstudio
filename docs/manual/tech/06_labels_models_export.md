@@ -244,7 +244,7 @@ P16 简化了界面，但下面这些操作在存储层仍然保留，旧数据�
 
 #### 6.1.9 医生 LOG 规则（`labels/rules.py`）
 
-默认规则沿用旧软件的 `labels` 配置（`src/eegstudio/pipeline/default.toml:51-54`），并加上整词 `EEGs`、`Ss`（`src/eegstudio/labels/rules.py:19-26`）：
+默认规则沿用旧软件的 `labels` 配置（`src/eegstudio/pipeline/default.toml:52-55`），并加上整词 `EEGs`、`Ss`（`src/eegstudio/labels/rules.py:19-26`）：
 
 | 规则 | 默认值 |
 |---|---|

@@ -295,3 +295,41 @@ def test_the_common_mode_flag_also_stands_where_the_window_is_masked_for_another
     cm = annotated(fit.flags)
     assert {f["channel"] for f in cm} == set(NAMES) and all(f["reason"] == "common_mode" and f["status"] == "suspect" for f in cm)
     assert min(f["start"] for f in cm) <= 20.5 and max(f["end"] for f in cm) >= 24.0
+
+
+def test_a_clip_level_set_by_hand_wins_over_the_estimate_and_over_the_digital_range():
+    x = clipped()
+
+    def no_read(a, b):
+        raise AssertionError("a level set by hand needs no pass over the record")
+
+    lim, info = estimate_clip_limits(no_read, x.shape[1], FS, LIMITS, manual_level=30000)
+    assert info == dict(source="manual", level_counts=30000, level_uv=pytest.approx(30000 * GAIN), samples_at_level=None, tolerance_counts=3)
+    assert lim[0] == pytest.approx((-30000 * GAIN, 30000 * GAIN, 3 * GAIN))
+    fit, _ = qc(x, LIMITS, clip_level_counts=30000)  # lower than where this signal clips: the clipped stretch is found all the more
+    assert fit.clip["source"] == "manual" and fit.clip["level_counts"] == 30000 and [m for m in fit.masks if "saturation" in m["reason"]]
+    off, _ = qc(x, LIMITS, clip_estimate=False, clip_level_counts=32255)  # the estimate is off, the level is the person's: it still counts
+    assert off.clip["source"] == "manual" and [m for m in off.masks if "saturation" in m["reason"]]
+    none, _ = qc(x, LIMITS, clip_estimate=False)  # no estimate and no level: only the digital range, which this signal never reaches
+    assert none.clip is None and not [m for m in none.masks if "saturation" in m["reason"]]
+    auto, _ = qc(x, LIMITS, clip_level_counts=0)
+    assert auto.clip["source"] == "data" and auto.clip["level_counts"] == 32255
+    assert qc(x, None, clip_level_counts=30000)[0].clip is None  # no ADC range known (no limits): nothing to apply it to
+
+
+def test_the_clip_level_is_a_parameter_of_the_card_with_a_range_and_shown_in_the_checks():
+    from eegstudio.pipeline import cards as cd
+    from eegstudio.pipeline.checks import compute_items
+    cfg = make_config(NAMES)
+    adv = {p["key"]: p for p in cd.card_values(cfg, "qc_mask") if p["advanced"]}
+    assert adv["quality.clip_level_counts"]["value"] == 0 and adv["quality.clip_level_counts"]["hi"] == 32767 and adv["quality.clip_estimate"]["value"] is True
+    cd.set_value(cfg, "quality.clip_level_counts", 30000)
+    assert cfg["quality"]["clip_level_counts"] == 30000
+    for bad in (-1, 32768):
+        with pytest.raises(ValueError):
+            cd.set_value(cfg, "quality.clip_level_counts", bad)
+    assert cd.signature(cfg, "qc_mask") != cd.signature(make_config(NAMES), "qc_mask")  # another level: another quality check
+    x = clipped(seconds=90)
+    res = run_record(lambda a, b: x[:, a:b], x.shape[1], FS, NAMES, cfg, limits=LIMITS)
+    items = {i.id: i for i in compute_items(res.fitted, res.report, dict(masks=res.quality_masks, flags=res.quality_flags), 90.0)}
+    assert items["qc.clip"].title == "限幅值（手动设置）" and "30000" in items["qc.clip"].value
