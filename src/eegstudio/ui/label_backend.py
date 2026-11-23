@@ -375,6 +375,16 @@ class LabelBackend(QObject):
         return self._g("refs", [])
 
     @pyqtProperty("QVariantList", notify=changed)
+    def doctorReferences(self):
+        """The judging page's doctor column: the doctor's seizure starts / ends."""
+        return [r for r in self._g("refs", []) if r["source"] != "auto"]
+
+    @pyqtProperty("QVariantList", notify=changed)
+    def modelReferences(self):
+        """The judging page's model column: the model's labels (empty in a blind review)."""
+        return [r for r in self._g("refs", []) if r["source"] == "auto"]
+
+    @pyqtProperty("QVariantList", notify=changed)
     def manualSegments(self):
         """The judging page's right column: the person's segments, which are the final labels (unfinished ones lack an end)."""
         return [dict(r, selected=r["id"] == self._selected) for r in self._g("manual", [])]

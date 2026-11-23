@@ -15,7 +15,7 @@ def x():
 
 
 def cfg(**changes):
-    c = make_config(NAMES, repair=dict(asr_calibration_seconds=10, asr_cutoff=3.0))
+    c = make_config(NAMES, repair=dict(asr_calibration_seconds=10, asr_cutoff=3.0, interpolate=False))  # (zeros are what these tests look at)
     for key, v in changes.items():
         section, name = key.split("__")
         c[section][name] = v
@@ -31,7 +31,7 @@ def run(x, c, **kw):
 
 def test_defaults_have_every_part_on():
     c = make_config(NAMES)
-    assert all(cards.is_enabled(c, k) for k in ("repair", "hp_notch", "lp_decimate", "residual")) and not cards.is_enabled(c, "asr") and not cards.is_enabled(c, "reref")
+    assert all(cards.is_enabled(c, k) for k in ("repair", "hp_notch", "lp_decimate")) and not cards.is_enabled(c, "residual") and not cards.is_enabled(c, "asr") and not cards.is_enabled(c, "reref")
     assert [p["on"] for p in cards.part_values(c, "hp_notch")] == [True, True] and [p["label"] for p in cards.part_values(c, "lp_decimate")] == ["低通", "降采样"]
 
 

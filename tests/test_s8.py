@@ -50,13 +50,13 @@ def test_s8_settings_are_kept_with_the_work_folder_and_reach_the_scan_job(projec
     from eegstudio.viewer_core.viewmodel import ViewModel
     from eegstudio.ui.viewer_backend import ViewerBackend
     prep = PrepBackend(GroupSession(project, jobs=1))
-    assert prep.detect_settings() == dict(auto=False, detector="EventNet", source="raw")  # the default: the raw signal, each model's own preprocessing
+    assert prep.detect_settings() == dict(auto=True, detector="EventNet", source="raw")  # the default: the raw signal, each model's own preprocessing
     changed = []
     prep.detectChanged.connect(lambda: changed.append(1))
     prep.setDetectOption("source", "final")
     prep.setDetectOption("detector", "DINO-EEG")
     prep.setDetectOption("source", "nonsense")
-    assert prep.detect_settings() == dict(auto=False, detector="DINO-EEG", source="final") and changed == [1, 1]
+    assert prep.detect_settings() == dict(auto=True, detector="DINO-EEG", source="final") and changed == [1, 1]
     assert PrepBackend(GroupSession(project, jobs=1)).detect["sourceIndex"] == 1  # kept
     vm = ViewModel({"S0": ArraySource("S0", "原始", ["Fp1"], 250.0, np.zeros((1, 2500), np.float32))}, ["Fp1"], 10.0)
     lb = LabelBackend(ViewerBackend(vm, [("S0", "原始")]), LabelStore(tmp_path / "l", 10.0, []), "rec", "scalp", None, tmp_path / "det", "t")

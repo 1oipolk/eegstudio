@@ -12,7 +12,7 @@
 |---|---|---|---|---|
 | S0 | 原始 | `ReaderSource`（`src/eegstudio/ui/app.py:49-50`） | 输入 | — |
 | S1 | 原始（质量掩码为叠加层） | `MaskTracker`（`src/eegstudio/pipeline/steps.py:47`） | 输入 | 总是运行：信号不变，产物是掩码 |
-| S2 | 坏道置零/插值 | `Repair`（`src/eegstudio/pipeline/steps.py:108`） | 输入 | 开，置零（`repair.interpolate = false`） |
+| S2 | 坏道置零/插值 | `Repair`（`src/eegstudio/pipeline/steps.py:108`） | 输入 | 开，插值（`repair.interpolate = true`；坏道多于 2 个或好通道少于 4 个时回退为置零） |
 | S3 | 高通 + 陷波 | `HpNotch`（`src/eegstudio/pipeline/steps.py:134`） | 输入 | 开：0.5 Hz 二阶 Butterworth + 50/100 Hz 陷波 |
 | S4 | 去伪迹 (ASR) | `Asr`（`src/eegstudio/pipeline/steps.py:149`） | 输入 | **关**（`repair.asr = false`） |
 | S5 | 重参考 | `Reference`（`src/eegstudio/pipeline/steps.py:220`） | 输入 | `preserve`（保留系统参考，即不做） |
@@ -388,7 +388,7 @@ def spatial_weights(names,bad,config):
 | TOML 键 | 含义 | 单位 | 默认 | 界面标签（cards.py） | 范围 / 校验 | 使用位置 |
 |---|---|---|---|---|---|---|
 | `repair.enabled` | 是否替换坏道（关：只掩码） | — | true | 开关“修复坏道” | bool | `src/eegstudio/pipeline/runner.py:128` |
-| `repair.interpolate` | 插值（否则置零） | — | false | 用相邻通道插值（否则置零） | bool；S2 关闭时打开它会得到警告（`cards.py:293-294`） | `src/eegstudio/pipeline/steps.py:120` |
+| `repair.interpolate` | 插值（否则置零） | — | true | 用相邻通道插值（否则置零） | bool；S2 关闭时打开它会得到警告（`cards.py:293-294`） | `src/eegstudio/pipeline/steps.py:120` |
 | `repair.interpolation_max_bad` | 同一时刻可插值的最多目标数（含疑似通道） | 个 | 2 | 同时可插值的最多坏道数（高级） | int 1–8 | `src/eegstudio/pipeline/engine/repair.py:23` |
 | `repair.interpolation_min_good` | 至少需要的供体数 | 个 | 4 | 至少需要的好通道数（高级） | int 2–19；插值开启且大于通道数 − 1 时为硬错误（`cards.py:265-266`） | `src/eegstudio/pipeline/engine/repair.py:23` |
 

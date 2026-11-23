@@ -232,7 +232,7 @@ class ResidualStage(Step):
 
     def __init__(self, names, config, protected=(), warmup_seconds=0.0, out_fs=None):
         self.config = config
-        self.enabled = bool(config["processing"].get("residual_enabled", True))
+        self.enabled = bool(config["processing"].get("residual_enabled", False))
         self.apply = bool(config["processing"].get("residual_apply", False))
         out_fs = out_fs or config["processing"]["output_hz"]
         self.detector = residual_detector(config, names, out_fs)

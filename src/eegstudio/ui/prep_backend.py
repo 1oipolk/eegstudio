@@ -72,7 +72,7 @@ class PrepBackend(QObject):
 
     # ------------------------------------------------------------------ S8: the automatic detection (a setting of the work folder)
     detectChanged = pyqtSignal()  # the model / its input changed here: the labelling page follows
-    DETECT_DEFAULTS = dict(auto=False, detector="EventNet", source="raw")
+    DETECT_DEFAULTS = dict(auto=True, detector="EventNet", source="raw")
     DETECT_SOURCES = {"raw": "原始＋模型自己的预处理（推荐）", "final": "最终信号 S7"}
 
     def _detect_path(self):
@@ -105,7 +105,7 @@ class PrepBackend(QObject):
 
     @pyqtProperty(bool, notify=changed)
     def autoDetect(self):
-        """Scan every record with the detector when a run has finished (off unless the person turned it on)."""
+        """Scan every record with the detector when a run has finished (on unless the person turned it off)."""
         return bool(self.detect_settings()["auto"])
 
     @pyqtSlot(bool)

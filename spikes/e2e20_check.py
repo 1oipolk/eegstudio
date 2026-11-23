@@ -133,7 +133,7 @@ def main():
     tabs.setProperty("currentIndex", 3)
     pump(app, 0.5)
     check("the model and the audit are folded away", find(root, "autoToggle") is not None and not find(root, "scanAll").isVisible() and find(root, "acceptButton") is None)
-    check("two columns: the references (doctor / model) and the person's segments", find(root, "refView").isVisible() and find(root, "manualView").isVisible() and len(labels.references) == len(
+    check("two columns: the references (doctor / model) and the person's segments", find(root, "doctorRefView").isVisible() and find(root, "modelRefView").isVisible() and find(root, "manualView").isVisible() and len(labels.references) == len(
         [r for r in labels.store.all_items()]), f"{len(labels.references)} references, {len(labels.manualSegments)} segments")
     before = {r["id"] for r in labels.manualSegments}
     be.vm.jump_to(seg.offset + 2000.0, span=120.0)

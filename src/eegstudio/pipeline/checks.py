@@ -130,7 +130,7 @@ def compute_items(fitted: Fitted, report: dict, quality: dict, duration: float, 
         if b > a:
             cm_sec, last = cm_sec + (b - a), b
     p_ = cfg["quality"]
-    if p_.get("common_mode_enabled", True):
+    if p_.get("common_mode_enabled", False):
         items.append(Item("qc.common", "qc_mask", "共模大摆幅（多数通道同时）", f"{cm_sec:.0f} s（{_pct(cm_sec / duration)}）", "review" if cm_sec / duration > 0.05 else "ok",
                           f"窗内峰峰值 > {p_.get('common_mode_ptp_uv', 2000):g} µV 的通道 ≥ {100 * p_.get('common_mode_fraction', .5):.0f} %：全通道标为“可疑”，不置零；"
                           "多为参考电极或运动，平均参考能去掉大部分（实测约 87 %），剩下的仍比平时大一个量级；这些时间的发作判读要格外小心"))

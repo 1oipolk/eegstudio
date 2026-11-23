@@ -20,6 +20,7 @@ def noise(seconds=60, n=len(NAMES), seed=0, amp=10.0):
 
 
 def qc(x, limits=None, **quality):
+    quality.setdefault("common_mode_enabled", True)  # (off by default: the tests of the flag switch it on)
     cfg = make_config(NAMES[: len(x)], quality=quality)
     return fit_qc(lambda a, b: x[:, a:b], x.shape[1], FS, NAMES[: len(x)], cfg, limits), cfg
 
@@ -93,7 +94,7 @@ def test_the_flag_needs_enough_channels_and_can_be_switched_off():
 def test_the_flag_reaches_the_result_the_fitted_state_and_the_check_items():
     x = noise(120)
     burst(x, 60, 66)
-    cfg = make_config(NAMES)
+    cfg = make_config(NAMES, quality=dict(common_mode_enabled=True))
     res = run_record(lambda a, b: x[:, a:b], x.shape[1], FS, NAMES, cfg)
     cm = [f for f in res.quality_flags if "common_mode" in f["reason"]]
     assert cm and min(f["start"] for f in cm) == pytest.approx(60.0, abs=0.2) and max(f["end"] for f in cm) >= 66  # (from where the swing began)
@@ -343,7 +344,16 @@ def noisy_channel_case():
     return x
 
 
+def test_the_defaults_the_flag_and_the_residual_check_are_off_interpolation_is_on():
+    c = make_config(NAMES)
+    assert c["quality"]["common_mode_enabled"] is False and c["processing"]["residual_enabled"] is False and c["repair"]["interpolate"] is True
+    x = noise()
+    burst(x, 30, 36)
+    assert not fit_qc(lambda a, b: x[:, a:b], x.shape[1], FS, NAMES, c, None).flags  # nothing is flagged unless the person asks
+
+
 def run_s7(x, **processing):
+    processing.setdefault("residual_enabled", True)  # (off by default)
     return run_record(lambda a, b: x[:, a:b], x.shape[1], FS, NAMES, make_config(NAMES, processing=processing))
 
 
@@ -360,13 +370,14 @@ def test_the_residual_check_by_default_only_marks_it_does_not_touch_the_signal()
 
 def test_the_old_behaviour_is_a_switch_the_channel_judged_invalid_is_zeroed_in_the_output():
     x = noisy_channel_case()
-    audit, apply = run_s7(x), run_s7(x, residual_apply=True)
+    audit = run_s7(x)
+    apply = run_record(lambda a, b: x[:, a:b], x.shape[1], FS, NAMES, make_config(NAMES, repair=dict(interpolate=False), processing=dict(residual_enabled=True, residual_apply=True)))  # (zeros: no interpolation)
     zeroed = (apply.signal[2] == 0.0) & (audit.signal[2] != 0.0)
     assert zeroed.sum() > 250 * 10 and not (apply.signal[[0, 1, 3, 4, 5, 6, 7]] != audit.signal[[0, 1, 3, 4, 5, 6, 7]]).any()  # only that channel, only where the second round judged it
     assert [a for a in apply.report["residual_handler_actions"] if a["reason"] == "output_masked_placeholder"]
-    interp = run_record(lambda a, b: x[:, a:b], x.shape[1], FS, NAMES, make_config(NAMES, repair=dict(interpolate=True), processing=dict(residual_apply=True)))
+    interp = run_record(lambda a, b: x[:, a:b], x.shape[1], FS, NAMES, make_config(NAMES, repair=dict(interpolate=True), processing=dict(residual_enabled=True, residual_apply=True)))
     assert [f for f in interp.quality_flags if f["status"] == "reconstructed"]  # reconstructed means it really was
-    plain = run_record(lambda a, b: x[:, a:b], x.shape[1], FS, NAMES, make_config(NAMES, repair=dict(interpolate=True)))
+    plain = run_record(lambda a, b: x[:, a:b], x.shape[1], FS, NAMES, make_config(NAMES, repair=dict(interpolate=True), processing=dict(residual_enabled=True)))
     assert not [f for f in plain.quality_flags if f["status"] == "reconstructed"]  # and an audit claims no reconstruction
 
 

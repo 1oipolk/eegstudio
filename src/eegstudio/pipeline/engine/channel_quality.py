@@ -17,7 +17,7 @@ UNKNOWN = {'quality_warmup', 'notch_warmup', 'filter_warmup', 'filter_recovery'}
 def raw_detector(fs, names, config, limits=None):
     return CausalQuality(fs, names, dict(config['quality'], pre_notch=False,
         adaptive=False, hard_only=True, hard_strict=True, raw_extreme_guard=False,
-        common_mode=bool(config['quality'].get('common_mode_enabled', True))), limits)
+        common_mode=bool(config['quality'].get('common_mode_enabled', False))), limits)
 
 
 def estimate_clip_limits(read, samples, fs, limits, chunk_seconds=60.0, tolerance_counts=3, progress=None, manual_level=0):

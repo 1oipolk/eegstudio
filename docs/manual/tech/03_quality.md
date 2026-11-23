@@ -178,7 +178,7 @@
 | `quality.recovery_updates` | 连续多少次干净判定才恢复 | 次 | 3 | — | — | `quality.py:202` |
 | `quality.flat_tolerance_uv` | 相邻差不超过多少算平直 | µV | 0.05 | 平坦容差（高级） | 0.001–5（0.01） | `quality.py:22`、`quality.py:98` |
 | `quality.flat_seconds` | 平直持续多久判 `flat` | s | 2 | 平坦判定时长（高级） | 0.5–30（0.5） | `quality.py:46`、`quality.py:179` |
-| `quality.common_mode_enabled` | 标记共模大摆幅（全通道“可疑”，不置零） | — | true | 标记共模大摆幅 | bool | `quality.py` `_decide`（第一轮原始检测器） |
+| `quality.common_mode_enabled` | 标记共模大摆幅（全通道“可疑”，不置零） | — | false | 标记共模大摆幅 | bool | `quality.py` `_decide`（第一轮原始检测器） |
 | `quality.common_mode_ptp_uv` | 共模：2 s 窗内峰峰值阈值 | µV | 2000 | 共模：峰峰值阈值 | 500–6000（100） | 同上 |
 | `quality.common_mode_fraction` | 共模：超限通道的比例下限 | 比例 | 0.5 | 共模：同时超限的通道比例（高级） | 0.1–1.0（0.05） | 同上；至少 4 个通道 |
 | `quality.clip_estimate` | 限幅值从数据估计 | — | true | 限幅值从数据估计 | bool | `channel_quality.py` `estimate_clip_limits` |
@@ -204,7 +204,7 @@
 | `quality.raw_abs_max_uv` | 原始极端幅值（疑似） | µV | 3000（P21 前 5000，超过 ADC 范围） | — | — | `quality.py:176`（只在诊断检测器中生效） |
 | `quality.raw_step_max_uv` | 原始极端突跳（疑似） | µV | 1000 | — | — | `quality.py:177`（同上） |
 | `quality.suggest_bad_fraction` | 旧软件中“优先检查”的标记比例 | 比例 | 0.2 | — | — | `eegstudio/src` 未读取；旧软件 `prep/src/eegprep/assess.py:128` |
-| `processing.residual_enabled` | 是否做 S7 残余复检 | 布尔 | true | ⑦ 残余复检开关 | — | `runner.py:235` |
+| `processing.residual_enabled` | 是否做 S7 残余复检 | 布尔 | false | ⑦ 残余复检开关 | — | `runner.py:235` |
 | `processing.residual_apply` | S7 是否把判为无效的通道置零/插值 | 布尔 | false | 把判为无效的通道置零/插值 | — | `ResidualStage.apply`；不影响 ASR 校准的键 |
 | `processing.warmup_seconds` | S7 不评估的开头时长（取它与滤波稳定时间中的较大者） | s | 30 | 预热时长（高级） | 5–120（5） | `runner.py:323`、`runner.py:346` |
 | `processing.physical_min_uv`、`processing.physical_max_uv` | 旧软件写 EDF 用的物理量程 | µV | −5000 / 5000 | 物理下限 / 物理上限（高级） | −20000–0 / 0–20000（100） | `eegstudio/src` 未读取（全文检索确认） |
@@ -372,7 +372,7 @@ UNKNOWN = {'quality_warmup', 'notch_warmup', 'filter_warmup', 'filter_recovery'}
 def raw_detector(fs, names, config, limits=None):
     return CausalQuality(fs, names, dict(config['quality'], pre_notch=False,
         adaptive=False, hard_only=True, hard_strict=True, raw_extreme_guard=False,
-        common_mode=bool(config['quality'].get('common_mode_enabled', True))), limits)
+        common_mode=bool(config['quality'].get('common_mode_enabled', False))), limits)
 
 
 def estimate_clip_limits(read, samples, fs, limits, chunk_seconds=60.0, tolerance_counts=3, progress=None, manual_level=0):

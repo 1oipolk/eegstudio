@@ -593,22 +593,34 @@ Rectangle {
                                     CB { objectName: "undoButton"; text: "↶ 撤销"; enabled: labels.canUndo; onClicked: labels.undo() }
                                     CB { text: "↷ 重做"; enabled: labels.canRedo; onClicked: labels.redo() } }
                                 Text { visible: labels.message !== ""; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#a0522d"; text: labels.message }
-                                // the two columns: references | the person's segments (final)
-                                Row { width: parent.width; height: 250; spacing: 4
+                                // the references, one column each (the doctor's marks | the model's labels), and the person's segments (the final labels) under them
+                                Row { width: parent.width; height: 210; spacing: 4
                                     Column { width: (parent.width - 5) / 2; height: parent.height; spacing: 1
-                                        Text { font.pixelSize: 11; font.bold: true; color: "#243746"; text: "医生 / 模型（参考，" + labels.references.length + "）" }
-                                        KeepListView { id: refView; objectName: "refView"; width: parent.width; height: parent.height - 18; source: function () { return labels.references }
+                                        Text { font.pixelSize: 11; font.bold: true; color: "#243746"; text: "医生（参考，" + labels.doctorReferences.length + "）" }
+                                        KeepListView { id: docRefView; objectName: "doctorRefView"; width: parent.width; height: parent.height - 18; source: function () { return labels.doctorReferences }
                                             ScrollBar.vertical: ScrollBar { }
-                                            delegate: Rectangle { objectName: "ref_" + modelData.id; width: refView.width; height: 34; color: modelData.selected ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "#eef2f5"
+                                            delegate: Rectangle { objectName: "ref_" + modelData.id; width: docRefView.width; height: 34; color: modelData.selected ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "#eef2f5"
                                                 Rectangle { width: 5; height: parent.height; color: modelData.color }
                                                 Text { x: 9; y: 2; width: parent.width - 11; elide: Text.ElideRight; font.pixelSize: 11; color: "#243746"
-                                                    text: (modelData.category === "onset" ? "▶ " : modelData.category === "end" ? "◀ " : "") + modelData.timeText.substring(6, 14) + (modelData.endText ? "–" + modelData.endText.substring(0, 8) : "") + " " + (modelData.source === "auto" ? modelData.scoreText : modelData.text) }
+                                                    text: (modelData.category === "onset" ? "▶ " : modelData.category === "end" ? "◀ " : "") + modelData.timeText.substring(6, 14) + (modelData.endText ? "–" + modelData.endText.substring(0, 8) : "") + " " + modelData.text }
                                                 Text { x: 9; y: 18; width: parent.width - 11; elide: Text.ElideRight; font.pixelSize: 9; color: "#6b7a89"
-                                                    text: modelData.sourceName + (labels.recordCount > 1 ? " · " + modelData.record : "") + " · " + modelData.timeText.substring(0, 5) }
+                                                    text: (labels.recordCount > 1 ? modelData.record + " · " : "") + modelData.timeText.substring(0, 5) }
                                                 MouseArea { anchors.fill: parent; onClicked: labels.jumpToMark(modelData.id) } }
-                                            Text { visible: labels.references.length === 0; anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: "没有医生的发作起止标记或模型标签" } } }
+                                            Text { visible: labels.doctorReferences.length === 0; anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: "没有医生的发作起止标记" } } }
                                     Rectangle { width: 1; height: parent.height; color: "#c9d3db" }
                                     Column { width: (parent.width - 5) / 2; height: parent.height; spacing: 1
+                                        Text { font.pixelSize: 11; font.bold: true; color: "#6b4a99"; text: "模型（参考，" + labels.modelReferences.length + "）" }
+                                        KeepListView { id: modelRefView; objectName: "modelRefView"; width: parent.width; height: parent.height - 18; source: function () { return labels.modelReferences }
+                                            ScrollBar.vertical: ScrollBar { }
+                                            delegate: Rectangle { objectName: "ref_" + modelData.id; width: modelRefView.width; height: 34; color: modelData.selected ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "#eef2f5"
+                                                Rectangle { width: 5; height: parent.height; color: modelData.color }
+                                                Text { x: 9; y: 2; width: parent.width - 11; elide: Text.ElideRight; font.pixelSize: 11; color: "#243746"
+                                                    text: modelData.timeText.substring(6, 14) + (modelData.endText ? "–" + modelData.endText.substring(0, 8) : "") + " " + modelData.scoreText }
+                                                Text { x: 9; y: 18; width: parent.width - 11; elide: Text.ElideRight; font.pixelSize: 9; color: "#6b7a89"
+                                                    text: (modelData.channels > 0 ? modelData.channels + " 通道 · " : "") + (labels.recordCount > 1 ? modelData.record + " · " : "") + modelData.timeText.substring(0, 5) }
+                                                MouseArea { anchors.fill: parent; onClicked: labels.jumpToMark(modelData.id) } }
+                                            Text { visible: labels.modelReferences.length === 0; anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: labels.blind ? "盲评中：模型的标签已隐藏" : "还没有模型标签" } } } }
+                                    Column { width: parent.width; height: 150; spacing: 1
                                         Text { font.pixelSize: 11; font.bold: true; color: "#1b4f9c"; text: "人工（最终，" + labels.manualSegments.length + "）" }
                                         KeepListView { id: manView; objectName: "manualView"; width: parent.width; height: parent.height - 18; source: function () { return labels.manualSegments }
                                             ScrollBar.vertical: ScrollBar { }
@@ -619,7 +631,7 @@ Rectangle {
                                                 Text { x: 9; y: 18; width: parent.width - 11; elide: Text.ElideRight; font.pixelSize: 9; color: "#6b7a89"
                                                     text: (modelData.kind === "span" ? ((modelData.endT - modelData.startT).toFixed(1) + " s") : "缺" + (modelData.kind === "start" ? "结束" : "开始")) + (labels.recordCount > 1 ? " · " + modelData.record : "") + " · " + (modelData.kind === "span" ? modelData.startText.substring(0, 5) : "") + (modelData.badge === "model_auto" ? " · ⚙ 模型自动" : "") + (modelData.track === "manual" && modelData.kind === "span" ? " · 旧草稿：选中后“保存起止”记为最终" : "") }
                                                 MouseArea { anchors.fill: parent; onClicked: labels.jumpTo(modelData.id) } }
-                                            Text { visible: labels.manualSegments.length === 0; anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: "还没有人工段：在上面选“框选一段”或“标开始/结束线”" } } } }
+                                            Text { visible: labels.manualSegments.length === 0; anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: "还没有人工段：在上面选“框选一段”或“标开始/结束线”" } } }
                                 // the selected segment: its times, and delete
                                 Rectangle { objectName: "segmentEditor"; visible: labels.selected.editable === true; width: parent.width; height: visible ? editCol.height + 12 : 0; color: "#f7f9fb"; border.color: "#c9d3db"; radius: 3
                                     Column { id: editCol; x: 6; y: 6; width: parent.width - 12; spacing: 4

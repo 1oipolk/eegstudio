@@ -100,6 +100,7 @@ def test_the_run_uses_the_reviewed_quality_check_and_stores_its_own(s, monkeypat
 def test_a_stretch_marked_bad_by_hand_changes_what_the_pipeline_does(s):
     import numpy as np
     from eegstudio.viewer_core.quality_view import QcOverride
+    s.set_value("repair.interpolate", False)  # (a zeroed stretch is the plain thing to look at; interpolation is on by default)
     s.ensure_working()
     plain = s.working_fitted()
     assert not any(m.get("reason") == "manual" for m in plain.masks)
