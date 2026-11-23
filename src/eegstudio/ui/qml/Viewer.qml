@@ -306,6 +306,7 @@ Rectangle {
                     CL { text: "坏段"; color: "#41546a"; anchors.verticalCenter: parent.verticalCenter }
                     CC { implicitWidth: 76; model: backend.badDisplayNames; onActivated: backend.setBadDisplay(currentText) }
                     CK { text: "显示掩码"; checked: true; onToggled: backend.setShowMasks(checked) }
+                    CK { objectName: "showFlagsBox"; text: "显示可疑标记"; checked: backend.showFlags; onToggled: { backend.setShowFlags(checked); checked = Qt.binding(function() { return backend.showFlags }) } }
                     CK { text: "自动增益"; checked: true; onToggled: backend.setGainMode(checked ? "auto" : "fixed") } }
                 Row { spacing: 4
                     CL { text: "行高"; color: "#41546a"; anchors.verticalCenter: parent.verticalCenter }

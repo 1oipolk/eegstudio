@@ -14,7 +14,8 @@ from pathlib import Path
 
 import numpy as np
 
-from .engine.channel_quality import ResidualChannelHandler, classify_rows, final_quality, intervals, raw_detector
+from .engine.channel_quality import ResidualChannelHandler, classify_rows, common_mode_flags, estimate_clip_limits, final_quality, intervals, raw_detector
+from .masks import QC_VERSION
 from .engine.quality import CausalQuality, initial_rows
 from .engine.signal import output_rate, split_design
 from .montage import output_names, pairing_of
@@ -57,13 +58,21 @@ def adc_limits(gains_uv_per_count) -> list[tuple[float, float, float]]:
 
 @dataclass
 class QcFit:
-    masks: list[dict]  # raw hard faults (invalid/unknown): channels are quarantined through the whole chain
+    masks: list[dict]  # raw hard faults (invalid/unknown): channels are quarantined through the whole chain; ``start`` gates, ``lead`` is how far the evidence reaches back
     calibration: list[dict]  # additional distrust (suspect included): excluded from ASR calibration and interpolation donors
+    flags: list[dict] = field(default_factory=list)  # raw suspects that do not gate anything: the common-mode flag (all channels at once)
+    clip: dict | None = None  # where the signal clips, estimated from the record (None: not estimated)
 
 
 def fit_qc(read, samples: int, fs: float, names: list[str], config: dict, limits=None, chunk_seconds: float = 60.0, progress=None) -> QcFit:
     """First quality round over the whole record, streamed in chunks (the decisions do not depend on the chunk size).
-    ``read(a, b)`` returns a (channels, n) float array in uV."""
+    ``read(a, b)`` returns a (channels, n) float array in uV. With ``limits`` (the ADC's range per channel) the level at which the signal really clips is first
+    estimated from the record (one extra pass, ``quality.clip_estimate``)."""
+    clip = None
+    if limits is not None and config["quality"].get("clip_estimate", True):
+        limits, clip = estimate_clip_limits(read, samples, fs, limits, chunk_seconds, int(config["quality"].get("clip_tolerance_counts", 3)),
+                                            progress=(lambda f: progress(0.15 * f)) if progress else None)
+    base = 0.15 if clip is not None and progress else 0.0
     raw = raw_detector(fs, names, config, limits)
     diag = diagnostic_detector(fs, names, config, limits)
     raw_rows = initial_rows(names, config["quality"]["window_seconds"])
@@ -74,10 +83,10 @@ def fit_qc(read, samples: int, fs: float, names: list[str], config: dict, limits
         raw_rows.extend(raw.feed(x))
         diag_rows.extend(diag.feed(x))
         if progress:
-            progress(min(1.0, (a + step) / samples))
+            progress(base + (1.0 - base) * min(1.0, (a + step) / samples))
     classify_rows(raw_rows, hard=True)
     classify_rows(diag_rows)
-    return QcFit(intervals(raw_rows), intervals(diag_rows, ("invalid", "unknown", "suspect")))
+    return QcFit(intervals(raw_rows), intervals(diag_rows, ("invalid", "unknown", "suspect")), common_mode_flags(raw_rows), clip)
 
 
 def fit_asr(read, samples: int, fs: float, names: list[str], config: dict, qc: QcFit, chunk_seconds: float = 10.0, progress=None, cancelled=None) -> dict | None:
@@ -245,7 +254,9 @@ class Fitted:
     masks: list[dict]
     calibration: list[dict]
     asr: dict | None
+    qc_version: int = 1  # the rules of the first quality round the masks were made with (masks.py); a result of other rules is not "fresh"
     output_names: list[str] | None = None  # the rows of the final signal when they are not the electrodes (the pairs of a bipolar run); None: ``names``
+    flags: list[dict] = field(default_factory=list)  # the first round's suspect intervals (the common-mode flag), as the quality check made them
 
     @property
     def rows(self) -> list[str]:
@@ -253,12 +264,13 @@ class Fitted:
         return list(self.output_names or output_names(self.config, self.names))
 
     def to_json(self) -> dict:
-        return dict(names=self.names, fs=self.fs, config=self.config, masks=self.masks, calibration=self.calibration, asr=self.asr, output_names=self.output_names)
+        return dict(names=self.names, fs=self.fs, config=self.config, masks=self.masks, calibration=self.calibration, asr=self.asr, output_names=self.output_names,
+                    qc_version=self.qc_version, flags=self.flags)
 
     @classmethod
     def from_json(cls, d: dict) -> "Fitted":
         from .config import complete
-        return cls(d["names"], d["fs"], complete(d["config"]), d["masks"], d["calibration"], d["asr"], d.get("output_names"))  # (a result of before the pairs: the electrodes)
+        return cls(d["names"], d["fs"], complete(d["config"]), d["masks"], d["calibration"], d["asr"], d.get("qc_version", 1), d.get("output_names"), d.get("flags", []))  # (a result of before the pairs: the electrodes)
 
 
 @dataclass
@@ -326,9 +338,10 @@ def run_record(read, samples: int, fs: float, names: list[str], config: dict, *,
     duration = samples / fs
     warmup = max(p["warmup_seconds"], settling)
     classify_rows(stage.rows)  # as the legacy Stage 3 did before summarising: the warm-up rows have no severity yet
-    masks, flags = final_quality(names, [], duration, qc.masks, stage.rows, dict(report, actions=report["actions"] + stage.handler.actions), warmup)
-    fitted = Fitted(list(names), fs, copy.deepcopy(config), qc.masks, qc.calibration, pipe.asr.fitted_state() if pipe.asr else None,
-                    list(pipe.pairing.names) if pipe.pairing is not None else None)
+    masks, flags = final_quality(names, [], duration, qc.masks, stage.rows, dict(report, actions=report["actions"] + stage.handler.actions), warmup, qc.flags)
+    fitted = Fitted(list(names), fs, copy.deepcopy(config), qc.masks, qc.calibration, pipe.asr.fitted_state() if pipe.asr else None, QC_VERSION,
+                    list(pipe.pairing.names) if pipe.pairing is not None else None, qc.flags)
+    report["quality_clip"] = qc.clip
     res = RunResult(final, fitted, report, masks, flags, stage.rows)
     res.taps = {k: pipe.snapshot(k) for k in taps}  # type: ignore[attr-defined]
     return res

@@ -5,7 +5,7 @@ log_encoding = "gb18030"
 
 [quality]
 saturation_fraction = 0.01
-raw_abs_max_uv = 5000
+raw_abs_max_uv = 3000 # (was 5000, above what the ADC can show: +-3200 uV; a scalp EEG above 3 mV is not physiological)
 raw_step_max_uv = 1000
 pre_highpass_hz = 0.5
 pre_notch = true
@@ -29,6 +29,11 @@ line_max_hz = 100
 line_halfwidth_hz = 1
 line_ratio_max = 0.3
 suggest_bad_fraction = 0.2
+common_mode_enabled = true # many channels with a huge peak-to-peak in the same window (reference, movement): all channels flagged "suspect", not zeroed
+common_mode_ptp_uv = 2000 # peak-to-peak (in a 2 s window) above which a channel counts
+common_mode_fraction = 0.5 # share of the channels that must count
+clip_estimate = true # the level at which the signal really clips is taken from the record (the digital range is not where this hardware stops)
+clip_tolerance_counts = 3
 
 [repair]
 drop_manual_bad_channels = false

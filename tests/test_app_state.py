@@ -6,6 +6,7 @@ from eegstudio.ingest.channels import CORE_19
 from eegstudio.ingest.plan import confirm_all_defaults, survey
 from eegstudio.ingest.scalp_record import ScalpRecord
 from eegstudio.pipeline.config import make_config
+from eegstudio.pipeline.masks import annotated
 from eegstudio.pipeline.runner import adc_limits, run_record, save_result
 from eegstudio.ui.app import build_state, doctor_flags
 from nkfile import EEG_LAYOUT, write_recording
@@ -42,7 +43,7 @@ def test_sources_follow_the_enabled_steps(state):
     assert [k for k, _ in steps] == ["S0", "S1", "S2", "S3", "S5", "S6", "S7"]  # ASR was off: no S4; average reference on: S5
     assert vm.names == CORE_19 and vm.duration == pytest.approx(120.0) and vm.pane_keys == ["S0", "S7"]
     assert [l.text for l in vm.labels] == ["Sezure--on"] and vm.labels[0].start == 60.0
-    assert vm.masks_raw == res.fitted.masks and len(vm.masks_final) == len(res.quality_masks)
+    assert vm.masks_raw == annotated(res.fitted.masks) and len(vm.masks_final) == len(res.quality_masks)
 
 
 def test_the_assembled_viewer_renders_raw_vs_final_and_a_step_on_demand(state):
@@ -76,7 +77,7 @@ def test_working_state_follows_the_working_parameters_without_any_result(state, 
     fitted = type(res.fitted)(names, 500.0, cfg, res.fitted.masks, res.fitted.calibration, None)
     wvm, steps, raw = build_working_state(rec, fitted, tmp_path / "cache")
     assert [k for k, _ in steps] == ["S0", "S1", "S3", "S5", "S6"]  # repair is left out: no S2; ASR off: no S4; no final result: no S7
-    assert wvm.pane_keys == ["S0", "S6"] and wvm.masks_raw == fitted.masks and set(raw) == {"S0", "S1"}
+    assert wvm.pane_keys == ["S0", "S6"] and wvm.masks_raw == annotated(fitted.masks) and set(raw) == {"S0", "S1"}
     again, steps2, _ = build_working_state(rec, fitted, tmp_path / "cache", raw=raw)
     assert again.sources["S0"] is wvm.sources["S0"]  # the raw sources are reused, not rebuilt
     wvm.jump_to(60.0, span=20.0)

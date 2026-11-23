@@ -1018,6 +1018,17 @@ class ViewerBackend(QObject):
         kind = "" if not c else ("模型逐点概率" if c.kind == "model" else "检测框分数包络")
         return dict(available=bool(c), label=(c.label + " " + kind).strip() if c else "", threshold=-1.0 if self.vm.prob_threshold is None else float(self.vm.prob_threshold))
 
+    @pyqtProperty(bool, notify=stateChanged)
+    def showFlags(self):
+        return bool(self.vm.show_flags)
+
+    @pyqtSlot(bool)
+    def setShowFlags(self, on):
+        """The suspect marks of the final result in the rows (the common-mode flag, the residual check's soft findings): masks that gate nothing (更多 ▾)."""
+        self.vm.show_flags = bool(on)
+        self.stateChanged.emit()
+        self.refresh()
+
     @pyqtSlot(bool)
     def setShowMasks(self, on):
         self.vm.show_masks = on

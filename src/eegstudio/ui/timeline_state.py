@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 
 from ..ingest.scalp_record import ScalpRecord
+from ..pipeline.masks import annotated
 from ..viewer_core.timeline import Timeline, TimelineSource, shift_masks
 from ..viewer_core.viewmodel import ViewModel
 from .app import build_raw_state, build_state, build_working_state
@@ -105,7 +106,7 @@ def build_timeline_state(project, rid: str | None = None, progress=None, cancell
         seg = tl.segment(e.id)
         sessions[e.id] = session
         plain = session.stored_qc()  # the quality masks without the person's decisions (the pipeline's own already contain them)
-        base += shift_masks(plain.masks if plain is not None else vm_r.masks_raw, seg.offset)
+        base += shift_masks(annotated(plain.masks) if plain is not None else vm_r.masks_raw, seg.offset)
         overrides += shift_overrides(session.overrides(), seg.offset)
         masks_raw += shift_masks(vm_r.masks_raw, seg.offset)
         masks_final += shift_masks(vm_r.masks_final, seg.offset)

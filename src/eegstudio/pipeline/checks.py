@@ -18,6 +18,7 @@ from scipy import signal as sps
 
 from .engine.signal import notch_frequencies, split_design
 from .engine.signal import output_rate
+from .masks import annotated
 from .runner import Fitted, preview
 
 
@@ -110,7 +111,7 @@ def compute_items(fitted: Fitted, report: dict, quality: dict, duration: float, 
     items: list[Item] = []
 
     # ---- masks
-    sec = _channel_seconds(fitted.masks, names)
+    sec = _channel_seconds(annotated(fitted.masks), names)  # (what the person sees: the masks from where their evidence starts)
     share = sec / duration
     worst = float(share.max()) if n else 0.0
     items.append(Item("qc.share", "qc_mask", "各通道被掩码的时间比例", f"最高 {_pct(worst)}", "review" if worst > 0.2 or (share > 0.1).sum() >= 3 else "ok",
@@ -122,6 +123,25 @@ def compute_items(fitted: Fitted, report: dict, quality: dict, duration: float, 
     many = float((k[: int(duration)] >= max(3, n // 4)).mean()) if duration > 1 else 0.0
     items.append(Item("qc.together", "qc_mask", "多个通道同时被掩码的时间", _pct(many), "review" if many > 0.05 else "ok",
                       f"同时 ≥ {max(3, n // 4)} 个通道被掩码；占比高通常说明公共参考或运动伪迹，而不是单个坏电极"))
+    cm = sorted((f["start"], f["end"]) for f in quality.get("flags", []) if "common_mode" in f.get("reason", ""))
+    cm_sec, last = 0.0, 0.0
+    for a, b in cm:  # the union over channels: the time during which the flag stands
+        a = max(a, last)
+        if b > a:
+            cm_sec, last = cm_sec + (b - a), b
+    p_ = cfg["quality"]
+    if p_.get("common_mode_enabled", True):
+        items.append(Item("qc.common", "qc_mask", "共模大摆幅（多数通道同时）", f"{cm_sec:.0f} s（{_pct(cm_sec / duration)}）", "review" if cm_sec / duration > 0.05 else "ok",
+                          f"窗内峰峰值 > {p_.get('common_mode_ptp_uv', 2000):g} µV 的通道 ≥ {100 * p_.get('common_mode_fraction', .5):.0f} %：全通道标为“可疑”，不置零；"
+                          "多为参考电极或运动，平均参考能去掉大部分（实测约 87 %），剩下的仍比平时大一个量级；这些时间的发作判读要格外小心"))
+    clip = report.get("quality_clip")
+    if clip is not None:
+        if clip.get("source") == "data":
+            items.append(Item("qc.clip", "qc_mask", "限幅值（从数据估计）", f"±{clip['level_counts']} 计数 = ±{clip['level_uv']:.0f} µV", "info",
+                              f"这个值上有 {clip['samples_at_level']} 个样本；饱和按它判（窗内 ≥ {100 * cfg['quality'].get('saturation_fraction', .01):.0f} % 的样本在 ±{clip.get('tolerance_counts', 3)} 计数内）。"
+                              "数字满量程 ±32768 计数，这批记录在这之前就已限幅"))
+        else:
+            items.append(Item("qc.clip", "qc_mask", "限幅值", "按数字满量程", "info", f"没能从数据里估出限幅值（{clip.get('reason', '')}）：只认数字满量程"))
     stretches = sum(1 for m in fitted.masks if m.get("status", "invalid") == "invalid")
     items.append(Item("qc.list", "qc_mask", "坏道清单已人工浏览", f"{stretches} 段无效", "review", "在“检查”页右侧“坏道清单”里逐段浏览，误报可标为“不是坏段”；浏览后在此确认"))
 

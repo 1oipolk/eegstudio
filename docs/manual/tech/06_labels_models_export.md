@@ -42,7 +42,7 @@
 
 #### 6.1.3 文件：`labels.json`
 
-每个记录的工作目录下有一个 `labels/` 文件夹（`src/eegstudio/ui/app.py:101-106` 中的 `make_store(record, work / "labels")`），里面有 `labels.json` 和 `audit.jsonl`。`labels.json` 先写临时文件 `labels.json.tmp`，再用 `os.replace` 原子替换（`src/eegstudio/labels/store.py:73-76`）。新建时的结构见 `src/eegstudio/labels/store.py:57-59` 和 `:70`：
+每个记录的工作目录下有一个 `labels/` 文件夹（`src/eegstudio/ui/app.py:102-107` 中的 `make_store(record, work / "labels")`），里面有 `labels.json` 和 `audit.jsonl`。`labels.json` 先写临时文件 `labels.json.tmp`，再用 `os.replace` 原子替换（`src/eegstudio/labels/store.py:73-76`）。新建时的结构见 `src/eegstudio/labels/store.py:57-59` 和 `:70`：
 
 | 键 | 内容 |
 |---|---|
@@ -56,7 +56,7 @@
 | `counters` | `draft`、`final` 两个自增计数器 |
 | `view` | 显示偏好，不是判读决定，**不写审计**：`hidden_categories`（列表里隐藏的类别），`marks`（`{标记 id: {show, category}}`，见下文“标记视图层”） |
 
-时间会吸附到采样网格：`snap()` 按 `grid` 取整（`src/eegstudio/labels/store.py:143-144`），界面传入的 `grid` 是 `1/原始采样率`（`src/eegstudio/ui/app.py:106`）。`_check_span()` 要求至少给出一端，终点晚于起点，并且两端落在同一个 `coverage` 区间内（`src/eegstudio/labels/store.py:152-162`）。界面里每个记录的 `coverage` 就是整条记录（`make_store` 没有传 `coverage`），所以“不跨记录、不落在记录之间的间隔里”这条规则由 `GroupLabels` 检查（见下文）。
+时间会吸附到采样网格：`snap()` 按 `grid` 取整（`src/eegstudio/labels/store.py:143-144`），界面传入的 `grid` 是 `1/原始采样率`（`src/eegstudio/ui/app.py:107`）。`_check_span()` 要求至少给出一端，终点晚于起点，并且两端落在同一个 `coverage` 区间内（`src/eegstudio/labels/store.py:152-162`）。界面里每个记录的 `coverage` 就是整条记录（`make_store` 没有传 `coverage`），所以“不跨记录、不落在记录之间的间隔里”这条规则由 `GroupLabels` 检查（见下文）。
 
 #### 6.1.4 文件：`audit.jsonl` 与撤销／重做
 
@@ -244,7 +244,7 @@ P16 简化了界面，但下面这些操作在存储层仍然保留，旧数据�
 
 #### 6.1.9 医生 LOG 规则（`labels/rules.py`）
 
-默认规则沿用旧软件的 `labels` 配置（`src/eegstudio/pipeline/default.toml:46-49`），并加上整词 `EEGs`、`Ss`（`src/eegstudio/labels/rules.py:19-26`）：
+默认规则沿用旧软件的 `labels` 配置（`src/eegstudio/pipeline/default.toml:51-54`），并加上整词 `EEGs`、`Ss`（`src/eegstudio/labels/rules.py:19-26`）：
 
 | 规则 | 默认值 |
 |---|---|
@@ -355,7 +355,7 @@ CMT 注释（`.CMT` 旁文件）由 `cmt_marks`（`src/eegstudio/labels/doctor.p
 
 #### 6.2.3 两种输入：`BranchReader`（原始）与 `ResultReader`（S7）
 
-- `BranchReader`（`src/eegstudio/detectors/base.py:100-140`）：调用 `record.read_uv` 读取原始微伏值（按记录自己的增益换算），只套用状态为 `invalid` / `unknown` 的硬掩码（`:109`），掩码段写成 NaN，记录里没有的通道整行为 NaN。界面传入的掩码文件是结果目录里的 `fitted.json`（`src/eegstudio/ui/app.py:306`），也就是第一轮质量检测的掩码。
+- `BranchReader`（`src/eegstudio/detectors/base.py:100-140`）：调用 `record.read_uv` 读取原始微伏值（按记录自己的增益换算），只套用状态为 `invalid` / `unknown` 的硬掩码（`:109`），掩码段写成 NaN，记录里没有的通道整行为 NaN。界面传入的掩码文件是结果目录里的 `fitted.json`（`src/eegstudio/ui/app.py:307`），也就是第一轮质量检测的掩码。
 - `ResultReader`（`src/eegstudio/detectors/base.py:149-197`）：读取结果目录的 `processed.npy`（采样率为输出采样率，单位 µV，`mmap_mode="r"`），并套用 `quality.json` 里的最终硬掩码。接口与 `BranchReader` 相同。由于 S7 已带限（例如 40 Hz 低通），对用宽带数据训练的模型未必合适。
 - **数据指纹**决定缓存是否命中，所以必须标识数据本身，而不是路径：
 
@@ -495,7 +495,7 @@ def display_names() -> list[str]:
 
 - `ROOT` 是仓库根目录（`src/eegstudio/detectors/registry.py:16`，`parents[3]`）。解释器的查找顺序：先用环境变量 `EEGSTUDIO_DETECT_PYTHON`（打包版的启动脚本设成 `detect\python.exe`），其次 `<仓库>/envs/detect/.venv/Scripts/python.exe`，再其次 `<根目录>/detect/python.exe`（打包版的布局），最后退回当前解释器。`available(name)` 只检查检测环境的解释器和模型文件在不在（不导入 torch），返回 `(True, 目录)` 或 `(False, 缺少什么)`；`display_names()` 给下拉框用，没装好的模型后面加“（未安装）”，扫描前 `LabelBackend.startScan` 也先检查它。模型文件的位置由 `detectors/paths.py` 决定：设置了 `EEGSTUDIO_MODELS`（打包版）时在它下面，否则是开发机上的模型目录（第 8 章）。检测环境 `envs/detect/pyproject.toml` 固定了 `torch==2.11.0`（cu128 源）、torchvision、numpy、scipy。本机 `.venv` 里另外装了 DINO 需要的 timm 1.0.31、einops 0.8.2、addict 2.4.0（`pyproject.toml` 没有列出这几个包）。环境说明见 `docs/p0_findings.md` 第 12 节。
 - `run_job`（`src/eegstudio/detectors/registry.py:88-126`）把任务写成临时 `job.json`，以 `python -X utf8 -u worker.py job.json` 启动子进程（`:94`），逐行读取 stdout 上的 JSON：进度行为 `{"progress", "msg"}`，结束行为 `{"done": true, ...}` 或 `{"error": ...}`。取消时由一个监视线程每 0.2 s 检查一次，然后 `terminate()` 子进程（`:101-106`），已完成的块留在缓存中。出错时抛出 `RuntimeError`，消息取 worker 的错误文本或 stderr 的最后 800 个字符。
-- `worker.py` 把 `src/` 加到 `sys.path`（`src/eegstudio/detectors/worker.py:14`）。任务可以是单个记录，也可以是 `records: [...]` 列表；后者只载入一次模型，依次扫描（`:3-6`、`:50-76`）。一个记录失败不影响其余记录，失败项列在 `failed` 里（`:68-70`）。每个记录的 `source` 为 `"raw"`（`BranchReader`，默认）或 `"final"`（`ResultReader`，需要 `result` 目录），见 `scan_one`（`:29-47`）。默认分块长度为 1200 s（`:55`）。
+- `worker.py` 把 `src/` 加到 `sys.path`（`src/eegstudio/detectors/worker.py:14`）。任务可以是单个记录，也可以是 `records: [...]` 列表；后者只载入一次模型，依次扫描（`:3-6`、`:51-77`）。一个记录失败不影响其余记录，失败项列在 `failed` 里（`:69-71`）。每个记录的 `source` 为 `"raw"`（`BranchReader`，默认）或 `"final"`（`ResultReader`，需要 `result` 目录），见 `scan_one`（`:29-48`）。默认分块长度为 1200 s（`:56`）。
 - `to_candidates`（`src/eegstudio/detectors/registry.py:79-85`）把某个阈值下的事件变成 `track="model"` 的候选。文字为 `"<模型名> <分数>"`，`meta` 中有 `detector`、`version`、`threshold`、`weights_hash`。
 
 界面里的扫描入口（`src/eegstudio/ui/label_backend.py:920-965`）：“全段判别”扫描所有记录，`chunk_s=1200`；“判别选区”扫描选区所在的记录，两侧各加 30 s，`chunk_s=3600`。拖动阈值时调用 `setThreshold`，阈值被限制在 0.2–0.99（`:906-909`），然后 `_apply_scan` 在已存检测上重新过滤（`:1024-1029`）。命令行入口是 `eegstudio scan`（`src/eegstudio/cli.py:145-160`）。

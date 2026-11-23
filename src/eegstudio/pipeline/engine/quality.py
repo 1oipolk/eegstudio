@@ -139,6 +139,19 @@ class CausalQuality:
             med=np.median(history,axis=0);scale=np.maximum(1.4826*np.median(abs(history-med),axis=0),.1)
             # Bounded adaptation affects only the composite soft rule, never hard limits.
             threshold=med+np.maximum(np.log(4),np.minimum(c['robust_z']*scale,np.log(10)))
+        # Many channels with a huge excursion at the same time: a common-mode artefact (the reference, a movement). The criteria above compare a channel with the
+        # others, so they cannot see it when all of them move together. Only a window rule across channels can (EEGLAB's clean_windows is the same kind of rule).
+        cm=False;cm_lead=self.window/self.fs
+        if c.get('common_mode',False):
+            fin=np.flatnonzero(finite)
+            if len(fin)>=4:
+                thr=c.get('common_mode_ptp_uv',2000.)
+                ptp=x[fin].max(axis=1)-x[fin].min(axis=1)
+                cm=bool((ptp>thr).mean()>=c.get('common_mode_fraction',.5))
+                if cm:  # where the swing began: the first sample, in any of the channels that count, that is a quarter of the threshold away from the channel's middle
+                    first=[np.flatnonzero(np.abs(x[j]-np.median(x[j]))>thr/4) for j in fin[ptp>thr]]
+                    first=[f[0] for f in first if len(f)]
+                    if first:cm_lead=(x.shape[1]-min(first))/self.fs
         start=self.position/self.fs
         for i,r in enumerate(rows):
             reasons=[v for v in r['reasons'].split(';') if v]
@@ -149,10 +162,13 @@ class CausalQuality:
             raw_std=float(raw.std())
             # A notch must not hide disconnection/flatness or ADC rail hits.
             if not c.get('hard_strict',False) and raw_std<c['std_min_uv'] and 'low_std' not in reasons:reasons.append('low_std')
+            sat_lead=None
             if self.limits is not None:
                 lo,hi,tolerance=self.limits[i]
                 rails=(raw<=lo+tolerance)|(raw>=hi-tolerance)
+                if rails.any():sat_lead=(len(raw)-int(np.flatnonzero(rails)[0]))/self.fs  # from the first sample at the clip level
                 if (rails.mean()>=c.get('saturation_fraction',.01) if c.get('hard_strict',False) else rails.any()):reasons.append('saturation')
+            if cm and finite[i]:reasons.append('common_mode')
             if len(self.sos) and self.position<self.valid_after[i]:reasons.append('notch_warmup')
             r['raw_std_uv']=raw_std
             r['raw_abs_max_uv']=float(np.max(abs(raw)))
@@ -165,7 +181,22 @@ class CausalQuality:
                 atypical=(z[i]>c['robust_z'] or logsd[i]>threshold[i])
                 if (atypical and (hz[i]>c['robust_z'] or corr[i]<c['correlation_min'])) or (hz[i]>c['robust_z'] and corr[i]<c['correlation_min']):
                     reasons.append('composite_outlier')
-            if reasons:self.bad[i]=True;self.clean[i]=0
+            # Where the evidence lies: the window that was looked at, or, for a flat stretch that is still going on, back to its first flat sample.
+            # The row itself (start = the decision) is what gates the processing; ``lead`` only lets an annotation reach back (masks.py).
+            lead=0.
+            evidence=[v for v in reasons if v not in ('quality_warmup','notch_warmup')]
+            if evidence:
+                window_s=self.window/self.fs
+                leads=[]
+                for v in evidence:  # a rule that knows where its evidence began says so; the others point at the whole window that was looked at
+                    if v=='flat' and self.flat_tail[i]/self.fs>=c['flat_seconds']:leads.append(max(window_s,self.flat_tail[i]/self.fs))
+                    elif v=='saturation' and sat_lead is not None:leads.append(sat_lead)
+                    elif v=='common_mode':leads.append(cm_lead)
+                    else:leads.append(window_s)
+                lead=max(leads)
+            r['lead']=round(lead,3)
+            # the common-mode flag is a note, not a fault of the channel: it does not start the hold-down that follows a fault
+            if [v for v in reasons if v!='common_mode']:self.bad[i]=True;self.clean[i]=0
             else:
                 self.clean[i]+=1
                 if (self.position==self.window and not len(self.sos)) or self.clean[i]>=c['recovery_updates']:self.bad[i]=False

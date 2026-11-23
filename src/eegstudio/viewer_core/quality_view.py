@@ -191,15 +191,20 @@ class QcOverride:
 
 
 def _subtract(rows: list[tuple[float, float, dict]], a: float, b: float) -> list[tuple[float, float, dict]]:
+    """Take [a, b] out of the masks. A person looks at the ANNOTATION of a mask (it starts ``lead`` seconds before the ``start`` that gates the processing, see
+    masks.py), so [a, b] is taken out of that: the pieces left keep the gate only where the annotation still reaches it, and what is left of the lead is shortened."""
     out = []
     for s, e, meta in rows:
-        if e <= a or s >= b:
+        lead = float(meta.get("lead", 0.0) or 0.0)
+        ann = s - lead  # where the annotation starts
+        if e <= a or ann >= b:
             out.append((s, e, meta))
             continue
-        if s < a:
-            out.append((s, a, meta))
-        if e > b:
-            out.append((b, e, meta))
+        if ann < a and s < a:  # a left piece: it keeps its gate start and its lead
+            out.append((s, min(e, a), meta))
+        if e > b:  # a right piece starts at b at the earliest, with whatever is left of the lead
+            ns = max(s, b)
+            out.append((ns, e, dict(meta, lead=max(0.0, ns - max(ann, b)))))
     return out
 
 
@@ -233,7 +238,9 @@ def apply_overrides(masks: list[dict], overrides: list[QcOverride]) -> list[dict
                 if merged and s <= merged[-1][1]:
                     merged[-1][1] = max(merged[-1][1], e)
                     reasons = set(filter(None, (merged[-1][2].get("reason", "") + ";" + meta.get("reason", "")).split(";")))
-                    merged[-1][2] = dict(merged[-1][2], reason=";".join(sorted(reasons)))
+                    first = merged[-1]
+                    ann = min(first[0] - float(first[2].get("lead", 0.0) or 0.0), s - float(meta.get("lead", 0.0) or 0.0))  # the earliest evidence of the two
+                    merged[-1][2] = dict(first[2], reason=";".join(sorted(reasons)), lead=max(0.0, first[0] - ann))
                 else:
                     merged.append([s, e, dict(meta)])
             out.extend(dict(m, channel=ch, start=s, end=e, status=status) for s, e, m in merged)

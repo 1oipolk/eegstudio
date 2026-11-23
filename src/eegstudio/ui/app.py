@@ -14,6 +14,7 @@ import numpy as np
 from ..ingest.scalp_record import ScalpRecord
 from ..labels.rules import markers_from_log
 from ..pipeline.engine.signal import output_rate
+from ..pipeline.masks import annotated
 from ..pipeline.runner import DEFAULT_ORDER, SNAPSHOTS, TAP_KEYS, Fitted
 from ..viewer_core.quality_view import load_overrides, load_quality
 from ..viewer_core.reference import snapshot_reference
@@ -79,7 +80,7 @@ def build_state(record: ScalpRecord, processed: str | Path, cache_dir: str | Pat
                                 reference=snapshot_reference("S7", fitted.config))  # (the pairs of a bipolar run, else the electrodes)
     if labels is None:
         labels = doctor_flags(record.doctor_events["log"])
-    vm = ViewModel(sources, names, record.samples / record.fs, masks_raw=fitted.masks, masks_final=quality["masks"], flags_final=quality["flags"],
+    vm = ViewModel(sources, names, record.samples / record.fs, masks_raw=annotated(fitted.masks), masks_final=quality["masks"], flags_final=quality["flags"],
                    labels=labels, panes=("S0", "S7"), timeline=record_timeline(record))
     steps = [(k, s.label) for k, s in sources.items()]
     return vm, steps
@@ -93,7 +94,7 @@ def build_working_state(record: ScalpRecord, fitted: Fitted, cache_dir: str | Pa
     if labels is None:
         labels = doctor_flags(record.doctor_events["log"]) if hasattr(record, "doctor_events") else []
     keys = list(sources)
-    vm = ViewModel(sources, list(fitted.names), record.samples / record.fs, masks_raw=fitted.masks, masks_final=fitted.masks, labels=labels, panes=(keys[0], keys[-1]),
+    vm = ViewModel(sources, list(fitted.names), record.samples / record.fs, masks_raw=annotated(fitted.masks), masks_final=annotated(fitted.masks), flags_final=annotated(fitted.flags), labels=labels, panes=(keys[0], keys[-1]),
                    timeline=record_timeline(record))
     return vm, [(k, s.label) for k, s in sources.items()], {"S0": sources["S0"], "S1": sources["S1"]}
 

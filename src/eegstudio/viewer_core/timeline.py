@@ -277,7 +277,7 @@ def _start_label(d: datetime | None) -> str:
 
 # ---------------------------------------------------------------------------------------------------- shifting what belongs to one record
 def shift_masks(masks: list[dict], offset: float, rid: str = "") -> list[dict]:
-    return [dict(m, start=m["start"] + offset, end=m["end"] + offset) for m in masks]
+    return [dict(m, start=m["start"] + offset, end=m["end"] + offset, **({"gate_start": m["gate_start"] + offset} if "gate_start" in m else {})) for m in masks]
 
 
 # ---------------------------------------------------------------------------------------------------- one source from many

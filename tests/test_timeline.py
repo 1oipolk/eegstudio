@@ -177,3 +177,9 @@ def test_labels_that_would_overlap_are_left_out_record_starts_first():
     assert 0 < sum(1 for k in crowded if k.get("start")) < 12
     roomy = t.ticks(0, 600.0, target=6, px=900)  # one record, plenty of room: the start and the round times
     assert roomy[0].get("start") and len(roomy) >= 3
+
+
+def test_shifting_masks_moves_both_starts():
+    ms = [dict(channel="Fp1", start=2.0, end=5.0, gate_start=3.0, reason="flat", status="invalid"), dict(channel="F3", start=7.0, end=8.0, reason="flat", status="invalid")]
+    out = shift_masks(ms, 100.0)
+    assert (out[0]["start"], out[0]["end"], out[0]["gate_start"]) == (102.0, 105.0, 103.0) and "gate_start" not in out[1] and ms[0]["start"] == 2.0

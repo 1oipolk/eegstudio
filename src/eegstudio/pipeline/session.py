@@ -27,6 +27,7 @@ from .config import complete, make_config
 from ..viewer_core import quality_view as qv
 from ..viewer_core.envelope import StreamingEnvelope
 from ..viewer_core.source import save_stage
+from .masks import QC_VERSION
 from .montage import pairing_of
 from .runner import DEFAULT_ORDER, TAP_KEYS, Fitted, QcFit, adc_limits, fit_asr, fit_qc, run_record, run_to_step, save_result
 
@@ -162,7 +163,7 @@ class PrepSession:
         f = self.stored_fitted()
         if f is None:
             return "none"
-        same = not cards.changed_keys(f.config, self.cfg) and f.config["processing"]["channels"] == self.names
+        same = not cards.changed_keys(f.config, self.cfg) and f.config["processing"]["channels"] == self.names and f.qc_version == QC_VERSION  # (masks of other rules are not fresh)
         try:
             used = (self.result_dir / "overrides_sig.txt").read_text(encoding="utf-8")
         except OSError:
@@ -199,7 +200,7 @@ class PrepSession:
         ov = self.overrides()
         if qc is None or not ov:
             return qc
-        return QcFit(qv.apply_overrides(qc.masks, ov), qv.apply_overrides(qc.calibration, ov))
+        return QcFit(qv.apply_overrides(qc.masks, ov), qv.apply_overrides(qc.calibration, ov), qc.flags, qc.clip)
 
     def info(self) -> str:
         r = self.record
@@ -367,7 +368,7 @@ class PrepSession:
     def qc_key(self, cfg: dict | None = None) -> str:
         """What the first quality round depends on: the quality parameters, the channels and the record."""
         cfg = cfg or self.cfg
-        blob = json.dumps([cfg["quality"], self.names, self.record.samples, self.fs], sort_keys=True)
+        blob = json.dumps([cfg["quality"], self.names, self.record.samples, self.fs, QC_VERSION], sort_keys=True)
         return hashlib.sha1(blob.encode()).hexdigest()[:16]
 
     def asr_key(self, cfg: dict | None = None) -> str:
@@ -401,10 +402,10 @@ class PrepSession:
         d = self._read_json("qc.json")
         if not d or d.get("key") != self.qc_key():
             return None
-        return QcFit(d["masks"], d["calibration"])
+        return QcFit(d["masks"], d["calibration"], d.get("flags", []), d.get("clip"))
 
     def _store_qc(self, qc: QcFit) -> None:
-        self._write_json("qc.json", dict(key=self.qc_key(), masks=qc.masks, calibration=qc.calibration))
+        self._write_json("qc.json", dict(key=self.qc_key(), masks=qc.masks, calibration=qc.calibration, flags=qc.flags, clip=qc.clip))
 
     def _asr_on(self, cfg: dict | None = None) -> bool:
         cfg = cfg or self.cfg
@@ -434,7 +435,8 @@ class PrepSession:
             return None
         qc = self.effective_qc()
         _, state = self.stored_asr()
-        return Fitted(list(self.names), self.fs, copy.deepcopy(self.cfg), qc.masks, qc.calibration, state if self._asr_on() else None)
+        return Fitted(list(self.names), self.fs, copy.deepcopy(self.cfg), qc.masks, qc.calibration, state if self._asr_on() else None,
+                      QC_VERSION, None, qc.flags)
 
     def ensure_working(self, progress=None, cancelled=None, allow_qc: bool = True) -> bool:
         """Make the working state current: run the quality check when it is missing or outdated (``allow_qc``), calibrate ASR when it is on.
@@ -457,7 +459,7 @@ class PrepSession:
                 tick(0.85 * f, "质量检测")
 
             qc = fit_qc(read, self.record.samples, self.fs, self.names, cfg, self._limits(), progress=cb)
-            self._write_json("qc.json", dict(key=qc_key, masks=qc.masks, calibration=qc.calibration))
+            self._write_json("qc.json", dict(key=qc_key, masks=qc.masks, calibration=qc.calibration, flags=qc.flags, clip=qc.clip))
         if self._asr_on(cfg) and not self.stored_asr()[0]:
             tick(0.88, "校准去伪迹（ASR）")
             try:

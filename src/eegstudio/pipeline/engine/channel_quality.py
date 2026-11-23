@@ -5,9 +5,10 @@ All automated intervals start at the decision boundary, never in the future's pa
 """
 import numpy as np
 from .quality import CausalQuality, initial_rows
+from ..masks import annotated
 from .repair import add_interval, spatial_weights
 
-VERSION = 'channel_quality_v1'
+VERSION = 'channel_quality_v2'
 HARD = {'flat', 'saturation', 'nonfinite'}
 RESIDUAL = HARD | {'low_std', 'line_noise', 'composite_outlier'}
 UNKNOWN = {'quality_warmup', 'notch_warmup', 'filter_warmup', 'filter_recovery'}
@@ -15,7 +16,36 @@ UNKNOWN = {'quality_warmup', 'notch_warmup', 'filter_warmup', 'filter_recovery'}
 
 def raw_detector(fs, names, config, limits=None):
     return CausalQuality(fs, names, dict(config['quality'], pre_notch=False,
-        adaptive=False, hard_only=True, hard_strict=True, raw_extreme_guard=False), limits)
+        adaptive=False, hard_only=True, hard_strict=True, raw_extreme_guard=False,
+        common_mode=bool(config['quality'].get('common_mode_enabled', True))), limits)
+
+
+def estimate_clip_limits(read, samples, fs, limits, chunk_seconds=60.0, tolerance_counts=3, progress=None):
+    """The level at which the signal really clips, from the data. The ADC's digital range (+-32768 counts) is not where this hardware stops: the converted records
+    clip at +-32255 counts (+-3150 uV at 97.7 nV/count), the same in all 23 records of the test project, so a rail test at the digital range sees almost nothing.
+
+    One pass over the record: the most frequent |count| among the large ones (>= 30000) is the clip level when it is seen at least 50 times and below the digital
+    range. Returns (limits with (-level, +level, tolerance) in uV per channel, info); the limits are returned unchanged (info says why) when there is no evidence."""
+    if limits is None:
+        return limits, None
+    gain = np.array([l[2] for l in limits], float)  # (the limits' tolerance is one count: its size is the gain in uV per count)
+    hist = np.zeros(34000, np.int64)
+    step = max(1, round(fs * chunk_seconds))
+    for a in range(0, samples, step):
+        x = read(a, min(samples, a + step))
+        counts = np.rint(np.abs(x) / gain[:, None]).astype(np.int64)
+        big = counts[counts >= 30000]
+        hist += np.bincount(np.minimum(big, 33999), minlength=34000)
+        if progress:
+            progress(min(1.0, (a + step) / samples))
+    level = int(np.argmax(hist))
+    seen = int(hist[level])
+    if seen < 50:
+        return limits, dict(source="digital", reason="no sample is repeated near the top of the range", level_counts=None, samples_at_level=seen)
+    if level >= 32766:
+        return limits, dict(source="digital", reason="the signal reaches the digital rails", level_counts=level, samples_at_level=seen)
+    new = [(-level * g, level * g, tolerance_counts * g) for g in gain]
+    return new, dict(source="data", level_counts=level, level_uv=float(level * np.median(gain)), samples_at_level=seen, tolerance_counts=tolerance_counts)
 
 
 def classify_rows(rows, hard=False, states=None):
@@ -40,8 +70,15 @@ def classify_rows(rows, hard=False, states=None):
 
 def intervals(rows, severities=('invalid','unknown')):
     return [dict(channel=r['channel'],start=r['start'],end=r['end'],
-                 reason=r['invalid_reasons'] or r['reasons'],status=r['severity'])
+                 reason=r['invalid_reasons'] or r['reasons'],status=r['severity'],lead=float(r.get('lead',0.)))
             for r in rows if r['severity'] in severities]
+
+
+def common_mode_flags(rows):
+    """The common-mode note of the first round, whatever else the row is (a window that is also clipped is a hard mask AND part of a common-mode episode):
+    suspect intervals with the reason ``common_mode``."""
+    return [dict(channel=r['channel'],start=r['start'],end=r['end'],reason='common_mode',status='suspect',lead=float(r.get('lead',0.)))
+            for r in rows if 'common_mode' in r.get('detected_reasons','').split(';')]
 
 
 def combine(first, second):
@@ -103,14 +140,17 @@ def sample_flags(record,names,start,stop,fs):
     return flags
 
 
-def final_quality(names,refs,duration,raw_masks,residual,report,warmup):
+def final_quality(names,refs,duration,raw_masks,residual,report,warmup,raw_flags=None):
+    """The quality masks and flags of a result, as ANNOTATIONS: each mask starts where its evidence starts (masks.py), the causal start that gated the processing is
+    kept as ``gate_start``. ``raw_flags``: the first round's suspect intervals (the common-mode flag)."""
     masks=[];flags=[]
-    for item in raw_masks:
+    for item in annotated(raw_masks):
         targets=names if item.get('channel') in refs or not item.get('channel') else [item['channel']]
         masks.extend(dict(item,channel=n,status=item.get('status','invalid')) for n in targets)
     masks.extend(dict(channel=n,start=0.,end=warmup,reason='filter_warmup',status='unknown') for n in names)
-    masks.extend(intervals(residual))
-    flags.extend(intervals(residual,('suspect',)))
+    masks.extend(annotated(intervals(residual)))
+    flags.extend(annotated(intervals(residual,('suspect',))))
+    common=[dict(item,status='suspect') for item in annotated(raw_flags or [])]  # merged on their own: a note of its own, not stretched by the residual flags next to it
     for item in report.get('filter_resets',[]):
         masks.extend(dict(channel=n,start=item['start'],end=item['end'],reason=item['reason'],status='unknown') for n in item['channels'])
     for item in report.get('actions',[])+report.get('asr_masks',[]):
@@ -119,7 +159,8 @@ def final_quality(names,refs,duration,raw_masks,residual,report,warmup):
         if reason=='asr_excess_mask':reason='asr_limit_or_unstable';status='suspect'
         target=flags if status in ('reconstructed','suspect') else masks
         target.extend(dict(channel=n,start=item['start'],end=item['end'],reason=reason,status=status) for n in item.get('channels',names))
-    return normalized_intervals(masks,names,duration),normalized_intervals(flags,names,duration)
+    return (normalized_intervals(masks,names,duration),
+            sorted(normalized_intervals(flags,names,duration)+normalized_intervals(common,names,duration),key=lambda r:(r['start'],r['channel'],r['status'])))
 
 
 class ResidualChannelHandler:

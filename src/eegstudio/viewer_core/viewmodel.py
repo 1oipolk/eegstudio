@@ -561,8 +561,25 @@ class ViewModel:
         return self.lanes_shown.index(name) if name in self.lanes_shown else -1
 
     def _bad_spans(self, masks: list[dict], vp: Viewport, width: float) -> list[tuple]:
-        """Pixel spans of the "bad" lane: where at least one channel is masked (invalid / unknown), merged across channels; computed once per mask list."""
-        if "bad" not in self.lanes_shown or not masks:
+        """Pixel spans of the "bad" lane: where at least one channel is masked (invalid / unknown), merged across channels, and, in the suspect colour, where the
+        common-mode flag stands (many channels with a huge excursion at once: it masks nothing, so it would not show otherwise); computed once per list."""
+        if "bad" not in self.lanes_shown:
+            return []
+        return self._hard_spans(masks, vp, width) + self._common_mode_spans(vp, width)
+
+    def _common_mode_spans(self, vp: Viewport, width: float) -> list[tuple]:
+        flags = self.flags_final
+        if not flags:
+            return []
+        c = getattr(self, "_cm_cache", None)
+        if c is None or c[0] is not flags or c[1] != len(flags):
+            spans = qv.union_spans([f for f in flags if "common_mode" in f.get("reason", "")], ("suspect",))
+            c = self._cm_cache = (flags, len(flags), spans)
+        sx = width / vp.span
+        return [(float((max(a, vp.t0) - vp.t0) * sx), float((min(b, vp.t1) - vp.t0) * sx), st) for a, b, st in c[2] if b > vp.t0 and a < vp.t1]
+
+    def _hard_spans(self, masks: list[dict], vp: Viewport, width: float) -> list[tuple]:
+        if not masks:
             return []
         cache = self.__dict__.setdefault("_union_cache", {})  # one entry per mask list: the two panes of a split view show different ones (S1 | final)
         c = cache.get(id(masks))
