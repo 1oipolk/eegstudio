@@ -8,7 +8,7 @@ blockquote{margin:1rem 0;padding:.5rem 1rem;background:#fff7e6;border-left:4px s
 img{max-width:100%;border:1px solid #c9d3db;border-radius:4px;margin:.5rem 0} nav{background:#f4f7f9;padding:.6rem 1rem;border-radius:5px} nav a{margin-right:1rem}
 </style></head><body>
 <h1 id="h0">EEG 工作台 2.0 使用手册</h1>
-<nav><a href="#h4">1. 安装与启动</a><a href="#h17">2. 数据安全约定</a><a href="#h20">3. ① 记录：工作文件夹、导入、状态</a><a href="#h36">4. ② 预处理</a><a href="#h59">5. ③ 检查（波形）</a><a href="#h101">6. 自动模型</a><a href="#h115">7. ④ 导出</a><a href="#h123">8. 消融台（比较方法与步骤顺序）</a><a href="#h127">9. 工作文件夹里有什么</a><a href="#h131">10. 常见问题</a><a href="#h133">11. 已知限制</a></nav>
+<nav><a href="#h4">1. 安装与启动</a><a href="#h17">2. 数据安全约定</a><a href="#h20">3. ① 记录：工作文件夹、导入、状态</a><a href="#h36">4. ② 预处理</a><a href="#h59">5. ③ 检查（波形）</a><a href="#h102">6. 自动模型</a><a href="#h116">7. ④ 导出</a><a href="#h124">8. 消融台（比较方法与步骤顺序）</a><a href="#h128">9. 工作文件夹里有什么</a><a href="#h132">10. 常见问题</a><a href="#h134">11. 已知限制</a></nav>
 <p>适用于 <code>eegstudio</code> 0.1（2026-11）。流程：<strong>① 记录（导入）→ ② 预处理（S1–S7，S8 自动判别）→ ③ 检查（波形、坏道、分析、判读、标签）→ ④ 导出</strong>。 实现细节（算法、参数、代码位置、参考文献）见《技术手册》（<code>docs/manual/技术手册.md</code>）。</p>
 <blockquote><p><strong>先说三条原则</strong></p><ol><li><strong>最终标签只来自人</strong>：判读页里你标的“人工段”就是最终标签（或你显式开启的、极少数情况下的模型自动判别，单独标记）。医生的标记和模型的标签都是<strong>参考</strong>，浏览、保存、拖阈值都不会让它们变成最终标签。</li><li><strong>“没有标签”不等于“没有发作”。</strong> 只有你勾了“审阅完成”（并且没有未完成的人工段、没有“不确定”）的记录才算“无发作”，否则是“未知”。导出时也是这样写的。</li><li><strong>每一步改动都记在审计日志里</strong>（谁、何时、改了什么、当时模型轨道是否可见），随时可以撤销。动手前先在窗口右上角填<strong>操作者姓名</strong>。</li></ol></blockquote>
 <hr>
@@ -92,41 +92,42 @@ eegstudio project D:\...\records --work D:\...\work</code></pre>
 <h3 id="h78">5.4 坏道页</h3>
 <p><img alt="坏道页：调整一段坏段" src="img/坏道页-调整.png"></p>
 <p><strong>颜色</strong>：<strong>粉（红）＝无效</strong>，检出的坏段——S0/S1 显示第一轮质量检测（平直、饱和、恢复保持）；S2 以后显示处理后的掩码＝第一轮的加上残余复检（S7）的“综合离群”等。<strong>灰＝未知</strong>，不是坏段，而是滤波器预热（开头）或越过一段置零后还没稳定的几秒。黄＝疑似、蓝＝重构（默认不显示）。</p>
+<p><strong>为什么粉色后面常跟着灰色，有的却没有</strong>：灰色是粉色的“后果”，不是单独检出的问题。粉色（饱和、平直）的通道在 S2 被置零，通道进出置零时它的因果滤波器要重置，重置之后约 4 秒的输出还不稳定（再加上恢复保持，实测灰色尾巴中位约 7 秒，最长约 17 秒），所以这几秒标成灰色。灰色通常和粉色<strong>几乎同时开始</strong>、盖在粉色上面，一直延伸到粉色结束之后。没有灰色的粉色有这几种：① <strong>S0/S1 窗格</strong>：只显示第一轮的掩码，没有滤波恢复期；② <strong>第二轮 S7 检出的粉色</strong>（综合离群）：S7 不改信号，所以不触发滤波重置，没有灰色尾巴；③ <strong>记录开头 30 秒内</strong>的粉色：已经被开头的滤波预热灰色盖住。实测（一条 4 小时记录）1107 段粉色里，1000 段后面有灰色尾巴，77 段是第二轮的综合离群，27 段在记录开头。</p>
 <p><strong>S7 之后不再修补</strong>：残余复检只检测，把还剩的问题（单通道噪声、工频占比等）写成最终掩码和可疑标记，最终信号就是 S6 的值，一个样本不改（实测置零只涉及约 0.1% 的样本）。这些段作为掩码随数据交给下游，你和模型自己决定怎么对待。想要旧行为（把它判为无效的通道在输出里置零，开了插值就插值），在⑦残余复检卡片打开“把判为无效的通道置零/插值”。</p>
 <p><strong>坏段清单</strong>：<strong>各通道合在一起</strong>的时间段（重叠或相隔不到 1 秒的并成一行），每行写钟点、时长、几个/哪些通道、原因。只列无效段（第一轮和你标的——它们进入预处理）。“<strong>不是坏段</strong>”一次撤掉这一段里所有通道的掩码。</p>
 <p><strong>调整一段坏段</strong>（通常在看 S1 时）：点一行或“调整”→ 波形上这段两端出现<strong>深红把手</strong>，拖动或在上方输入起止（钟点）→“<strong>保存调整</strong>”。保存后记为你的决定（原掩码撤掉，同样的通道按新起止标坏），<strong>从 S2 起的预览和处理都按新范围</strong>，已有结果变“已过期”。</p>
 <p><strong>手动标坏</strong>：先定一段时间——“<strong>框选</strong>”（拖动）或“<strong>标起止</strong>”（单击起点、再单击终点）；再选通道（默认所有通道，“所有通道 ▾”可只勾几个）→“<strong>标为坏段</strong>”。时间线上跨记录也行（按记录边界切开）。</p>
 <p>所有决定都在“<strong>我的修改</strong>”里，可以逐条撤销；它们存在各记录的 <code>qc_overrides.json</code>，<strong>改了以后要重新预览或处理才生效</strong>。</p>
-<h3 id="h86">5.5 通道页</h3>
+<h3 id="h87">5.5 通道页</h3>
 <p>显隐、独显、单通道增益（−/＋）、临床顺序 / 文件顺序、全部显示。</p>
-<h3 id="h88">5.6 分析页</h3>
+<h3 id="h89">5.6 分析页</h3>
 <p><img alt="选区分析" src="img/分析-PSD与时频.png"></p>
 <ul><li>选“<strong>框选</strong>”后拖一段，或“<strong>标起止</strong>”后单击起点、再单击终点（2 s – 5 min），就分析这一段；都不选时“分析选区/视图”分析当前视图。选区必须在一个记录内。</li><li>内容：Welch PSD（默认只有当前窗格一条；勾“A/B 对比”后 A 青、B 橙）、各自的时频图、频带功率表（δ 0.5–4、θ 4–8、α 8–13、β 13–30、γ 30–70 Hz，dB re 1 µV²）、RMS、工频占比、B−A（仅 A/B 对比时有）。窗长、上限频率、通道可选。被掩码超过 20 % 的通道不计入平均。分析用各阶段原样的信号（含当前导联），不含显示滤波。</li><li><strong>全程频谱概览</strong>：把整条时间线分成 400 份，每份取 8 s 摘录算频带功率，画在概览条上方（概览，不是连续测量；有缓存）。</li><li><strong>ICA（简易，回顾性：仅显示、不保存）</strong>：对选区（20 s – 5 min）做 ICA，每个成分显示头皮图、方差、峰度、粗略提示（疑似眼动 / 肌电 / 工频 / 脉冲心电 / 脑电样）；“看成分”“看去除后”“回到原样”。ICA 用了整段选区（包括“未来”的样本），<strong>只用来辅助看，不写入任何文件</strong>。</li></ul>
 <p><img alt="ICA 成分" src="img/ICA-成分.png"></p>
-<h3 id="h92">5.7 判读页：人工段就是最终标签</h3>
+<h3 id="h93">5.7 判读页：人工段就是最终标签</h3>
 <p><img alt="判读页" src="img/判读页.png"></p>
 <ul><li><strong>加人工段</strong>（两个开关，点了才生效）：“<strong>框选一段</strong>”＝拖出一段；“<strong>标开始/结束线</strong>”＝单击放开始线（红 ▶），再单击放结束线（蓝 ◀）（也可以按 <code>S</code> / <code>E</code> 在光标处放）。有了起点和终点，这一段就是<strong>最终标签</strong>（人的决定）。只有开始线时是“未完成”。一段不能跨记录边界。</li><li><strong>两栏</strong>：左栏“<strong>医生 / 模型（参考）</strong>”——医生的发作起止标记和模型的标签，点一行跳过去，不需要处理；右栏“<strong>人工（最终）</strong>”——你的人工段，点一行跳过去并选中。</li><li><strong>选中的人工段</strong>：起 / 止（钟点 <code>月-日 时:分:秒.秒</code>，可以直接改，点“保存起止”）、“起=光标”“止=光标”、“<strong>删除这段</strong>”；也可以在波形上拖这段两端的把手。</li><li><strong>审阅完成</strong>（所有记录一起）：表示你看完了全部记录；只有未完成的人工段会挡住它。状态：<strong>有发作</strong>（任一记录有人工段）/ <strong>无发作</strong>（每个记录都审阅完成、没有人工段、没有“不确定”）/ <strong>未知</strong>。</li><li><strong>撤销 / 重做</strong>（按钮或 Ctrl+Z / Ctrl+Y）：按你做的先后，跨记录也一样；本身也记入审计日志，重新打开后从日志重建。</li><li><strong>自动判别（模型）▸</strong>（平时收起）：模型、输入信号（与 S8 同一份设置）、“全段判别”、“判别选区”、阈值和最少通道（拖动即时刷新，不重算）、盲评（隐藏模型标签，先自己判再对照）、<strong>允许模型自动判别</strong>（默认关：分数 ≥ 阈值且至少 3 个通道支持的模型事件直接成为右栏的人工段，带 ⚙ 标记，随时可改可删）。</li><li><strong>审计日志 ▸</strong>（平时收起）：最近 40 条。</li></ul>
 <p>旧版本留下的人工“草稿”（有起止、当时没接受）在右栏注明“旧草稿”：选中后“保存起止”即记为最终，或删掉。</p>
-<h3 id="h96">5.8 标签页</h3>
+<h3 id="h97">5.8 标签页</h3>
 <p><img alt="标签页" src="img/标签页.png"></p>
 <ul><li>上面：“仅当前视图”、搜索（文字、类别、记录名、钟点）、◀ / ▶（<code>,</code> <code>.</code>）、“<strong>列表类别 ▾</strong>”（列表里显示哪些类别；不影响波形）。</li><li><strong>医生标签</strong>栏：所有记录的 LOG/CMT 标记，带钟点、记录、类别；每行右边 <strong>起 / 止 / 无</strong>：这条是发作开始、发作结束、还是都不是（默认按规则判断，你可以改；只影响显示和列表，不是判读）。<strong>自动判别</strong>栏：模型的标签（分数、支持的通道数）。点一行＝跳过去。</li><li>下面“<strong>发作起止与自动判别</strong>”：医生标记里是起/止的那些＋模型的全部标签（“全部 / 医生 / 自动”筛选）；每行“不画 / 画上”管画不画在波形上。</li><li><strong>波形上只画需要看的</strong>：医生标记里只画发作开始（红 ▶）和结束（蓝 ◀），另外画模型标签和你的人工段。医生的开始和结束若能配成一对（开始后 10 分钟内、到下一个开始之前只有一个结束），还会在医生色带里画一个<strong>色块</strong>把两条线连起来，和模型的块一样；不想看就在“更多 ▾”里关掉“医生开始-结束配对框”。</li><li><strong>列表保持原位</strong>：判读页、标签页的所有列表（医生/模型、人工、医生标签、自动判别、全部标签）点一行跳转后不会回到最上面，停在你看到的位置。</li></ul>
 <p>医生标记的类别是按 5-6 盘 374 个真实文件的词表归纳的（发作起点词 <code>Sezure--on</code>、<code>EEGs</code>、<code>Ss</code>、<code>SA…</code>、发作/癫痫；终点词 <code>end</code>、<code>--OFF</code>、<code>epc</code>；通用起点；间期放电 <code>IIDa</code>、<code>SW</code>、<code>HFO</code>；快活动 β；背景/状态；事件键；触点/脑区；临床描述；伪迹；电刺激和设备/系统默认不在列表里）。含 <code>?</code>、疑似、可能、无发作、<code>no</code>… 的标为“疑似”。<code>L</code>、<code>CS</code>、<code>--G</code>、<code>--T</code> 等短标记归在“其他”。</p>
 <hr>
-<h2 id="h101">6. 自动模型</h2>
+<h2 id="h102">6. 自动模型</h2>
 <p>模型只给<strong>参考标签</strong>，不会自己变成最终标签（除非你开了“允许模型自动判别”）。</p>
-<h3 id="h103">6.1 运行</h3>
+<h3 id="h104">6.1 运行</h3>
 <p>预处理页的 <strong>S8</strong>（4.4）或判读页“自动判别 ▸”：“全段判别”＝所有记录的全段；先框选再“判别选区”＝选区所在记录（前后各带 30 s 上下文）。扫描结果按“模型版本＋权重哈希＋参数＋数据指纹＋输入信号＋范围”缓存，取消后接着做；<strong>拖动阈值、最少通道只刷新显示，不重算</strong>。</p>
-<h3 id="h105">6.2 输入（默认是什么）</h3>
+<h3 id="h106">6.2 输入（默认是什么）</h3>
 <p>默认：<strong>原始信号（S0，µV）＋第一轮质量掩码</strong>（硬掩码段为空），由模型自己的适配器做它训练时的预处理——EventNet：19 个 10-20 通道、未遮蔽通道的共平均、重采样到 256 Hz、不滤波、120 s 窗，默认阈值 0.44；DINO-EEG：50 Hz 陷波＋0.1–70 Hz、200 Hz、TCP 双极，默认阈值 0.37、至少 1 个通道。也可以选“最终信号 S7”（4.4）。</p>
-<h3 id="h107">6.3 参考成绩（仅供量级参考）</h3>
+<h3 id="h108">6.3 参考成绩（仅供量级参考）</h3>
 <p>P1/P3 已审核发作（16 条 4 小时记录、14 个事件，2 名患者，旧标注本身也可能不准）：</p>
 <table><tr><th>设置</th><th>灵敏度</th><th>误报 / 24 h</th></tr><tr><td>EventNet 阈值 0.44</td><td>0.36</td><td>20</td></tr><tr><td>DINO-EEG 阈值 0.37，≥1 通道</td><td>0.93</td><td>48</td></tr><tr><td>DINO-EEG 阈值 0.37，≥3 通道</td><td>0.50</td><td>9.8</td></tr><tr><td>DINO-EEG 阈值 0.50，≥3 通道</td><td>0.36</td><td>1.9</td></tr></table>
-<h3 id="h110">6.4 其他模型</h3>
+<h3 id="h111">6.4 其他模型</h3>
 <p>接口是开放的（技术手册第 6、8 章）：一个模型＝一个“适配器”（说明需要的通道、采样率、窗长，读输入分支，返回带分数的事件）。打包版里 EventNet 已装好；<strong>DINO-EEG</strong> 需要你自己把官方代码（<code>DINO-EEG-main\2_dino_eeg</code> 的内容）放进 <code>models\dino_eeg\code\</code>、权重放成 <code>models\dino_eeg\checkpoint.pth</code>（官方仓库没有许可证，不随包分发），然后重启程序；没装时模型下拉框里显示“DINO-EEG（未安装）”，<code>自检.cmd</code> 会列出缺哪些文件。</p>
 <p>命令行（单个记录或一段）：</p>
 <pre><code>eegstudio scan D:\...\records\DA0422J4 --detector EventNet --cache D:\...\cache --masks fitted.json --start 0 --end 3600 --threshold 0.44 --min-channels 0</code></pre>
 <hr>
-<h2 id="h115">7. ④ 导出</h2>
+<h2 id="h116">7. ④ 导出</h2>
 <p><img alt="导出页" src="img/导出页.png"></p>
 <p>选导出文件夹（默认工作文件夹下的 <code>export</code>）、格式、要一起写入的内容，勾选记录（只有处理过的能导出；结果已过期的会注明），点“导出”（后台、有进度、可取消）。</p>
 <table><tr><th>格式</th><th>每个记录</th><th>标签</th></tr><tr><td><strong>EDF+</strong>（<code>&lt;记录&gt;.edf</code>）</td><td>最终信号（µV），16 位，每个通道按自己的最小/最大值定量程（量化步长＝范围/65535，写在 <code>export.json</code> 的 <code>resolution_uv</code>），1 秒一个数据块，开始时间＝记录开始时间，prefilter 写高通/低通/陷波</td><td>EDF+ 注释：人工最终段 <code>SEIZURE</code>（起点＋时长；模型自动判别的写 <code>SEIZURE (model auto)</code>），可选医生发作起止（<code>doctor onset/end: 原文</code>）、模型标签（<code>model EventNet 0.91</code>＋时长）；坏段掩码另存 <code>&lt;记录&gt;_masks.tsv</code></td></tr><tr><td><strong>NPZ</strong>（<code>&lt;记录&gt;.npz</code>）</td><td><code>signal</code>（float32，通道×采样点，µV）、<code>channels</code>、<code>fs</code>、<code>start_local</code>、<code>record_id</code>、<code>unit</code></td><td><code>labels</code>（JSON：最终段、医生起止、模型标签、审阅状态）、掩码数组</td></tr></table>
@@ -134,11 +135,11 @@ eegstudio project D:\...\records --work D:\...\work</code></pre>
 <p>命令行（<code>--ids</code> 只导出这些记录；<code>--no-doctor</code>、<code>--no-model</code>、<code>--no-masks</code> 去掉相应内容）：</p>
 <pre><code>eegstudio export D:\...\records --work D:\...\work --out D:\...\export --format edf --by 你的姓名</code></pre>
 <hr>
-<h2 id="h123">8. 消融台（比较方法与步骤顺序）</h2>
+<h2 id="h124">8. 消融台（比较方法与步骤顺序）</h2>
 <pre><code>eegstudio ablate &lt;记录目录&gt; --out &lt;目录&gt; --start 3000 --seconds 600 --event 300,360 [--variants plain,interp,full]</code></pre>
 <p>对同一段数据运行多个变体（插值、平均/稳健参考、ASR 阈值、高通 1 Hz、不陷波、三种步骤顺序），输出 <code>report.md</code> 和 <code>bench.json</code>。指标：<strong>事件保留比</strong>（事件窗内 1–30 Hz RMS 对参考）、<strong>对照保留比</strong>、<strong>保留指数</strong>（两者之比，明显小于 1 说明更多地削弱了发作段）。首次实验的结论（<code>docs/p5_ablation_report.md</code>）：参考方式影响最大；修复与高通的先后几乎无影响；<strong>重参考放在 ASR 之前会削弱发作段</strong>；因此保持默认顺序、ASR 默认关闭。</p>
 <hr>
-<h2 id="h127">9. 工作文件夹里有什么</h2>
+<h2 id="h128">9. 工作文件夹里有什么</h2>
 <pre><code>&lt;工作文件夹&gt;/
   project.json           记录类型的初始参数（profiles）
   import/plan.json       导入计划（源路径只在这里，本机）
@@ -157,9 +158,9 @@ eegstudio project D:\...\records --work D:\...\work</code></pre>
 &lt;导出文件夹&gt;/            &lt;记录&gt;.edf / .npz、&lt;记录&gt;_masks.tsv、labels.csv、export.json</code></pre>
 <p>标签是侧车文件：增删改标签不重算信号。ICA 不产生任何文件。</p>
 <hr>
-<h2 id="h131">10. 常见问题</h2>
+<h2 id="h132">10. 常见问题</h2>
 <table><tr><th>现象</th><th>处理</th></tr><tr><td>“正在计算…”很久</td><td>没运行过的中间阶段要按需计算：放大到 5 分钟以内，或先“运行到此步”</td></tr><tr><td>点“运行”没反应</td><td>看红色错误或顶部提示；有参数错误时不能运行</td></tr><tr><td>确认、判读被拒绝</td><td>没有填操作者姓名</td></tr><tr><td>“审阅完成”勾不上</td><td>还有未完成的人工段（只有开始或结束线，或旧版的草稿）：补上另一端、保存起止或删掉</td></tr><tr><td>模型扫描失败</td><td>提示里有原因：检测环境缺失（<code>detect\</code> 或 <code>envs\detect</code>）、模型未安装、显存不足；已完成的部分下次不重做</td></tr><tr><td>改选了显卡没变化</td><td>要重启程序</td></tr><tr><td>进程无提示退出（<code>0xC0000409</code>）</td><td>请保留日志反馈</td></tr><tr><td>屏幕变色/卡顿</td><td>不要用 OpenGL；用默认 D3D11</td></tr></table>
-<h2 id="h133">11. 已知限制</h2>
+<h2 id="h134">11. 已知限制</h2>
 <ul><li>触控板手势未验证。</li><li>一步一步时，质量检测参数改了以后要手动再点“预览”重做质量检测。</li><li>手动标坏、调整、不是坏段的决定要重新预览或处理才生效；残余复检（S7）的段不进坏段清单。</li><li>导出是每个记录一个文件；把多个记录拼成一个连续文件、数据集划分与清单尚未做。</li><li>SeizureTransformer（权重缺失）、EEGNet 和基础模型未接入；sEEG 的专门流程尚未设计（只登记）。</li><li>sEEG 文件里头皮导联的增益沿用 EEG 的系数（EEG 类型已逐点核验，sEEG 类型未核验）。</li><li>自动模型的评估样本很小，不能当作性能结论。</li></ul>
 <p><em>设计与实测记录见 <code>prep\PLAN_REFACTOR.md</code> 和 <code>docs\p0_findings.md</code> … <code>docs\p18_findings.md</code>；实现细节见技术手册。</em></p>
 </body></html>

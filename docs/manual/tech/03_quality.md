@@ -575,6 +575,10 @@ def apply_overrides(masks: list[dict], overrides: list[QcOverride]) -> list[dict
 - `docs/p0_findings.md` §17 的预研：在 4 个 1 小时片段里没有发现坏公共参考的迹象，稳健参考因此默认关闭。但这个样本很小，坏道“真值”也没有。
 - 第一轮之后可以开 ASR（第 4 章）。ASR 的校准排除依据正是本章的 `calibration`。
 
+#### 3.3.5 灰色（`filter_recovery`）和粉色的关系（2026-11-23 的统计）
+
+`unknown` 里的 `filter_recovery` 不是检测器检出的，而是处理的后果：`Pipeline.process` 在 `MaskTracker` 报告某通道进入或离开隔离（`b.changed`）时重置该通道的滤波器，并把 `[b.start, b.start + 稳定时间]`（本批记录 4.18 s）记成 `filter_recovery`（`report["filter_resets"]`，`final_quality` 转成 `unknown` 掩码）。进入和离开各一次，加上恢复保持，所以灰色从粉色起点附近开始、盖住粉色、在粉色结束后再延续一段。统计（J5，保留参考，1107 段粉色）：1000 段有这样的尾巴（中位 7.0 s，10%–90% 分位 7.0–17.0 s），3 段灰色只在粉色下面；104 段没有灰色，其中 77 段是第二轮的 `composite_outlier`（S7 默认不改信号，不触发重置）、27 段在记录开头 40 s 内（被 `filter_warmup` 的灰色盖住）。S0/S1 窗格显示第一轮的 `masks_raw`，没有 `filter_resets`，所以那里没有灰色尾巴。
+
 ### 3.11 P21（2026-11-23）：限幅值、共模标记、掩码的两个起点
 
 调研和实测见 `docs/p21_qc_findings.md`（23 条真实记录、pyprep 源码、EEGLAB / MNE / autoreject / FASTER 的对照）。三个问题和对应的改动：
