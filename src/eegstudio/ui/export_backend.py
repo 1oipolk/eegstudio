@@ -43,6 +43,8 @@ class ExportBackend(QObject):
         self.operator = operator
         self._folder = str(Path(project.work_root) / "export")
         self._format, self._doctor, self._model, self._masks = "edf", True, True, True
+        self._channels: list[str] = []  # the rows to write (empty: all of them)
+        self._row_names: dict[str, list[str]] = {}  # record id -> the rows of its stored result (read when the page is refreshed, never in a getter)
         self._rows: list[dict] = []
         self._picked: set[str] = set()
         self._busy, self._progress, self._label, self._message = False, 0.0, "", ""
@@ -73,6 +75,7 @@ class ExportBackend(QObject):
                 rec = ScalpRecord(e.path)
                 session = self.project.open_session(e.id, rec)
                 state = session.state()
+                self._row_names[e.id] = self._result_rows(session) if session.has_result() else []
                 store = self.make_store(rec, self.project.work_dir(e.id) / "labels")
                 finals = store.finals()
                 rows.append(dict(id=e.id, clock=e.start_local[5:16].replace("T", " "), hours=round(e.hours, 1), state=state, stateText=STATE_TEXT.get(state, state),
@@ -123,6 +126,60 @@ class ExportBackend(QObject):
             self._format = fmt
             self.changed.emit()
 
+    @staticmethod
+    def _result_rows(session) -> list[str]:
+        try:
+            import json
+            from ..pipeline.montage import output_names
+            f = json.loads((session.result_dir / "fitted.json").read_text(encoding="utf-8"))
+            return list(f.get("output_names") or output_names(f["config"], f["names"]))
+        except (OSError, ValueError, KeyError):
+            return []
+
+    def _options(self) -> list[str]:
+        """The rows the picked records have (the first one's order, then the others')."""
+        out: list[str] = []
+        for r in self._rows:
+            if r["id"] in self._picked and r["canExport"]:
+                out += [n for n in self._row_names.get(r["id"], []) if n not in out]
+        return out
+
+    @pyqtProperty("QVariantList", notify=changed)
+    def channelState(self):
+        """One button per row: ``on`` = it is written (all of them are when nothing was chosen)."""
+        chosen = {c.upper() for c in self._channels}
+        return [dict(name=n, on=not chosen or n.upper() in chosen) for n in self._options()]
+
+    @pyqtSlot(str)
+    def toggleChannel(self, name):
+        """A click on a button: leave this row out of the export, or put it back (all of them on again means "all": the list is empty)."""
+        options = self._options()
+        on = [n for n in options if not self._channels or n.upper() in {c.upper() for c in self._channels}]
+        on = [n for n in on if n != name] if name in on else on + [name]
+        on = [n for n in options if n in on]
+        self._channels = [] if len(on) == len(options) else on
+        self.changed.emit()
+
+    @pyqtSlot()
+    def allChannels(self):
+        self._channels = []
+        self.changed.emit()
+
+    @pyqtProperty(str, notify=changed)
+    def channels(self):
+        """The rows to write, as text (empty: all of them)."""
+        return ", ".join(self._channels)
+
+    @pyqtSlot(str)
+    def setChannels(self, text):
+        from ..pipeline.cards import parse_channels
+        try:
+            self._channels = parse_channels(text)
+            self._message = ""
+        except ValueError as e:
+            self._message = str(e)
+        self.changed.emit()
+
     @pyqtProperty("QVariantMap", notify=changed)
     def options(self):
         return dict(doctor=self._doctor, model=self._model, masks=self._masks)
@@ -164,11 +221,12 @@ class ExportBackend(QObject):
             self.changed.emit()
             return
         project, folder, fmt, opts, op, ms = self.project, self._folder, self._format, (self._doctor, self._model, self._masks), self.operator, self.make_store
+        chans = list(self._channels)
         self._busy, self._progress, self._label, self._message = True, 0.0, "开始导出", ""
         self._flag["cancel"] = False
         self.changed.emit()
         self._pool.start(_Job(lambda progress, cancelled: export_records(project, ids, folder, fmt, doctor=opts[0], model=opts[1], masks=opts[2], operator=op,
-                                                                         progress=progress, cancelled=cancelled, make_store=ms), self._sig, self._flag))
+                                                                         progress=progress, cancelled=cancelled, make_store=ms, channels=chans), self._sig, self._flag))
 
     @pyqtSlot()
     def cancel(self):
@@ -185,6 +243,8 @@ class ExportBackend(QObject):
         stale = [r["id"] for r in summary["records"] if r["result_state"] != "fresh"]
         unknown = sum(1 for r in summary["records"] if r["seizure_status"] == "unknown")
         self._message = (f"已导出 {n} 个记录（{'EDF+' if self._format == 'edf' else 'NPZ'}，{mb:.0f} MB）到 {self._folder}，另有 labels.csv 和 export.json"
+                         + (f"；只写了 {len(self._channels)} 个选定的通道" if self._channels else "")
+                         + (f"；{len(summary['skipped'])} 个记录没导出：{summary['skipped'][0]['reason']}" if summary["skipped"] else "")
                          + (f"；{len(stale)} 个记录的结果已过期（按旧参数）" if stale else "") + (f"；{unknown} 个记录还没审阅完（状态“未知”）" if unknown else ""))
         self.changed.emit()
 

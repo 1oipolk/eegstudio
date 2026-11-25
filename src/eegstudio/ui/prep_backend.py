@@ -64,6 +64,7 @@ class _Work(QRunnable):
 class PrepBackend(QObject):
     changed = pyqtSignal()
     operatorChanged = pyqtSignal()
+    operatorNeeded = pyqtSignal()  # a confirmation wants the operator's name and there is none: the window points at the field
     resultReady = pyqtSignal()
     compareRequested = pyqtSignal(str)
     progressChanged = pyqtSignal()  # separate from ``changed``: a progress tick must not rebuild every step chip and parameter row
@@ -215,6 +216,11 @@ class PrepBackend(QObject):
         params = cd.card_values(cfg, card.name)
         for p in params:
             p["error"] = self._param_errors.get(p["key"], "")
+            if p["kind"] == "channels":  # buttons: the electrodes of the records, and which of them are left out (names the records do not have stay in the list, to be clicked off)
+                chosen = cd.parse_channels(p["value"])
+                have = {c.upper() for c in self.session.channel_names()}
+                p["options"] = self.session.channel_names() + [c for c in chosen if c.upper() not in have]
+                p["chosen"] = [o for o in p["options"] if o.upper() in {c.upper() for c in chosen}]
             if p["kind"] == "choice":
                 p["choiceLabels"] = [CHOICE_LABELS.get(c, f"{c:g} Hz" if isinstance(c, (int, float)) else str(c)) for c in p["choices"]]
                 p["currentIndex"] = max(0, [str(c) for c in p["choices"]].index(str(p["value"]))) if str(p["value"]) in [str(c) for c in p["choices"]] else 0
@@ -346,6 +352,16 @@ class PrepBackend(QObject):
         self._changed()
         return msg
 
+    @pyqtSlot(str, str)
+    def toggleChannel(self, key, name):
+        """A click on a channel button of a "channels" parameter: it is left out, or put back."""
+        if self._running:
+            return
+        now = cd.parse_channels(cd.get_value(self.session.cfg, key))
+        mine = {c.upper() for c in now}
+        new = [c for c in now if c.upper() != name.upper()] if name.upper() in mine else now + [name]
+        self.setParam(key, ", ".join(new))
+
     @pyqtSlot(str, bool)
     def setSwitch(self, card, on):
         if not self._running:
@@ -438,8 +454,9 @@ class PrepBackend(QObject):
     @pyqtSlot(str, result=bool)
     def confirmStep(self, name):
         if not self._operator.strip():
-            self._message = "请先填写操作者姓名，再确认这一步"
+            self._message = "请先在窗口右上角填写“操作者”姓名，再确认这一步"
             self.changed.emit()
+            self.operatorNeeded.emit()
             return False
         try:
             self.session.confirm_step(name, self._operator)
@@ -504,8 +521,9 @@ class PrepBackend(QObject):
     @pyqtSlot(str, result=bool)
     def confirm(self, item_id):
         if not self._operator.strip():
-            self._message = "请先填写操作者姓名，再确认检查项"
+            self._message = "请先在窗口右上角填写“操作者”姓名，再确认检查项"
             self.changed.emit()
+            self.operatorNeeded.emit()
             return False
         self.session.confirm(item_id, self._operator)
         self._message = f"已确认（{self._operator}）"

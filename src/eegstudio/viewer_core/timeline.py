@@ -294,9 +294,13 @@ class TimelineSource(SignalSource):
         self.reference = have[0].reference
         parts = [(seg, s if s is not None and s.reference == self.reference else None) for seg, s in parts]
         have = [s for _, s in parts if s is not None]
+        wanted = list(names)
         if self.reference == "bipolar":  # the rows are pairs: the pairs every record has (the electrodes of the viewer do not apply)
             names = [n for n in have[0].names if all(n in s.names for s in have)]
+        else:  # the electrodes every record has at this stage (a stage lacks what the person left out)
+            names = [n for n in wanted if all(n in s.names for s in have)]
         self.key, self.label, self.names = key, label, list(names)
+        self.left_out = frozenset(wanted) - frozenset(names) if self.reference != "bipolar" else frozenset()
         self.timeline, self.parts = timeline, parts
         self.fs = float(max(s.fs for s in have))
         self.duration = timeline.total

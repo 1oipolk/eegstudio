@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from PyQt6.QtCore import QCoreApplication
 
-from eegstudio.detectors.base import BranchReader, ResultReader
+from eegstudio.detectors.base import BranchReader, ResultReader, integrity_masks
 from eegstudio.ingest.scalp_record import ScalpRecord
 from test_timeline_state import project  # noqa: F401  (E0, E2 processed)
 
@@ -33,10 +33,13 @@ def test_the_final_signal_reader_reads_s7_with_its_masks_and_is_another_input_th
     masked = any(m["channel"] == "Fp1" and m["start"] < 3.0 and m["end"] > 1.0 for m in r.masks)
     assert masked or np.allclose(x[0], sig[i, 250:750])
     q = json.loads((res / "quality.json").read_text(encoding="utf-8"))
-    hard = next((m for m in q["masks"] if m["status"] in ("invalid", "unknown") and m["end"] - m["start"] > 0.1), None)
-    if hard is not None:  # a hard mask of the final masks is empty (NaN) in what the model reads
+    hard = next((m for m in integrity_masks(q["masks"]) if m["end"] - m["start"] > 0.1), None)
+    if hard is not None:  # a mask of a broken signal (flat, clipped, not a number) is empty (NaN) in what the model reads
         y = r(hard["start"], hard["end"], [hard["channel"]])
         assert np.isnan(y[0, 1:-1]).all()
+    warm = next((m for m in q["masks"] if m["reason"] == "filter_warmup" and m["end"] - m["start"] > 0.1), None)
+    if warm is not None:  # the warm-up of the filters is bookkeeping, not a broken signal: the model reads it
+        assert not np.isnan(r(warm["start"], warm["end"], [warm["channel"]])).any()
     raw = BranchReader(ScalpRecord(project.entry("E0").path), json.loads((res / "fitted.json").read_text(encoding="utf-8"))["masks"])
     assert r.fingerprint() != raw.fingerprint() and r.fingerprint() == ResultReader(str(res)).fingerprint()  # (the scan cache tells the two inputs apart)
 

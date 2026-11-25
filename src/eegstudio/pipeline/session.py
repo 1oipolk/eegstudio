@@ -28,7 +28,7 @@ from ..viewer_core import quality_view as qv
 from ..viewer_core.envelope import StreamingEnvelope
 from ..viewer_core.source import save_stage
 from .masks import QC_VERSION
-from .montage import pairing_of
+from .montage import pairing_of, stage_names
 from .runner import DEFAULT_ORDER, TAP_KEYS, Fitted, QcFit, adc_limits, fit_asr, fit_qc, run_record, run_to_step, save_result
 
 STAGE_BLOCK_IN, STAGE_BLOCK_OUT = 128, 64  # samples per block of the first level of a stored stage (input rate / output rate)
@@ -120,6 +120,10 @@ class PrepSession:
 
     def issues(self) -> list[cards.Issue]:
         return cards.validate(self.cfg, self.fs, self.record.samples, len(self.names), self.names)
+
+    def channel_names(self) -> list[str]:
+        """The electrodes of the record (what a "channels" parameter offers)."""
+        return list(self.names)
 
     def final_rows(self) -> list[str]:
         """The rows the final signal of the current table will have: the electrodes, or the pairs of a bipolar table."""
@@ -277,8 +281,7 @@ class PrepSession:
         out = {}
         for c in self.exec_cards():
             k = self.stage_key(c)
-            pairing = pairing_of(self.cfg, self.names) if k in ("S5", "S6") else None  # (a bipolar run: these stages are pairs)
-            out[k] = StreamingEnvelope(len(pairing.names) if pairing is not None else len(self.names), STAGE_BLOCK_OUT if k == "S6" else STAGE_BLOCK_IN)
+            out[k] = StreamingEnvelope(len(stage_names(self.cfg, self.names, k)), STAGE_BLOCK_OUT if k == "S6" else STAGE_BLOCK_IN)  # (the electrodes that go on; pairs in a bipolar run)
             if c == upto_card:
                 break
         return out

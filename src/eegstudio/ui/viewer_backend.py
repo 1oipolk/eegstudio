@@ -68,6 +68,7 @@ class _Prepare(QRunnable):
 class ViewerBackend(QObject):
     paneInfoChanged = pyqtSignal()
     statusChanged = pyqtSignal()
+    operatorNeeded = pyqtSignal()  # a decision wants the operator's name and there is none: the window points at the field
     overviewChanged = pyqtSignal()
     badListChanged = pyqtSignal()
     channelsChanged = pyqtSignal()
@@ -476,8 +477,9 @@ class ViewerBackend(QObject):
         if g is None or sel is None:
             return False
         if not self._operator.strip():
-            self._status = "请先在右侧填写操作者姓名"
+            self._status = "请先在窗口右上角填写“操作者”姓名"
             self.statusChanged.emit()
+            self.operatorNeeded.emit()
             return False
         for m in g["members"]:
             self.overrides.append(qv.QcOverride("dismiss", m["channel"], m["start"], m["end"], by=self._operator, target=qv.mask_id(m), status=m.get("status", "invalid"),
@@ -708,7 +710,7 @@ class ViewerBackend(QObject):
             sel = st == k
             if sel.any():
                 rects[name] = np.stack([x0[sel], y[sel], x1[sel] - x0[sel], np.full(int(sel.sum()), row_h)], 1)
-        it.set_rects(rects, {n: (qv.STATUS_COLORS.get(n, "#667789"), 0.20 if n == "invalid" else 0.14) for n in order})
+        it.set_rects(rects, {n: (qv.STATUS_COLORS.get(n, "#667789"), qv.MASK_TINT.get(n, 0.14)) for n in order})
 
     def schedule(self) -> None:
         """Ask for a frame. Input arrives faster than frames can be shown (a wheel or a mouse sends hundreds of events a second): everything that comes before the
@@ -1101,8 +1103,10 @@ class ViewerBackend(QObject):
     def dismissBad(self, mask_id):
         row = next((r for r in self._bad if r["id"] == mask_id), None)
         if row is None or not self._operator.strip():
-            self._status = "请先在右侧填写操作者姓名" if row is not None else "没有这条坏段"
+            self._status = "请先在窗口右上角填写“操作者”姓名" if row is not None else "没有这条坏段"
             self.statusChanged.emit()
+            if row is not None:
+                self.operatorNeeded.emit()
             return False
         self._record_override(qv.QcOverride("dismiss", row["channel"], row["start"], row["end"], by=self._operator, target=mask_id, status=row["status"],
                                             note="not a bad stretch (dismissed in the viewer)"))
@@ -1113,8 +1117,10 @@ class ViewerBackend(QObject):
         """"不是坏段" on a row of the list: every channel's mask in that time span is taken back (one decision per mask, each can be undone)."""
         g = getattr(self, "_groups", {}).get(group_id)
         if g is None or not self._operator.strip():
-            self._status = "请先在右侧填写操作者姓名" if g is not None else "没有这一段"
+            self._status = "请先在窗口右上角填写“操作者”姓名" if g is not None else "没有这一段"
             self.statusChanged.emit()
+            if g is not None:
+                self.operatorNeeded.emit()
             return False
         for m in g["members"]:
             self.overrides.append(qv.QcOverride("dismiss", m["channel"], m["start"], m["end"], by=self._operator, target=qv.mask_id(m), status=m.get("status", "invalid"),
@@ -1130,8 +1136,10 @@ class ViewerBackend(QObject):
         sel = self.vm.selection
         chans = list(self.vm.names) if channel == "*" else [c for c in channel.split(",") if c]
         if sel is None or not self._operator.strip() or not chans or any(c not in self.vm.names for c in chans):
-            self._status = "请先框选时间段（工具选“分析/框选”后在波形上拖动）并填写操作者姓名" if sel is None or not self._operator.strip() else "未知通道"
+            self._status = "请先框选时间段（工具选“分析/框选”后在波形上拖动）并在窗口右上角填写“操作者”姓名" if sel is None or not self._operator.strip() else "未知通道"
             self.statusChanged.emit()
+            if not self._operator.strip():
+                self.operatorNeeded.emit()
             return False
         for ch in chans:
             self.overrides.append(qv.QcOverride("add", ch, sel[0], sel[1], by=self._operator, note="marked bad in the viewer"))

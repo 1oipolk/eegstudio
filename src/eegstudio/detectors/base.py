@@ -13,7 +13,26 @@ from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
-BRANCH_VERSION = 1  # bump when read_branch changes (invalidates cached scans)
+BRANCH_VERSION = 2  # bump when read_branch changes (invalidates cached scans); 2: only masks of a broken signal blind the model (integrity_masks)
+
+# What blinds a model: a signal that is not there (flat, the amplifier clipped, not a number). The other masks are the pipeline's own bookkeeping or a statistical
+# suspicion - the grey stretch after a mask while the filters settle (``filter_recovery``), the warm-ups, ``composite_outlier`` / ``line_noise`` / ``low_std`` of the
+# residual check - and they say nothing about whether the raw signal can be read.
+INTEGRITY_REASONS = ("flat", "saturation", "nonfinite", "manual")  # ("manual": the person marked it bad: that is a decision, not a suspicion)
+
+
+def integrity_masks(masks: list[dict]) -> list[dict]:
+    """The masks (invalid / unknown) that mean a broken signal, or that the person made. Merged masks keep every reason (``flat;filter_recovery``): they count when one of
+    them is such a reason. A mask that says nothing about its reason is kept (a signal that is distrusted for an unknown cause is not read)."""
+    out = []
+    for m in masks:
+        reasons = str(m.get("reason", "")).split(";")
+        if m.get("status", "invalid") in ("invalid", "unknown"):
+            if not m.get("reason") or any(r in INTEGRITY_REASONS for r in reasons):
+                out.append(m)
+        elif m.get("status") == "suspect" and "clip_episode" in reasons and m.get("blind", True):  # a whole-head clipping episode: a note, but the model reads nothing in it
+            out.append(m)
+    return out
 
 
 @dataclass(frozen=True)
@@ -99,14 +118,14 @@ def merge_overlapping(dets: list[Detection]) -> list[Detection]:
 # ------------------------------------------------------------------------------------------------ the input branch
 class BranchReader:
     """Reads the branch signal of one record: raw microvolts (the record's own gains) with the quality masks applied (masked stretches -> NaN).
-    The masks are the pipeline's hard masks (invalid / unknown). Nothing else is done to the signal here: every adapter filters, resamples and
+    The masks are the ones that mean a broken signal (``integrity_masks``). Nothing else is done to the signal here: every adapter filters, resamples and
     re-references the way its model expects."""
 
     def __init__(self, record, masks: list[dict] | None = None):
         self.record = record
         self.fs = float(record.fs)
         self.duration = record.samples / self.fs
-        self.masks = [m for m in (masks or []) if m.get("status", "invalid") in ("invalid", "unknown")]
+        self.masks = integrity_masks(masks or [])
         self._by_channel: dict[str, list[tuple[float, float]]] = {}
         for m in self.masks:
             self._by_channel.setdefault(m["channel"], []).append((m["start"], m["end"]))
@@ -161,7 +180,8 @@ class ResultReader:
         fitted = json.loads((d / "fitted.json").read_text(encoding="utf-8"))
         if masks is None:
             q = d / "quality.json"
-            masks = json.loads(q.read_text(encoding="utf-8")).get("masks", []) if q.exists() else []
+            got = json.loads(q.read_text(encoding="utf-8")) if q.exists() else {}
+            masks = got.get("masks", []) + got.get("flags", [])  # (the flags only count where they blind: whole-head clipping episodes)
         self.result_dir = d
         self.sig = np.load(d / "processed.npy", mmap_mode="r")
         self.names = result_rows(fitted)  # the rows of the stored signal: the electrodes, or the pairs of a bipolar run
@@ -169,7 +189,7 @@ class ResultReader:
         self.samples = self.sig.shape[1]
         self.duration = self.samples / self.fs
         self.record = SimpleNamespace(names=self.names, samples=self.samples, fs=self.fs)
-        self.masks = [m for m in masks if m.get("status", "invalid") in ("invalid", "unknown")]
+        self.masks = integrity_masks(masks)
         self._by_channel: dict[str, list[tuple[float, float]]] = {}
         for m in self.masks:
             self._by_channel.setdefault(m["channel"], []).append((m["start"], m["end"]))

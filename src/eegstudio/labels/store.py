@@ -34,7 +34,7 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-TRACK_COLORS_AUTO = "#8b4fc4"  # the model's labels, until the person gives one another colour
+TRACK_COLORS_AUTO = "#9c30e8"  # the model's labels, until the person gives one another colour
 WAVE_CATEGORIES = ("onset", "end")  # the doctor marks drawn on the waveform by default: seizure starts and ends (the rest are in the list)
 
 
@@ -290,12 +290,13 @@ class LabelStore:
         time order, with ``inTop``: is it drawn on the waveform."""
         cols = {c["id"]: c for c in self.categories()}
         out = []
+        pairs = {c.id: c.end for c in self.doctor_candidates() if c.kind == "span"}  # an onset line that is paired with an end: where that seizure ends
         for d in self.doctor_lines():
             cat = self._category_of(d, cols)
             if cat not in WAVE_CATEGORIES:
                 continue
             out.append(dict(id=d.id, source="doctor", start=d.time, end=None, text=d.text, category=cat, categoryName=cols[cat]["name"], color=cols[cat]["color"], score=None,
-                            uncertain=d.uncertain, inTop=self._on_wave(d, cols), changed=cat != d.category))
+                            uncertain=d.uncertain, inTop=self._on_wave(d, cols), changed=cat != d.category, pair_end=pairs.get(d.id)))
         if not self.blind:
             for c in self.model_candidates:
                 m = self._marks().get(c.id, {})

@@ -10,10 +10,10 @@ import numpy as np
 from PyQt6.QtCore import QObject, pyqtProperty, pyqtSignal, pyqtSlot
 
 from ..viewer_core.envelope import MinMaxPyramid, strip_vertices
+from ..viewer_core.viewmodel import TRACK_COLORS  # (one place for the colours of the label tracks)
 from ..viewer_core.viewport import SplitView, Viewport, classify_wheel
 
 TRACKS = ["doctor", "model", "final"]  # lane order, top to bottom
-TRACK_COLORS = {"doctor": "#d0364a", "model": "#8b4fc4", "manual": "#2e9e5b", "final": "#1b4f9c"}
 TRACK_NAMES = {"doctor": "医生", "model": "模型", "manual": "人工", "final": "最终"}
 
 

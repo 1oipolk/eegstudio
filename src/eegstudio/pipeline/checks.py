@@ -105,6 +105,18 @@ def pick_controls(duration: float, avoid: list[tuple[float, float]], masks: list
 
 
 # ---------------------------------------------------------------------------------------------------- items
+def _clip_rule(q: dict, clip: dict) -> str:
+    """How the clip level is used (a sentence for the item's detail): per sample (plateaus, and what is done with them) or the old 2 s window rule."""
+    tol = clip.get("tolerance_counts", 3)
+    if not q.get("clip_per_sample", True):
+        return f"饱和按旧的窗口规则判（2 s 窗内 ≥ {100 * q.get('saturation_fraction', .01):.0f} % 的样本在 ±{tol} 计数内）。"
+    policy = "episode" if q.get("common_mode_enabled", True) else q.get("clip_policy", "zero")
+    what = ("保留信号，只标成“可疑”（不置零）" if policy == "flag" else
+            f"多数（≥ {100 * q.get('clip_episode_fraction', .5):.0f} %）通道同时限幅是全头事件：整段全通道标“可疑”、信号不动" + ("，S8 在其中读取为空" if q.get("clip_episode_blind", True) else "，S8 照读") + "；只有单个通道的限幅才掩码并置零/插值"
+            if policy == "episode" else "掩码并置零/插值")
+    return (f"逐样本判：连续 ≥ {q.get('clip_min_samples', 2)} 个样本在 ±{tol} 计数内就是限幅平台，平台之后再保持 {q.get('clip_hold_seconds', 0.1):g} s，相近的并成一段；{what}。")
+
+
 def compute_items(fitted: Fitted, report: dict, quality: dict, duration: float, *, asr_ratios: dict | None = None, label_count: int = 0) -> list[Item]:
     names, cfg = fitted.names, fitted.config
     n = len(names)
@@ -130,18 +142,29 @@ def compute_items(fitted: Fitted, report: dict, quality: dict, duration: float, 
         if b > a:
             cm_sec, last = cm_sec + (b - a), b
     p_ = cfg["quality"]
-    if p_.get("common_mode_enabled", False):
-        items.append(Item("qc.common", "qc_mask", "共模大摆幅（多数通道同时）", f"{cm_sec:.0f} s（{_pct(cm_sec / duration)}）", "review" if cm_sec / duration > 0.05 else "ok",
-                          f"窗内峰峰值 > {p_.get('common_mode_ptp_uv', 2000):g} µV 的通道 ≥ {100 * p_.get('common_mode_fraction', .5):.0f} %：全通道标为“可疑”，不置零；"
-                          "多为参考电极或运动，平均参考能去掉大部分（实测约 87 %），剩下的仍比平时大一个量级；这些时间的发作判读要格外小心"))
+    if p_.get("common_mode_enabled", True):
+        items.append(Item("qc.common", "qc_mask", "大摆幅事件（公共信号）", f"{cm_sec:.0f} s（{_pct(cm_sec / duration)}）", "review" if cm_sec / duration > 0.05 else "ok",
+                          f"所有通道的公共信号（逐点中位数）在 2 s 窗内峰峰值 > {p_.get('common_mode_ptp_uv', 2000):g} µV：全通道标为“可疑”，不置零；"
+                          "多为参考电极或运动，平均参考能去掉大部分（实测约 87 %），剩下的仍比平时大一个量级；这些时间的发作判读要格外小心。"
+                          "注意：与其它通道反相的通道（对公共信号的增益约 −1，如记录时用了另一个参考）在平均参考后反而更大，需要单独看"))
+    eps = sorted({(f["start"], f["end"]) for f in quality.get("flags", []) if "clip_episode" in f.get("reason", "")})
+    if cfg["quality"].get("common_mode_enabled", True) and cfg["quality"].get("clip_per_sample", True):
+        ep_sec, last = 0.0, 0.0
+        for a, b in eps:  # (the same stretch for every channel; merged after the final quality step, so overlaps are taken once)
+            a = max(a, last)
+            if b > a:
+                ep_sec, last = ep_sec + (b - a), b
+        items.append(Item("qc.clip_episode", "qc_mask", "全头限幅事件", f"{len(eps)} 个 · {ep_sec:.0f} s（{_pct(ep_sec / duration)}）", "review" if ep_sec / duration > 0.05 else "ok",
+                          "多数通道同时贴着限幅值：参考电极或运动造成的大摆幅，限幅只是峰顶。整段全通道标“可疑”、信号不动；"
+                          + ("S8 的模型在其中读取为空。" if cfg["quality"].get("clip_episode_blind", True) else "S8 照常读取。") + "这些时间的发作判读要格外小心"))
     clip = report.get("quality_clip")
     if clip is not None:
         if clip.get("source") == "manual":
             items.append(Item("qc.clip", "qc_mask", "限幅值（手动设置）", f"±{clip['level_counts']} 计数 = ±{clip['level_uv']:.0f} µV", "info",
-                              f"你设的值，没有看数据；饱和按它判（窗内 ≥ {100 * cfg['quality'].get('saturation_fraction', .01):.0f} % 的样本在 ±{clip.get('tolerance_counts', 3)} 计数内）。"))
+                              f"你设的值，没有看数据；{_clip_rule(cfg['quality'], clip)}"))
         elif clip.get("source") == "data":
             items.append(Item("qc.clip", "qc_mask", "限幅值（从数据估计）", f"±{clip['level_counts']} 计数 = ±{clip['level_uv']:.0f} µV", "info",
-                              f"这个值上有 {clip['samples_at_level']} 个样本；饱和按它判（窗内 ≥ {100 * cfg['quality'].get('saturation_fraction', .01):.0f} % 的样本在 ±{clip.get('tolerance_counts', 3)} 计数内）。"
+                              f"这个值上有 {clip['samples_at_level']} 个样本；{_clip_rule(cfg['quality'], clip)}"
                               "数字满量程 ±32768 计数，这批记录在这之前就已限幅"))
         else:
             items.append(Item("qc.clip", "qc_mask", "限幅值", "按数字满量程", "info", f"没能从数据里估出限幅值（{clip.get('reason', '')}）：只认数字满量程"))

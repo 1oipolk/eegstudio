@@ -108,7 +108,7 @@ Rectangle {
                 Rectangle { anchors.fill: parent; color: "#f3f0f8"; border.color: "#d8d0e6" }
                 Repeater { model: pane.info && backend.showProb ? pane.info.prob : []
                     Shape { anchors.fill: probStrip
-                        ShapePath { strokeColor: "#8b4fc4"; strokeWidth: 1.2; fillColor: "transparent"
+                        ShapePath { strokeColor: "#9c30e8"; strokeWidth: 1.2; fillColor: "transparent"
                             PathPolyline { path: modelData.map(p => Qt.point(p.x * probStrip.width, 3 + (1 - p.y) * (probStrip.height - 6))) } } } }
                 Rectangle { objectName: "probThreshold_" + pane.index; visible: backend.probInfo.threshold >= 0; x: 0; width: parent.width; height: 1; color: "#d0364a"
                     y: 3 + (1 - backend.probInfo.threshold) * (probStrip.height - 6) }
@@ -165,7 +165,7 @@ Rectangle {
             // label spans tinted over all channels, with an edge line at each end
             Repeater { model: pane.info ? pane.info.labels : []
                 Item { visible: modelData.through !== false; x: modelData.x; width: Math.max(modelData.w, 1); height: plot.height
-                    Rectangle { anchors.fill: parent; visible: !modelData.flag; color: modelData.color; opacity: modelData.selected ? 0.18 : modelData.status === "rejected" || modelData.status === "covered" ? 0.03 : 0.08 }
+                    Rectangle { anchors.fill: parent; visible: !modelData.flag; color: modelData.color; opacity: modelData.selected ? 0.28 : modelData.status === "rejected" || modelData.status === "covered" ? 0.05 : 0.16 }
                     // the two edges of a span the person marked: the start line red, the end line blue (as flags are)
                     Rectangle { x: modelData.kind === "line" && modelData.selected ? -1 : 0; width: modelData.kind === "line" && modelData.selected ? 3 : modelData.track === "manual" && !modelData.flag ? 2 : 1; height: parent.height
                         color: modelData.track === "manual" && modelData.kind === "span" ? "#d0364a" : modelData.color
@@ -183,7 +183,7 @@ Rectangle {
             }
             // region selection (analysis tool)
             Rectangle { visible: pane.info && pane.info.sel.length === 2; x: visible ? pane.info.sel[0] : 0; width: visible ? pane.info.sel[1] - pane.info.sel[0] : 0
-                height: plot.height; color: "#188c91"; opacity: 0.18; border.color: "#188c91"; border.width: 1 }
+                height: plot.height; color: "#101820"; opacity: 0.22; border.color: "#101820"; border.width: 1 }
             // the handles of a bad stretch being adjusted (drag them)
             Rectangle { objectName: "selHandle_start"; visible: backend.editingBad.id !== undefined && pane.info && pane.info.sel.length === 2; z: 21; x: visible ? pane.info.sel[0] - 3 : 0; width: 6; height: plot.height; color: "#8a1c2c"; opacity: 0.45 }
             Rectangle { objectName: "selHandle_end"; visible: backend.editingBad.id !== undefined && pane.info && pane.info.sel.length === 2; z: 21; x: visible ? pane.info.sel[1] - 3 : 0; width: 6; height: plot.height; color: "#8a1c2c"; opacity: 0.45 }
@@ -242,7 +242,7 @@ Rectangle {
                     if (panning) { backend.drag(pane.index, m.x - lastX, plot.width); lastX = m.x }
                     else backend.setSelectionFraction(pane.index, Math.max(0, Math.min(pressX, m.x)) / plot.width, Math.min(plot.width, Math.max(pressX, m.x)) / plot.width)
                 }
-                onReleased: (m) => { if (edge !== "") { edge = ""; return }
+                onReleased: (m) => { if (edge !== "") { if (edge !== "selstart" && edge !== "selend") labels.commitDrag(); edge = ""; return }
                     if (!moved) { backend.setCursorFraction(pane.index, m.x / plot.width, 0); if (backend.tool === "lines") labels.markLine(); else if (backend.tool === "badlines") backend.lineClick(); else if (backend.tool === "analysislines") { if (backend.lineClick()) analysis.run() } }
                     else if (panning) return
                     else if (backend.tool === "analysis") analysis.run()
@@ -302,7 +302,7 @@ Rectangle {
                     CC { implicitWidth: 76; model: backend.badDisplayNames; onActivated: backend.setBadDisplay(currentText) }
                     CK { text: "显示掩码"; checked: true; onToggled: backend.setShowMasks(checked) }
                     CK { objectName: "showFlagsBox"; text: "显示可疑标记"; checked: backend.showFlags; onToggled: { backend.setShowFlags(checked); checked = Qt.binding(function() { return backend.showFlags }) } }
-                    CK { text: "自动增益"; checked: true; onToggled: backend.setGainMode(checked ? "auto" : "fixed") } }
+                    CK { objectName: "autoGain"; text: "自动增益"; checked: false; onToggled: backend.setGainMode(checked ? "auto" : "fixed") } }
                 Row { spacing: 4
                     CL { text: "行高"; color: "#41546a"; anchors.verticalCenter: parent.verticalCenter }
                     CB { objectName: "rowsThinner"; text: "−"; implicitWidth: 26; leftPadding: 2; rightPadding: 2; onClicked: backend.resizeRows(1 / 1.2) }
@@ -604,8 +604,9 @@ Rectangle {
                                                 Text { x: 9; y: 2; width: parent.width - 11; elide: Text.ElideRight; font.pixelSize: 11; color: "#243746"
                                                     text: (modelData.category === "onset" ? "▶ " : modelData.category === "end" ? "◀ " : "") + modelData.timeText.substring(6, 14) + (modelData.endText ? "–" + modelData.endText.substring(0, 8) : "") + " " + modelData.text }
                                                 Text { x: 9; y: 18; width: parent.width - 11; elide: Text.ElideRight; font.pixelSize: 9; color: "#6b7a89"
-                                                    text: (labels.recordCount > 1 ? modelData.record + " · " : "") + modelData.timeText.substring(0, 5) }
-                                                MouseArea { anchors.fill: parent; onClicked: labels.jumpToMark(modelData.id) } }
+                                                    text: (modelData.maskText ? modelData.maskText + " · " : "") + (labels.recordCount > 1 ? modelData.record + " · " : "") + modelData.timeText.substring(0, 5) }
+                                                MouseArea { id: docTip; anchors.fill: parent; hoverEnabled: true; onClicked: labels.jumpToMark(modelData.id) }
+                                                ToolTip.visible: docTip.containsMouse && modelData.maskTip !== ""; ToolTip.text: modelData.maskTip; ToolTip.delay: 400 }
                                             Text { visible: labels.doctorReferences.length === 0; anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: "没有医生的发作起止标记" } } }
                                     Rectangle { width: 1; height: parent.height; color: "#c9d3db" }
                                     Column { width: (parent.width - 5) / 2; height: parent.height; spacing: 1
@@ -617,8 +618,9 @@ Rectangle {
                                                 Text { x: 9; y: 2; width: parent.width - 11; elide: Text.ElideRight; font.pixelSize: 11; color: "#243746"
                                                     text: modelData.timeText.substring(6, 14) + (modelData.endText ? "–" + modelData.endText.substring(0, 8) : "") + " " + modelData.scoreText }
                                                 Text { x: 9; y: 18; width: parent.width - 11; elide: Text.ElideRight; font.pixelSize: 9; color: "#6b7a89"
-                                                    text: (modelData.channels > 0 ? modelData.channels + " 通道 · " : "") + (labels.recordCount > 1 ? modelData.record + " · " : "") + modelData.timeText.substring(0, 5) }
-                                                MouseArea { anchors.fill: parent; onClicked: labels.jumpToMark(modelData.id) } }
+                                                    text: (modelData.channels > 0 ? modelData.channels + " 通道 · " : "") + (modelData.maskText ? modelData.maskText + " · " : "") + (labels.recordCount > 1 ? modelData.record + " · " : "") + modelData.timeText.substring(0, 5) }
+                                                MouseArea { id: modTip; anchors.fill: parent; hoverEnabled: true; onClicked: labels.jumpToMark(modelData.id) }
+                                                ToolTip.visible: modTip.containsMouse && modelData.maskTip !== ""; ToolTip.text: modelData.maskTip; ToolTip.delay: 400 }
                                             Text { visible: labels.modelReferences.length === 0; anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: labels.blind ? "盲评中：模型的标签已隐藏" : "还没有模型标签" } } } }
                                     Column { width: parent.width; height: 150; spacing: 1
                                         Text { font.pixelSize: 11; font.bold: true; color: "#1b4f9c"; text: "人工（最终，" + labels.manualSegments.length + "）" }
@@ -629,8 +631,9 @@ Rectangle {
                                                 Text { x: 9; y: 2; width: parent.width - 11; elide: Text.ElideRight; font.pixelSize: 11; color: "#243746"; font.bold: modelData.selected
                                                     text: modelData.kind === "span" ? modelData.startText.substring(6) + " – " + modelData.endText.substring(6) : modelData.kind === "start" ? "▶ " + modelData.startText.substring(6) + " –（未完成）" : "（未完成）– ◀ " + modelData.endText.substring(6) }
                                                 Text { x: 9; y: 18; width: parent.width - 11; elide: Text.ElideRight; font.pixelSize: 9; color: "#6b7a89"
-                                                    text: (modelData.kind === "span" ? ((modelData.endT - modelData.startT).toFixed(1) + " s") : "缺" + (modelData.kind === "start" ? "结束" : "开始")) + (labels.recordCount > 1 ? " · " + modelData.record : "") + " · " + (modelData.kind === "span" ? modelData.startText.substring(0, 5) : "") + (modelData.badge === "model_auto" ? " · ⚙ 模型自动" : "") + (modelData.track === "manual" && modelData.kind === "span" ? " · 旧草稿：选中后“保存起止”记为最终" : "") }
-                                                MouseArea { anchors.fill: parent; onClicked: labels.jumpTo(modelData.id) } }
+                                                    text: (modelData.kind === "span" ? ((modelData.endT - modelData.startT).toFixed(1) + " s" + (modelData.maskText ? " · " + modelData.maskText : "")) : "缺" + (modelData.kind === "start" ? "结束" : "开始")) + (labels.recordCount > 1 ? " · " + modelData.record : "") + " · " + (modelData.kind === "span" ? modelData.startText.substring(0, 5) : "") + (modelData.badge === "model_auto" ? " · ⚙ 模型自动" : "") + (modelData.track === "manual" && modelData.kind === "span" ? " · 旧草稿：选中后“保存起止”记为最终" : "") }
+                                                MouseArea { id: manTip; anchors.fill: parent; hoverEnabled: true; onClicked: labels.jumpTo(modelData.id) }
+                                                ToolTip.visible: manTip.containsMouse && modelData.maskTip !== ""; ToolTip.text: modelData.maskTip; ToolTip.delay: 400 }
                                             Text { visible: labels.manualSegments.length === 0; anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: "还没有人工段：在上面选“框选一段”或“标开始/结束线”" } } }
                                 // the selected segment: its times, and delete
                                 Rectangle { objectName: "segmentEditor"; visible: labels.selected.editable === true; width: parent.width; height: visible ? editCol.height + 12 : 0; color: "#f7f9fb"; border.color: "#c9d3db"; radius: 3

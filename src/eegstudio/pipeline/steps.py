@@ -31,6 +31,7 @@ class Block:
     bad: np.ndarray  # bool per channel: masked or non-finite in this block
     changed: np.ndarray  # bool per channel: bad state differs from the previous block
     caution: np.ndarray  # bool per channel: calibration-grade distrust (excluded from interpolation donors)
+    noref: np.ndarray | None = None  # bool per channel: not part of the mean the average reference takes (a channel that carries the common signal the other way round)
 
 
 class Step:
@@ -50,7 +51,7 @@ class MaskTracker(Step):
     def __init__(self, fs: float, names: list[str], masks: list[dict], calibration: list[dict], grid: int | None = None):
         self.fs, self.names = fs, list(names)
         self.grid = grid or max(1, round(fs))
-        self.events, self.caution_events = {}, {}
+        self.events, self.caution_events, self.noref_events = {}, {}, {}
         for item in masks:
             for i in self._indices(item):
                 self.events.setdefault(round(item["start"] * fs), []).append((i, 1))
@@ -59,10 +60,13 @@ class MaskTracker(Step):
             for i in self._indices(item):
                 self.caution_events.setdefault(round(item["start"] * fs), []).append((i, 1))
                 self.caution_events.setdefault(round(item["end"] * fs), []).append((i, -1))
+                if "anti_phase" in item.get("reason", ""):  # (the same list carries it: a channel the reference must not take in)
+                    self.noref_events.setdefault(round(item["start"] * fs), []).append((i, 1))
+                    self.noref_events.setdefault(round(item["end"] * fs), []).append((i, -1))
         self.boundaries = sorted(set(self.events) | set(self.caution_events))
         self.event_index = 0
         n = len(names)
-        self.counts, self.caution_counts = np.zeros(n, int), np.zeros(n, int)
+        self.counts, self.caution_counts, self.noref_counts = np.zeros(n, int), np.zeros(n, int), np.zeros(n, int)
         self.last_bad = np.zeros(n, bool)
         self.position = 0
 
@@ -81,6 +85,8 @@ class MaskTracker(Step):
                     self.counts[i] += d
                 for i, d in self.caution_events.get(b, []):
                     self.caution_counts[i] += d
+                for i, d in self.noref_events.get(b, []):
+                    self.noref_counts[i] += d
                 self.event_index += 1
             end = self.position + (x.shape[1] - offset)
             if self.event_index < len(self.boundaries):
@@ -92,7 +98,7 @@ class MaskTracker(Step):
             changed = bad != self.last_bad
             self.last_bad = bad.copy()
             raw[~np.isfinite(raw)] = 0
-            yield Block(raw, self.position, end, bad, changed, self.caution_counts > 0)
+            yield Block(raw, self.position, end, bad, changed, self.caution_counts > 0, self.noref_counts > 0)
             self.position = end
             offset += n
 
@@ -263,6 +269,8 @@ class Reference(Step):
     def process(self, b: Block) -> Block:
         if self.mode == "average":
             healthy = ~b.bad
+            if b.noref is not None and (healthy & ~b.noref).sum() >= 2:  # (a channel that carries the common signal the other way round makes the mean worse for all the others)
+                healthy = healthy & ~b.noref
             if healthy.sum() >= 2:
                 b.x = b.x - b.x[healthy].mean(axis=0, keepdims=True)
             else:
@@ -273,6 +281,8 @@ class Reference(Step):
             while sum(h.shape[1] for h in self.history) - self.history[0].shape[1] >= self.window:
                 self.history.pop(0)
             healthy = ~b.bad & self.good
+            if b.noref is not None and (healthy & ~b.noref).sum() >= 2:
+                healthy = healthy & ~b.noref
             self.excluded_samples += (b.end - b.start) * (~self.good)
             if healthy.sum() >= 2:
                 b.x = b.x - b.x[healthy].mean(axis=0, keepdims=True)

@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 
 from ..pipeline.engine.signal import output_rate
-from ..pipeline.montage import output_names
+from ..pipeline.montage import output_names, stage_names
 from ..pipeline.runner import SNAPSHOTS, Fitted, preview
 from .envelope import MinMaxPyramid
 from .reference import SYSTEM, snapshot_reference
@@ -52,6 +52,7 @@ class SignalSource:
     max_window_s: float | None = None  # None: envelope works for any span
     uses_pyramid = True
     reference = SYSTEM  # the reference of the rows (reference.py): system | average | robust | bipolar (then ``names`` are electrode pairs)
+    left_out: frozenset = frozenset()  # electrodes the person chose not to let go on after the repair step: this stage does not have them (the viewer does not call that a mismatch)
 
     def envelope(self, t0: float, t1: float, px: int) -> tuple[np.ndarray, np.ndarray]:  # pragma: no cover - interface
         raise NotImplementedError
@@ -105,9 +106,10 @@ class ArraySource(SignalSource):
     """In-memory or memory-mapped float array (channels, samples) with its own pyramid; used for the stored final result and in tests."""
 
     def __init__(self, key: str, label: str, names: list[str], fs: float, data: np.ndarray, first_block: int = 1, cache: str | Path | None = None,
-                 reference: str = SYSTEM):
+                 reference: str = SYSTEM, left_out=()):
         self.key, self.label, self.names, self.fs = key, label, list(names), float(fs)
         self.reference = reference
+        self.left_out = frozenset(left_out)
         self.data = data
         self.duration = data.shape[1] / fs
         levels = load_levels(cache)  # the pyramid of a stored result is computed once (seconds per hour of recording), not at every opening
@@ -217,7 +219,8 @@ class StepSource(SignalSource):
         self.read, self.samples, self.fitted = read, samples, fitted
         self.reference = snapshot_reference(key, fitted.config)
         # the rows of a stage: the electrodes, or the pairs from the re-reference on in a bipolar run (what the pipeline's snapshots of it have)
-        self.names = output_names(fitted.config, fitted.names) if self.reference == "bipolar" else list(fitted.names)
+        self.names = stage_names(fitted.config, fitted.names, key)
+        self.left_out = frozenset(fitted.names) - frozenset(self.names) if self.reference != "bipolar" else frozenset()
         self.fs = float(fitted.fs) if key != "S6" else float(output_rate(fitted.config["processing"], fitted.fs))
         self.duration = samples / fitted.fs
         self.max_window_s, self.warmup = max_window_s, warmup

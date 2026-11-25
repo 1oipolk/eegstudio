@@ -108,9 +108,10 @@ def _clock(start: datetime | None, t: float | None) -> str:
 
 
 def export_records(project, ids: list[str], out_dir: str | Path, fmt: str = "edf", *, doctor: bool = True, model: bool = True, masks: bool = True, operator: str = "",
-                   progress=None, cancelled=None, make_store=None) -> dict:
+                   progress=None, cancelled=None, make_store=None, channels: list[str] | None = None) -> dict:
     """Export the given records (those that have a result) into ``out_dir``. ``make_store(record, folder)``: the label store of a record (the application's).
-    Returns the summary written as ``export.json``."""
+    ``channels``: write only these rows of the final signal (names of the rows: electrodes, or the pairs of a bipolar run; any case; None or empty: all of them); a record that
+    has none of them is skipped with the reason, the rows left out are said in ``export.json``. Returns the summary written as ``export.json``."""
     if fmt not in FORMATS:
         raise ValueError(f"format must be one of {FORMATS}")
     if make_store is None:
@@ -141,6 +142,17 @@ def export_records(project, ids: list[str], out_dir: str | Path, fmt: str = "edf
         all_masks = quality.get("masks", []) + quality.get("flags", [])
         if paired:  # the masks are the electrodes': a pair is masked wherever either electrode is
             all_masks = pair_masks(all_masks, names)
+        in_result = list(names)
+        if channels:  # only the rows the person chose (the file, its masks and the list of channels in export.json follow)
+            want = {c.strip().upper() for c in channels if c.strip()}
+            keep = [i for i, n in enumerate(names) if n.upper() in want]
+            if not keep:
+                skipped.append(dict(id=rid, reason="选的通道一个也不在这条记录的结果里（结果有：" + "、".join(names) + "）"))
+                continue
+            if len(keep) != len(names):
+                sig = np.asarray(sig[keep])
+                names = [names[i] for i in keep]
+                all_masks = [m for m in all_masks if m.get("channel") in names]
         report_file = res / "report.json"
         derivation = (json.loads(report_file.read_text(encoding="utf-8")) if report_file.exists() else {}).get("reference_derivation")
         out_fs = float(output_rate(fitted["config"]["processing"], fitted["fs"]))
@@ -181,7 +193,7 @@ def export_records(project, ids: list[str], out_dir: str | Path, fmt: str = "edf
         for m in lab.get("model", []):
             rows.append(dict(record=rid, source="model", kind="span", start_clock=_clock(start, m["start"]), end_clock=_clock(start, m["end"]), start_s=m["start"], end_s=m["end"],
                              text=m["detector"], score=f"{m['score']:.3f}"))
-        done.append(dict(id=rid, files=files, bytes=size, fs=out_fs, channels=names, resolution_uv=resolution, start_local=e.start_local, seconds=sig.shape[1] / out_fs, result=res.name,
+        done.append(dict(id=rid, files=files, bytes=size, fs=out_fs, channels=names, channels_left_out=[n for n in in_result if n not in names], resolution_uv=resolution, start_local=e.start_local, seconds=sig.shape[1] / out_fs, result=res.name,
                          result_state=state, seizure_status=lab["seizure_status"], review_complete=lab["review_complete"], final_segments=len(lab["finals"]),
                          unfinished_segments=lab["unfinished"], parameters=fitted["config"], reference=fitted["config"]["processing"].get("reference", "preserve"),
                          reference_derivation=derivation))
@@ -191,7 +203,7 @@ def export_records(project, ids: list[str], out_dir: str | Path, fmt: str = "edf
         for r in sorted(rows, key=lambda r: (r["record"], r["start_s"] if r["start_s"] is not None else -1)):
             w.writerow({k: ("" if v is None else v) for k, v in r.items()})
     summary = dict(format="eegstudio_export_v1", file_format=fmt, created=datetime.now(timezone.utc).isoformat(timespec="seconds"), operator=operator, records=done,
-                   skipped=skipped, contents=dict(doctor=doctor, model=model, masks=masks),
+                   skipped=skipped, contents=dict(doctor=doctor, model=model, masks=masks, channels=[c for c in (channels or []) if c.strip()] or "all"),
                    note="seizure_status: 'seizure' = has final segments; 'none' = review complete without final segments; 'unknown' = not reviewed completely "
                         "(no label does NOT mean no seizure). Final segments come only from a person (or an explicitly enabled model auto decision, marked so).")
     (out_dir / "export.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")

@@ -377,3 +377,13 @@ def test_each_pane_has_its_own_montage_filter_and_analysis_target(vm):
     assert vm.render(300, 190).panes[1].rows[0] == "Fp1-F3"  # the state of the pane is kept when another pane is active
     vm.set_ica(None)  # no model: an ICA montage would fall back on both panes
     assert vm.pane_montage == ["as_recorded", "bipolar"]
+
+
+def test_the_gain_is_fixed_by_default_and_the_doctor_track_is_not_the_colour_of_a_bad_channel():
+    from eegstudio.viewer_core.quality_view import STATUS_COLORS
+    from eegstudio.viewer_core.viewmodel import TRACK_COLORS, ViewModel
+    from eegstudio.viewer_core.source import ArraySource
+    x = np.zeros((2, 500), np.float32)
+    assert ViewModel({"S0": ArraySource("S0", "raw", ["Fp1", "F3"], 100.0, x)}, ["Fp1", "F3"], 5.0).gain_mode == "fixed"
+    assert TRACK_COLORS["doctor"] not in STATUS_COLORS.values()  # the doctor's blocks and lane against the masks (invalid red, unknown grey, suspect amber, reconstructed blue)
+    assert len(set(TRACK_COLORS.values())) == len(TRACK_COLORS)

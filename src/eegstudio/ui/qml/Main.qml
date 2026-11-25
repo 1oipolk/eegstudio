@@ -16,10 +16,16 @@ Rectangle {
                 onCurrentIndexChanged: { if (currentIndex === 2) { viewerPage.forceActiveFocus(); backend.refresh() } else if (currentIndex === 3) exporter.refresh() }
             }
             // the operator is needed for every confirmation and decision: one field for the whole window
-            Rectangle { Layout.preferredWidth: 270; Layout.preferredHeight: 30; color: "#243746"
+            Rectangle { id: operatorBox; Layout.preferredWidth: 270; Layout.preferredHeight: 30; color: opFlash ? "#d0364a" : "#243746"
+                property bool opFlash: false  // a decision wanted a name and there was none: this box turns red for a moment and the field takes the focus
+                Timer { id: opTimer; interval: 2500; onTriggered: operatorBox.opFlash = false }
+                function needed() { opFlash = true; opTimer.restart(); operatorField.forceActiveFocus() }
+                Connections { target: labels; function onOperatorNeeded() { operatorBox.needed() } }
+                Connections { target: backend; function onOperatorNeeded() { operatorBox.needed() } }
+                Connections { target: prep; function onOperatorNeeded() { operatorBox.needed() } }
                 Row { anchors.verticalCenter: parent.verticalCenter; x: 8; spacing: 6
                     Text { text: "操作者"; font.pixelSize: 12; color: "white"; anchors.verticalCenter: parent.verticalCenter }
-                    TextField { objectName: "globalOperator"; width: 190; height: 24; font.pixelSize: 12; topPadding: 2; bottomPadding: 2; placeholderText: "姓名（决定会被记录）"; text: prep.operatorName
+                    TextField { id: operatorField; objectName: "globalOperator"; width: 190; height: 24; font.pixelSize: 12; topPadding: 2; bottomPadding: 2; placeholderText: "姓名（决定会被记录）"; text: prep.operatorName
                         onTextEdited: prep.operatorName = text } } }
         }
         StackLayout { Layout.fillWidth: true; Layout.fillHeight: true; currentIndex: pages.currentIndex

@@ -85,6 +85,13 @@ class GroupSession:
     def __len__(self) -> int:
         return len(self.sessions)
 
+    def channel_names(self) -> list[str]:
+        """The electrodes of the records (the first record's order, then those only others have)."""
+        out: list[str] = []
+        for s in self.sessions:
+            out += [n for n in s.names if n not in out]
+        return out
+
     def _each(self, fn) -> None:
         for s in self.sessions:
             fn(s)

@@ -30,7 +30,11 @@ LANES = ["bad", "doctor", "model", "manual"]  # the label lanes above the traces
 LANE_OF = {"doctor": "doctor", "model": "model", "manual": "manual", "final": "manual"}
 LANE_NAMES = {"bad": "坏道", "doctor": "医生", "model": "模型", "manual": "人工"}
 START_COLOR, END_COLOR = "#d0364a", "#1f6fe0"  # the start of a seizure (red, ▶) and its end (blue, ◀) must not be mistaken for each other
-TRACK_COLORS = {"doctor": "#d0364a", "model": "#8b4fc4", "manual": "#2e9e5b", "final": "#1b4f9c"}
+TRACK_COLORS = {"doctor": "#c2701a", "model": "#9c30e8", "manual": "#2e9e5b", "final": "#1b4f9c"}  # (colours of the label tracks: orange-brown, violet, green, navy)
+# How the translucent boxes are drawn over the traces (Viewer.qml has the same numbers; tests/test_colours.py keeps the two together and checks that the colours as drawn
+# can be told apart: a pale tint of a hue says little, which is why the label blocks are not fainter than this).
+LABEL_TINT = dict(normal=0.16, selected=0.28, muted=0.05)  # opacity of a label's block over all channels: pending, selected, rejected / covered
+SELECTION_COLOR, SELECTION_TINT = "#101820", 0.22  # the box the person drags out (analysis, adding a segment, marking bad)
 TRACK_NAMES = {"doctor": "医生", "model": "模型", "manual": "人工", "final": "人工（最终）"}
 LAYER_COLORS = ["#286579", "#d9822b"]
 CLIP_ROWS = 0.9  # a trace is cut at this fraction of its own row height, centred on the row (0.45 row each way)
@@ -96,7 +100,7 @@ class ViewModel:
         if not sources:
             raise ValueError("need at least one source")
         for k, s in sources.items():
-            missing = [] if s.reference == "bipolar" else [n for n in names if n not in s.names]  # (a stage of electrode pairs has rows of its own)
+            missing = [] if s.reference == "bipolar" else [n for n in names if n not in s.names and n not in s.left_out]  # (a stage of electrode pairs has rows of its own; a stage may lack what the person left out)
             if missing:
                 raise ValueError(f"source {k} lacks channels {missing}")
         self.sources, self.names, self.duration = sources, list(names), float(duration)
@@ -113,7 +117,7 @@ class ViewModel:
         self.pane_montage, self.pane_filter = ["as_recorded", "as_recorded"], [DisplayFilter(), DisplayFilter()]
         self.active_pane = 0  # the pane the person last clicked: the analysis page works on it
         self._local = threading.local()  # the pane a calculation works for is the thread's own: the analysis asks for rows on a worker while the window renders
-        self.gain_mode, self.bad_display = "auto", "as_is"
+        self.gain_mode, self.bad_display = "fixed", "as_is"  # (the gain is fixed by default: 100 uV per row unit; "auto" is the "自动增益" switch under 更多)
         self.row_px: float | None = None  # None: fit all rows into the window (not thinner than MIN_ROW_PX); a number: fixed row height, the rows scroll
         self.v_offset = 0.0
         self.ica = None  # IcaModel fitted on a selection (memory only, never saved); montages "ica" (components) and "ica_clean" (components removed)
@@ -573,7 +577,7 @@ class ViewModel:
             return []
         c = getattr(self, "_cm_cache", None)
         if c is None or c[0] is not flags or c[1] != len(flags):
-            spans = qv.union_spans([f for f in flags if "common_mode" in f.get("reason", "")], ("suspect",))
+            spans = qv.union_spans([f for f in flags if "common_mode" in f.get("reason", "") or "clip_episode" in f.get("reason", "")], ("suspect",))
             c = self._cm_cache = (flags, len(flags), spans)
         sx = width / vp.span
         return [(float((max(a, vp.t0) - vp.t0) * sx), float((min(b, vp.t1) - vp.t0) * sx), st) for a, b, st in c[2] if b > vp.t0 and a < vp.t1]

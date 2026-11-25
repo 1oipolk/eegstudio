@@ -77,7 +77,7 @@ def build_state(record: ScalpRecord, processed: str | Path, cache_dir: str | Pat
     sources = _step_sources(record, fitted, cache_dir, raw if raw and "S1" in raw else None, {p.stem: p for p in kept.glob("*.npz")} if kept.exists() else None)
     out_fs = output_rate(fitted.config["processing"], fitted.fs)
     sources["S7"] = ArraySource("S7", SNAPSHOTS["S7"], fitted.rows, out_fs, np.load(processed / "processed.npy", mmap_mode="r"), first_block=16, cache=processed / "pyramid.npz",
-                                reference=snapshot_reference("S7", fitted.config))  # (the pairs of a bipolar run, else the electrodes)
+                                reference=snapshot_reference("S7", fitted.config), left_out=set(names) - set(fitted.rows))  # (the pairs of a bipolar run, else the electrodes)
     if labels is None:
         labels = doctor_flags(record.doctor_events["log"])
     vm = ViewModel(sources, names, record.samples / record.fs, masks_raw=annotated(fitted.masks), masks_final=quality["masks"], flags_final=quality["flags"],

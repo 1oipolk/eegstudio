@@ -13,7 +13,8 @@ from pathlib import Path
 
 import numpy as np
 
-STATUS_COLORS = {"invalid": "#d0364a", "unknown": "#6b7a89", "suspect": "#e0a020", "reconstructed": "#3a78c8"}
+STATUS_COLORS = {"invalid": "#d0364a", "unknown": "#6b7a89", "suspect": "#e0a020", "reconstructed": "#00a6c8"}
+MASK_TINT = {"invalid": 0.20, "unknown": 0.14, "suspect": 0.22, "reconstructed": 0.20}  # opacity of a mask's box under the traces (viewer_backend.py)
 STATUS_NAMES = {"invalid": "无效", "unknown": "未知", "suspect": "疑似", "reconstructed": "重构"}
 HARD = ("invalid", "unknown")
 

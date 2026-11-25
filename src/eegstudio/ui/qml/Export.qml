@@ -33,6 +33,15 @@ Rectangle {
                 CK { objectName: "optDoctor"; text: "医生的发作起止"; checked: exporter.options.doctor; onToggled: exporter.setOption("doctor", checked) }
                 CK { objectName: "optModel"; text: "模型标签"; checked: exporter.options.model; onToggled: exporter.setOption("model", checked) }
                 CK { objectName: "optMasks"; text: "坏段掩码"; checked: exporter.options.masks; onToggled: exporter.setOption("masks", checked) } }
+            RowLayout { spacing: 6
+                Text { text: "通道"; font.pixelSize: 12; color: "#243746"; Layout.preferredWidth: 60 }
+                Flow { objectName: "exportChannels"; Layout.fillWidth: true; spacing: 4
+                    Repeater { model: exporter.channelState
+                        Chip { objectName: "exportChan_" + modelData.name; text: modelData.name; checked: modelData.on; font.pixelSize: 11; implicitHeight: 24; leftPadding: 7; rightPadding: 7
+                            onClicked: exporter.toggleChannel(modelData.name) } }
+                    Text { visible: exporter.channelState.length === 0; font.pixelSize: 11; color: "#6b7a89"; text: "（选中处理过的记录后，这里列出它们的通道）" } } }
+            Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#6b7a89"
+                text: "通道：亮着的会写进文件，点一下去掉或恢复（全部亮着＝全部写）。双极导出的行是电极对。" }
             Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#6b7a89"
                 text: exporter.format === "edf"
                       ? "每个记录一个 EDF+ 文件：最终信号（µV，16 位，每个通道按自己的范围）；标签写在 EDF+ 注释里（人工最终段 SEIZURE 带起止，可选医生的发作起止、模型标签）；坏段掩码另存为同名 _masks.tsv。不写患者信息。"

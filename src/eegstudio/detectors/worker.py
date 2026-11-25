@@ -43,7 +43,8 @@ def scan_one(det, job, chunk_s, progress):
         masks = []
         if job.get("masks") and Path(job["masks"]).exists():
             from eegstudio.pipeline.masks import annotated  # (the model is blind from where the evidence of a bad stretch starts, not from the later causal decision)
-            masks = annotated(json.loads(Path(job["masks"]).read_text(encoding="utf-8")).get("masks", []))
+            got = json.loads(Path(job["masks"]).read_text(encoding="utf-8"))
+            masks = annotated(got.get("masks", []) + got.get("flags", []))  # (the flags only count where they blind: whole-head clipping episodes)
         reader = BranchReader(rec, masks)
     return scan(det, reader, job["cache"], job.get("a", 0.0), job.get("b"), chunk_s, progress=progress)
 

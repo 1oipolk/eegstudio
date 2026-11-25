@@ -105,8 +105,15 @@ def test_a_box_is_a_final_segment_at_once_its_times_can_be_edited_and_it_can_be_
     viewer.vm.set_cursor(231.0)
     lb.setBoundaryToCursor("end")
     assert lb.selected["endText"] == "00:03:51.0"
-    lb.dragBoundary("start", -62.0, 620.0, 0)  # 62 px to the left of 620 px over the left pane's span: 10 % of 600 s
-    assert lb.selected["startText"] == "00:02:20.0"
+    n_audit = len(lb.audit)
+    for _ in range(31):  # a drag is many mouse moves: 62 px to the left of 620 px over the left pane's span is 10 % of 600 s, 2 px at a time
+        lb.dragBoundary("start", -2.0, 620.0, 0)
+    assert lb.selected["startText"] == "00:03:20.0" and len(lb.audit) == n_audit  # the store has not been touched while the handle is held ...
+    assert next(l for l in viewer.vm.labels if l.id == lb.selected["id"]).start == pytest.approx(140.0, abs=0.01)  # ... but the block is already drawn 60 s earlier
+    lb.commitDrag()  # ... and gets one edit when it is let go
+    assert lb.selected["startText"] == "00:02:20.0" and len(lb.audit) == n_audit + 1
+    lb.commitDrag()  # (nothing is pending: no second edit)
+    assert len(lb.audit) == n_audit + 1
     lb.editSelected("00:03:21.0", "00:03:50.0")
     assert (lb.selected["startText"], lb.selected["endText"]) == ("00:03:21.0", "00:03:50.0")
     lb.deleteSelected()
@@ -365,3 +372,30 @@ def test_detection_probability_strip_follows_the_scan_the_threshold_and_blind_mo
     assert viewer.vm.prob_curve is None and viewer.probInfo["available"] is False
     lb.setBlind(False)
     assert viewer.vm.prob_curve
+
+
+def test_a_missing_operator_is_said_where_the_person_looks_and_the_window_is_told(tmp_path):
+    lb, viewer = make(tmp_path, operator="")
+    told = []
+    lb.operatorNeeded.connect(lambda: told.append(1))
+    viewer.vm.set_selection(200.0, 230.0)
+    lb.draftFromSelection()
+    assert told == [1] and "右上角" in lb.message and "操作者" in lb.message and lb.manualSegments == []
+    assert viewer.vm.selection == (200.0, 230.0)  # the box is still there: fill the name in and box again, or press the same button
+    lb.operatorName = "tester"
+    lb.draftFromSelection()
+    assert len(lb.manualSegments) == 1 and told == [1]
+
+
+def test_dragging_a_handle_of_a_segment_shows_it_moving_and_a_refusal_puts_it_back(tmp_path):
+    lb, viewer = make(tmp_path)
+    viewer.vm.set_selection(200.0, 230.0)
+    lb.draftFromSelection()
+    fid = lb.selected["id"]
+    lb.dragBoundary("end", 31.0, 620.0, 0)  # 31 px = 30 s: shown at once
+    moved = next(l for l in viewer.vm.labels if l.id == fid)
+    assert moved.end == pytest.approx(230.0 + 31.0 / 620.0 * 600.0, abs=0.5) and lb.selected["endText"] == "00:03:50.0"
+    lb.dragBoundary("end", -3000.0, 620.0, 0)  # far past the start: the handle stops 0.05 s after it
+    assert next(l for l in viewer.vm.labels if l.id == fid).end == pytest.approx(200.05)
+    lb.commitDrag()
+    assert lb.store.finals()[0]["end"] == pytest.approx(200.05, abs=0.01) and lb.message == "已修改边界"  # one edit, to where the handle was let go

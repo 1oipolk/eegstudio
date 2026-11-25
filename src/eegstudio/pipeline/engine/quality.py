@@ -85,6 +85,8 @@ class CausalQuality:
         self.previous = None
         self.flat_tail = np.zeros(len(names),dtype=int)
         self.history = deque(maxlen=max(1,round(config['history_seconds']/config['step_seconds'])))
+        self.gains={i:[] for i in range(len(names))}  # each channel's gain on the common signal, in the windows in which the common signal is big enough to measure it
+        self.anti_since={}  # channel -> the time from which it is known to carry the common signal the other way round
 
     def feed(self, x):
         x = np.asarray(x,dtype=float)
@@ -126,6 +128,21 @@ class CausalQuality:
             center=np.median(v); scale=max(1.4826*np.median(abs(v-center)),.1)
             return (v-center)/scale
         z=robust_z(logsd); hz=robust_z(hf)
+        # The amplitude and jump rules look at a COPY in which the common signal is taken away from every channel by that channel's own gain (least squares on the
+        # window): a swing that all channels carry (the reference) is no fault of any one channel, what is left large is. The signal of the pipeline is not touched
+        # (the reference of the pipeline is made later, from the signal itself). A channel that carries the swing the other way round (gain -1: it is recorded against
+        # another reference) is not "large" either after this, only the plain average reference would make it so.
+        amp_rows=None
+        if c.get('common_removal',False) and len(x)>=4 and finite.sum()>=4:
+            common=np.median(safe[finite],axis=0);cc=common-common.mean();den=float(cc@cc)
+            if den>1e-6:
+                sc=safe-safe.mean(axis=1,keepdims=True);beta=sc@cc/den
+                amp_rows,_,_=metrics(sc-beta[:,None]*cc[None],self.fs,c)
+                if common.max()-common.min()>=c.get('common_mode_ptp_uv',2000.)/4:  # a swing that can be measured against
+                    for i in np.flatnonzero(finite):
+                        self.gains[i].append(float(beta[i]))
+                        if self.names[i] not in self.anti_since and len(self.gains[i])>=5 and np.median(self.gains[i])<-0.5:
+                            self.anti_since[self.names[i]]=self.position/self.fs
         corr=np.zeros(len(x))
         if len(x)>=4:
             centered=safe-safe.mean(axis=1,keepdims=True)
@@ -146,15 +163,17 @@ class CausalQuality:
             fin=np.flatnonzero(finite)
             if len(fin)>=4:
                 thr=c.get('common_mode_ptp_uv',2000.)
-                ptp=x[fin].max(axis=1)-x[fin].min(axis=1)
-                cm=bool((ptp>thr).mean()>=c.get('common_mode_fraction',.5))
-                if cm:  # where the swing began: the first sample, in any of the channels that count, that is a quarter of the threshold away from the channel's middle
-                    first=[np.flatnonzero(np.abs(x[j]-np.median(x[j]))>thr/4) for j in fin[ptp>thr]]
-                    first=[f[0] for f in first if len(f)]
-                    if first:cm_lead=(x.shape[1]-min(first))/self.fs
+                common=np.median(x[fin],axis=0)  # what all the channels carry together (a reference that swings, a movement): the median over the channels
+                cm=bool(common.max()-common.min()>thr)
+                if cm:  # where the swing began: the first sample at which the common signal is a quarter of the threshold away from its middle
+                    far=np.flatnonzero(np.abs(common-np.median(common))>thr/4)
+                    if len(far):cm_lead=(x.shape[1]-far[0])/self.fs
         start=self.position/self.fs
         for i,r in enumerate(rows):
             reasons=[v for v in r['reasons'].split(';') if v]
+            if amp_rows is not None:  # (high amplitude / jump: judged on the copy without the common signal)
+                reasons=[v for v in reasons if v not in ('high_amplitude','step')]+[v for v in amp_rows[i]['reasons'].split(';') if v in ('high_amplitude','step')]
+                r['abs_max_uv']=amp_rows[i]['abs_max_uv'];r['step_max_uv']=amp_rows[i]['step_max_uv']
             if c.get('hard_only',False):reasons=[v for v in reasons if v in ('flat','low_std')]
             if c.get('hard_strict',False):reasons=[v for v in reasons if v=='flat']
             if not finite[i]:reasons.append('nonfinite')

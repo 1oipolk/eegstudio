@@ -93,3 +93,22 @@ def test_export_npz_holds_the_signal_masks_and_labels(project, tmp_path):
     assert len(z["mask_start"]) == len(z["mask_end"]) == len(z["mask_status"]) and z["mask_channel"].dtype == np.int16
     with pytest.raises(ValueError):
         export_records(project, ["E0"], tmp_path / "x", "mat")
+
+
+def test_export_can_write_only_some_of_the_channels(project, tmp_path):
+    _with_labels(project)
+    full = export_records(project, ["E0"], tmp_path / "all", "edf")
+    names = full["records"][0]["channels"]
+    pick = [names[0].lower(), names[2]]  # (any case)
+    s = export_records(project, ["E0", "E2"], tmp_path / "some", "edf", channels=pick)
+    e0 = next(r for r in s["records"] if r["id"] == "E0")
+    assert e0["channels"] == [names[0], names[2]] and e0["channels_left_out"] == [n for n in names if n not in e0["channels"]] and s["contents"]["channels"] == pick
+    edf, whole = read_edf(tmp_path / "some" / "E0.edf"), read_edf(tmp_path / "all" / "E0.edf")
+    assert len(edf.labels) == 2 and np.allclose(edf.signals[0], whole.signals[0], atol=1e-3) and np.allclose(edf.signals[1], whole.signals[2], atol=1e-3)
+    masks = (tmp_path / "some" / "E0_masks.tsv").read_text(encoding="utf-8").splitlines()[1:]
+    assert all(line.split("\t")[0] in e0["channels"] for line in masks)  # the masks of the channels that are not written are not written either
+    z = export_records(project, ["E0"], tmp_path / "npz", "npz", channels=[names[1]])
+    assert np.load(tmp_path / "npz" / "E0.npz")["signal"].shape[0] == 1 and list(np.load(tmp_path / "npz" / "E0.npz")["channels"]) == [names[1]]
+    none = export_records(project, ["E0"], tmp_path / "none", "edf", channels=["Nope"])
+    assert none["records"] == [] and "一个也不在" in none["skipped"][0]["reason"]
+    assert export_records(project, ["E0"], tmp_path / "empty", "edf", channels=[])["records"][0]["channels"] == names  # empty: all of them

@@ -26,7 +26,8 @@ def cfg_with(**processing):
 # ------------------------------------------------------------------------------------------------ the card
 def test_the_card_shows_only_the_parameters_of_the_reference_chosen():
     keys = lambda cfg: [p["key"] for p in cd.card_values(cfg, "reref")]
-    assert keys(cfg_with()) == ["processing.reference"] == keys(cfg_with(reference="average"))
+    assert keys(cfg_with()) == ["processing.reference"]
+    assert keys(cfg_with(reference="average")) == ["processing.reference", "quality.exclude_anti_phase"]  # (the switch for the channel that carries the common signal the other way round)
     assert keys(cfg_with(reference="robust")) == ["processing.reference", "processing.robust_window_seconds", "processing.robust_z", "processing.robust_iterations"]
     assert keys(cfg_with(reference="bipolar")) == ["processing.reference", "processing.bipolar_preset"]
     assert keys(cfg_with(reference="bipolar", bipolar_preset="tcp")) == ["processing.reference", "processing.bipolar_preset"]

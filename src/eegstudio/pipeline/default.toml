@@ -29,15 +29,24 @@ line_max_hz = 100
 line_halfwidth_hz = 1
 line_ratio_max = 0.3
 suggest_bad_fraction = 0.2
-common_mode_enabled = false # many channels with a huge peak-to-peak in the same window (reference, movement): all channels flagged "suspect", not zeroed
-common_mode_ptp_uv = 2000 # peak-to-peak (in a 2 s window) above which a channel counts
-common_mode_fraction = 0.5 # share of the channels that must count
+common_mode_enabled = true # whole-head events (the common signal swings, or many channels clip at the same sample) are marked as episodes: all channels "suspect", the signal is kept. false: no episodes; clipping is then zeroed per plateau (clip_policy)
+exclude_anti_phase = true # a channel that carries the common signal the other way round (gain < -0.5 on it) is left out of the mean of the average reference (and is no interpolation donor, not in the ASR calibration)
+common_mode_ptp_uv = 2000 # peak-to-peak (in a 2 s window) of the common signal (the median over the channels) above which there is a swing
 clip_estimate = true # the level at which the signal really clips is taken from the record (the digital range is not where this hardware stops)
 clip_tolerance_counts = 3
 clip_level_counts = 0 # 0: the clip level is estimated (clip_estimate); > 0: this level in counts is used, whatever the data say
+clip_per_sample = true # clipping is marked sample by sample (a plateau of >= clip_min_samples samples at the clip level + clip_hold_seconds); false: the old rule (a 2 s window with >= saturation_fraction of its samples at the level)
+clip_min_samples = 2 # a run shorter than this is not a plateau of the hardware limit
+clip_hold_seconds = 0.1 # a plateau masks the time after its last sample too (plateaus closer than this become one interval)
+clip_policy = "zero" # only used when the episodes are switched off: zero = every clipped plateau is masked and zeroed / interpolated, flag = the signal is kept, plateaus are only flagged "suspect"
+clip_episode_fraction = 0.5 # share of the channels that clip at the same sample for a moment to be part of a whole-head episode
+clip_episode_hold_seconds = 1.0 # an episode goes on this long after its last such sample; episodes closer than this are one
+clip_channel_min_seconds = 0.5 # episode policy: the clipping of a single channel is a mask only when it lasts this long (a stuck electrode); shorter pieces are only flagged "suspect"
+clip_episode_blind = true # the model of S8 reads nothing inside an episode of clipping (NaN); false: it reads the signal as it is. (A swing of the common signal blinds nothing: it cancels in every reference a model makes.)
 
 [repair]
 drop_manual_bad_channels = false
+dropped_channels = [] # electrodes that do not go on after the repair step (S2): left out of every step and snapshot from S3 on, of the final signal and of the export; they are not in the mean of the reference, not donors, not in the ASR
 enabled = true # false: bad channels are only masked, not replaced
 interpolate = true # a bad channel is replaced by its neighbours when there are few of them at once (interpolation_max_bad), else zeroed
 asr = false

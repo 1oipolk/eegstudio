@@ -154,7 +154,8 @@ def final_quality(names,refs,duration,raw_masks,residual,report,warmup,raw_flags
     masks.extend(dict(channel=n,start=0.,end=warmup,reason='filter_warmup',status='unknown') for n in names)
     masks.extend(annotated(intervals(residual)))
     flags.extend(annotated(intervals(residual,('suspect',))))
-    common=[dict(item,status='suspect') for item in annotated(raw_flags or [])]  # merged on their own: a note of its own, not stretched by the residual flags next to it
+    common=[dict(item,status='suspect') for item in annotated(raw_flags or []) if 'clip_episode' not in item.get('reason','')]  # merged on their own: a note of its own, not stretched by the residual flags next to it
+    episodes=[dict(item,status='suspect') for item in annotated(raw_flags or []) if 'clip_episode' in item.get('reason','')]  # (and these are not stretched by the common-mode flag: they blind the model)
     for item in report.get('filter_resets',[]):
         masks.extend(dict(channel=n,start=item['start'],end=item['end'],reason=item['reason'],status='unknown') for n in item['channels'])
     for item in report.get('actions',[])+report.get('asr_masks',[]):
@@ -164,7 +165,7 @@ def final_quality(names,refs,duration,raw_masks,residual,report,warmup,raw_flags
         target=flags if status in ('reconstructed','suspect') else masks
         target.extend(dict(channel=n,start=item['start'],end=item['end'],reason=reason,status=status) for n in item.get('channels',names))
     return (normalized_intervals(masks,names,duration),
-            sorted(normalized_intervals(flags,names,duration)+normalized_intervals(common,names,duration),key=lambda r:(r['start'],r['channel'],r['status'])))
+            sorted(normalized_intervals(flags,names,duration)+normalized_intervals(common,names,duration)+normalized_intervals(episodes,names,duration),key=lambda r:(r['start'],r['channel'],r['status'])))
 
 
 class ResidualChannelHandler:
@@ -224,4 +225,148 @@ class ResidualChannelHandler:
             for row in events.get(boundary,[]):
                 i=self.names.index(row['channel']);self.bad[i]=row['severity']=='invalid';self.untrusted[i]=row['severity']!='good'
             for i,change in self.protection_events.pop(boundary,[]):self.protected[i]+=change
+        return out
+
+
+def stuck_channels(found, min_seconds, gap_seconds):
+    """What the clipping of single channels is worth, after the whole-head episodes took their part: (masks, flags). The pieces of one channel that lie closer than
+    ``gap_seconds`` are one run; a run that lasts at least ``min_seconds`` is a channel that is stuck at the limit (a bursty one too: a 3 Hz swing that clips at every
+    peak): ONE mask from ``min_seconds`` after the run began (that is when it is known to last: the gate) to its end, reaching back to where the run began (``lead``).
+    A shorter run is a blip of one electrode (the peaks of a swing that most channels did not reach, an electrode pop): flagged "suspect", the signal is not touched.
+    On the real records 99 % of the pieces were shorter than 0.5 s and only 288 of 4195 runs away from an episode lasted that long (10 lasted 2 s)."""
+    masks, flags = [], []
+    by: dict = {}
+    for i in found:
+        by.setdefault(i['channel'], []).append(i)
+    for ch, items in by.items():
+        items.sort(key=lambda r: r['start'])
+        run = [dict(items[0])]
+        runs = []
+        for it in items[1:]:
+            if it['start'] - run[-1]['end'] < gap_seconds:
+                run.append(dict(it))
+            else:
+                runs.append(run)
+                run = [dict(it)]
+        runs.append(run)
+        for r in runs:
+            a, b = r[0]['start'], max(x['end'] for x in r)
+            if b - a >= min_seconds:
+                masks.append(dict(r[0], start=a + min_seconds, end=b, lead=min_seconds))
+            else:
+                flags.extend(dict(x, status='suspect') for x in r)
+    return masks, flags
+
+
+class ClipTracker:
+    """Clipping, sample by sample. A sample that sits at the clip level (within the tolerance of ``limits``) is clipped; a run of at least ``min_run`` of them is a
+    plateau of the hardware limit (the real ones are about 100 samples long; a single sample touching the level is a waveform that happens to get there), and the
+    plateau masks itself and the ``hold_seconds`` after its last sample, so plateaus that are close together become one interval.
+
+    Nothing is looked at beyond the sample itself, so the decision is as causal as a decision can be: the mask starts at the first clipped sample (no window that
+    has to be seen first, no lead) and ends a short hold after the last one. The window rule that this replaces started at the decision, up to 2 s after the first
+    clipped sample, and ended 1 + 3 steps later (P21 follow-up: in the real records it left 24 %-67 % of the clipped samples outside the gate and masked 3-4 times
+    as much time as was clipped).
+
+    ``feed`` takes consecutive chunks (any size, the result does not depend on it); ``finish`` closes what is open and returns the intervals.
+
+    Whole-head episodes (``episode_fraction``): in the real records 94-96 % of the clipped samples are clipped at the same time as at least half of the other channels (a
+    swing of the reference or a movement, of which the clipped plateaus are only the peaks), and only 6-8 % belong to one electrode. A moment at which at least that
+    fraction of the channels is clipped starts an EPISODE; episodes close to each other (``episode_hold_seconds``) are one. ``episodes`` are (start, end) in seconds,
+    the channels' plateaus lose the part that lies inside an episode (what remains is the single channel's clipping, ``finish``)."""
+
+    def __init__(self, fs, names, limits, hold_seconds=0.1, min_run=2, episode_fraction=None, episode_hold_seconds=1.0):
+        self.fs, self.names = fs, list(names)
+        self.lo = np.array([l[0] + l[2] for l in limits], float)
+        self.hi = np.array([l[1] - l[2] for l in limits], float)
+        self.hold = max(0, round(hold_seconds * fs))
+        self.min_run = max(1, int(min_run))
+        n = len(names)
+        self.position = 0
+        self.run = np.zeros(n, int)  # length of the clipped run that reaches the end of the last chunk (it is not decided yet)
+        self.open = [None] * n  # [first sample, end (exclusive) of the last plateau] of the interval that is being built
+        self.items: list[dict] = []
+        self.need = max(2, int(np.ceil(episode_fraction * n))) if episode_fraction else 0  # channels that must be clipped at one sample: 0 = no episodes
+        self.ep_hold = max(0, round(episode_hold_seconds * fs))
+        self.ep_run = 0  # samples of the run of "whole head clipped" that reaches the end of the last chunk
+        self.ep_open = None  # [first sample, end (exclusive) of the last run] of the episode being built
+        self.ep_done: list[list[int]] = []
+        self.episodes: list[tuple[float, float]] = []
+
+    def _close(self, i, stop=None):
+        a, b = self.open[i]
+        end = b + self.hold if stop is None else min(b + self.hold, stop)
+        self.items.append(dict(channel=self.names[i], start=a / self.fs, end=end / self.fs, reason='saturation', status='invalid', lead=0.))
+        self.open[i] = None
+
+    def _plateau(self, i, a, b):
+        if b - a < self.min_run:
+            return
+        if self.open[i] is not None and a <= self.open[i][1] + self.hold:
+            self.open[i][1] = b
+        else:
+            if self.open[i] is not None:
+                self._close(i)
+            self.open[i] = [a, b]
+
+    def feed(self, x):
+        x = np.asarray(x, float)
+        clip = (x <= self.lo[:, None]) | (x >= self.hi[:, None])  # (a non-finite sample is not "clipped": the first round reports it as ``nonfinite``)
+        for i in range(len(self.names)):
+            ext = np.r_[np.ones(self.run[i], bool), clip[i]]
+            origin = self.position - self.run[i]
+            edges = np.diff(np.r_[False, ext, False].astype(np.int8))
+            starts, ends = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
+            self.run[i] = 0
+            for a, b in zip(starts, ends):
+                if b == len(ext):  # still going on: decided when it ends
+                    self.run[i] = b - a
+                else:
+                    self._plateau(i, origin + a, origin + b)
+        if self.need:
+            ext = np.r_[np.ones(self.ep_run, bool), clip.sum(axis=0) >= self.need]
+            origin = self.position - self.ep_run
+            edges = np.diff(np.r_[False, ext, False].astype(np.int8))
+            starts, ends = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
+            self.ep_run = 0
+            for a, b in zip(starts, ends):
+                if b == len(ext):
+                    self.ep_run = b - a
+                else:
+                    self._episode(origin + a, origin + b)
+        self.position += x.shape[1]
+
+    def _episode(self, a, b):
+        if b - a < self.min_run:
+            return
+        if self.ep_open is not None and a <= self.ep_open[1] + self.ep_hold:
+            self.ep_open[1] = b
+        else:
+            if self.ep_open is not None:
+                self.ep_done.append(self.ep_open)
+            self.ep_open = [a, b]
+
+    def finish(self):
+        for i in range(len(self.names)):
+            if self.run[i]:
+                self._plateau(i, self.position - self.run[i], self.position)
+                self.run[i] = 0
+            if self.open[i] is not None:
+                self._close(i, self.position)
+        items = sorted(self.items, key=lambda r: (r['start'], r['channel']))
+        if not self.need:
+            return items
+        if self.ep_run:
+            self._episode(self.position - self.ep_run, self.position)
+            self.ep_run = 0
+        if self.ep_open is not None:
+            self.ep_done.append(self.ep_open)
+            self.ep_open = None
+        self.episodes = [(a / self.fs, min(b + self.ep_hold, self.position) / self.fs) for a, b in self.ep_done]
+        out = []
+        for it in items:  # the single channels' clipping: what is left of a plateau when the episodes are taken away
+            pieces = [(it['start'], it['end'])]
+            for a, b in self.episodes:
+                pieces = [q for lo, hi in pieces for q in ((lo, min(hi, a)), (max(lo, b), hi)) if q[1] > q[0]]
+            out.extend(dict(it, start=lo, end=hi) for lo, hi in pieces if (hi - lo) * self.fs >= self.min_run)
         return out

@@ -89,6 +89,8 @@ class GroupLabels:
 
     def _item(self, seg, it: dict) -> dict:
         out = dict(it, id=self._gid(seg, it["id"]), start=_shift(it.get("start"), seg.offset), end=_shift(it.get("end"), seg.offset), record=seg.id)
+        if it.get("pair_end") is not None:
+            out["pair_end"] = _shift(it["pair_end"], seg.offset)
         if it.get("sources"):
             out["sources"] = [self._gid(seg, s) for s in it["sources"]]
         if it.get("covered_by"):

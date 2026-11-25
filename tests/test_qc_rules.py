@@ -81,13 +81,16 @@ def test_the_flag_needs_enough_channels_and_can_be_switched_off():
     burst(few, 30, 36, channels=[0, 1])  # 2 of 8: not common
     assert not qc(few)[0].flags
     some = noise()
-    burst(some, 30, 36, channels=range(4))  # exactly half
-    assert qc(some)[0].flags
+    burst(some, 30, 36, channels=range(4))  # exactly half: the median does not carry it (more than half of the channels must swing together)
+    assert not qc(some)[0].flags
+    most = noise()
+    burst(most, 30, 36, channels=range(5))  # 5 of 8
+    assert qc(most)[0].flags
     x = noise()
     burst(x, 30, 36)
     assert not qc(x, common_mode_enabled=False)[0].flags
     assert not qc(x, common_mode_ptp_uv=5000.0)[0].flags  # a higher bar: a 3 mV swing does not reach it
-    assert not qc(x[:3])[0].flags  # fewer than 4 channels: no "common"
+    assert not [f for f in qc(x[:3])[0].flags if "common_mode" in f["reason"]]  # fewer than 4 channels: no "common"
     assert qc(noise())[0].flags == []  # quiet data: nothing
 
 
@@ -291,9 +294,9 @@ def test_the_common_mode_flag_also_stands_where_the_window_is_masked_for_another
     x = clipped()
     for i in range(1, len(NAMES)):  # all channels driven into the clip together
         x[i, 20 * FS:23 * FS] = x[0, 20 * FS:23 * FS]
-    fit, _ = qc(x, LIMITS)
+    fit, _ = qc(x, LIMITS, clip_per_sample=False)  # (the old window rule: with the default the clipping of all channels is an episode, a flag, not a mask: tests/test_clip_samples.py)
     assert [m for m in fit.masks if "saturation" in m["reason"]]
-    cm = annotated(fit.flags)
+    cm = annotated([f for f in fit.flags if "common_mode" in f["reason"]])
     assert {f["channel"] for f in cm} == set(NAMES) and all(f["reason"] == "common_mode" and f["status"] == "suspect" for f in cm)
     assert min(f["start"] for f in cm) <= 20.5 and max(f["end"] for f in cm) >= 24.0
 
@@ -323,7 +326,7 @@ def test_the_clip_level_is_a_parameter_of_the_card_with_a_range_and_shown_in_the
     from eegstudio.pipeline.checks import compute_items
     cfg = make_config(NAMES)
     shown = {p["key"]: p for p in cd.card_values(cfg, "qc_mask") if not p["advanced"]}  # the clip level and the common-mode switch are not folded away
-    assert shown["quality.clip_level_counts"]["value"] == 0 and shown["quality.clip_level_counts"]["hi"] == 32767 and shown["quality.clip_estimate"]["value"] is True
+    assert shown["quality.clip_level_counts"]["value"] == 0 and shown["quality.clip_level_counts"]["hi"] == 32767
     assert "quality.common_mode_enabled" in shown
     cd.set_value(cfg, "quality.clip_level_counts", 30000)
     assert cfg["quality"]["clip_level_counts"] == 30000
@@ -344,12 +347,15 @@ def noisy_channel_case():
     return x
 
 
-def test_the_defaults_the_flag_and_the_residual_check_are_off_interpolation_is_on():
+def test_the_defaults_episodes_and_interpolation_are_on_the_residual_check_is_off():
     c = make_config(NAMES)
-    assert c["quality"]["common_mode_enabled"] is False and c["processing"]["residual_enabled"] is False and c["repair"]["interpolate"] is True
+    assert c["quality"]["common_mode_enabled"] is True and c["processing"]["residual_enabled"] is False and c["repair"]["interpolate"] is True
     x = noise()
     burst(x, 30, 36)
-    assert not fit_qc(lambda a, b: x[:, a:b], x.shape[1], FS, NAMES, c, None).flags  # nothing is flagged unless the person asks
+    fit = fit_qc(lambda a, b: x[:, a:b], x.shape[1], FS, NAMES, c, None)
+    assert [f for f in fit.flags if f["reason"] == "common_mode"] and not [m for m in fit.masks if m["status"] == "invalid"]  # the swing is flagged for every channel, nothing is masked
+    q = noise()
+    assert not fit_qc(lambda a, b: q[:, a:b], q.shape[1], FS, NAMES, c, None).flags  # quiet data: nothing
 
 
 def run_s7(x, **processing):

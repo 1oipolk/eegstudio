@@ -14,11 +14,11 @@ from pathlib import Path
 
 import numpy as np
 
-from .engine.channel_quality import ResidualChannelHandler, classify_rows, common_mode_flags, estimate_clip_limits, final_quality, intervals, raw_detector
+from .engine.channel_quality import ClipTracker, ResidualChannelHandler, classify_rows, common_mode_flags, estimate_clip_limits, final_quality, intervals, raw_detector, stuck_channels
 from .masks import QC_VERSION
 from .engine.quality import CausalQuality, initial_rows
 from .engine.signal import output_rate, split_design
-from .montage import output_names, pairing_of
+from .montage import kept_names, output_names, pairing_of, stage_names
 from .steps import Asr, Block, HpNotch, LpDecimate, MaskTracker, Reference, Repair, Step
 
 SNAPSHOTS = {"S1": "原始（质量掩码为叠加层）", "S2": "坏道置零/插值", "S3": "高通 + 陷波", "S4": "去伪迹 (ASR)", "S5": "重参考",
@@ -43,7 +43,7 @@ def order_problems(order, asr_on: bool = True) -> list[str]:
 
 # ------------------------------------------------------------------------------------------------ first round
 def diagnostic_detector(fs, names, config, limits=None):
-    return CausalQuality(fs, names, dict(config["quality"], raw_extreme_guard=True), limits, highpass_hz=config["quality"].get("pre_highpass_hz", .5))
+    return CausalQuality(fs, names, dict(config["quality"], raw_extreme_guard=True, common_removal=True), limits, highpass_hz=config["quality"].get("pre_highpass_hz", .5))
 
 
 def residual_detector(config, names, out_fs):
@@ -74,8 +74,15 @@ def fit_qc(read, samples: int, fs: float, names: list[str], config: dict, limits
         limits, clip = estimate_clip_limits(read, samples, fs, limits, chunk_seconds, int(config["quality"].get("clip_tolerance_counts", 3)),
                                             progress=(lambda f: progress(0.15 * f)) if progress and not manual else None, manual_level=manual)
     base = 0.15 if clip is not None and progress and clip.get("source") != "manual" else 0.0
-    raw = raw_detector(fs, names, config, limits)
-    diag = diagnostic_detector(fs, names, config, limits)
+    q = config["quality"]
+    per_sample = limits is not None and bool(q.get("clip_per_sample", True))  # clipping is judged sample by sample (ClipTracker), not by the 2 s window of the detector
+    # one switch for the whole-head events: the swing of the common signal and the clipping of many channels at once are "episodes" (flagged, the signal is kept);
+    # switched off, clipping is zeroed per plateau (or only flagged: ``clip_policy`` flag), as before
+    policy = "episode" if q.get("common_mode_enabled", True) else ("flag" if q.get("clip_policy", "zero") == "flag" else "zero")
+    clips = (ClipTracker(fs, names, limits, q.get("clip_hold_seconds", 0.1), q.get("clip_min_samples", 2),
+                         q.get("clip_episode_fraction", 0.5) if policy == "episode" else None, q.get("clip_episode_hold_seconds", 1.0)) if per_sample else None)
+    raw = raw_detector(fs, names, config, None if per_sample else limits)
+    diag = diagnostic_detector(fs, names, config, limits)  # (the calibration still keeps away from every window that touches the clip level)
     raw_rows = initial_rows(names, config["quality"]["window_seconds"])
     diag_rows = initial_rows(names, config["quality"]["window_seconds"])
     step = max(1, round(fs * chunk_seconds))
@@ -83,11 +90,36 @@ def fit_qc(read, samples: int, fs: float, names: list[str], config: dict, limits
         x = read(a, min(samples, a + step))
         raw_rows.extend(raw.feed(x))
         diag_rows.extend(diag.feed(x))
+        if clips is not None:
+            clips.feed(x)
         if progress:
             progress(base + (1.0 - base) * min(1.0, (a + step) / samples))
     classify_rows(raw_rows, hard=True)
     classify_rows(diag_rows)
-    return QcFit(intervals(raw_rows), intervals(diag_rows, ("invalid", "unknown", "suspect")), common_mode_flags(raw_rows), clip)
+    masks, flags = intervals(raw_rows), common_mode_flags(raw_rows)
+    # what is large in a channel once the common signal is taken away: suspect (the signal is kept), shown with the other marks
+    flags += [dict(i, status="suspect") for i in intervals(diag_rows, ("suspect",)) if "high_amplitude" in i["reason"]]
+    if clips is not None:
+        found = clips.finish()
+        if policy == "flag":  # keep the signal, only say where it clips
+            flags += [dict(i, status="suspect") for i in found]
+        elif policy == "episode":
+            # what the whole-head episodes leave of the plateaus is mostly short: pieces of the peaks of a swing that did not reach the level in half of the channels at the
+            # same sample. Only a channel that stays at the limit for ``clip_channel_min_seconds`` is a mask (stuck_channels); the blips keep the signal and are flagged.
+            m_, f_ = stuck_channels(found, float(q.get("clip_channel_min_seconds", 0.5)), float(q.get("clip_episode_hold_seconds", 1.0)))
+            masks += m_
+            flags += f_
+        else:  # zero: every plateau
+            masks += found
+        # the whole-head episodes: one note for every channel (suspect: the signal is kept); ``blind`` says whether the model is blinded by it (detectors/base.py)
+        flags += [dict(channel=n, start=a, end=b, reason="clip_episode", status="suspect", lead=0.0, blind=bool(q.get("clip_episode_blind", True)))
+                  for a, b in clips.episodes for n in names]
+        masks.sort(key=lambda r: (r["start"], r["channel"]))
+    # a channel that carries the common signal the other way round (gain about -1: recorded against another reference, or the reference itself): the average
+    # reference takes it out of its mean from the moment it is known (the same list as the calibration: ``MaskTracker`` reads the reason), it is no interpolation donor
+    # and not in the ASR calibration, and the person is shown it. It stays what it is in the signal: after any reference it still carries the swing twice.
+    anti = [dict(channel=n, start=t, end=samples / fs, reason="anti_phase", status="suspect", lead=0.0) for n, t in diag.anti_since.items()] if q.get("exclude_anti_phase", True) else []
+    return QcFit(masks, intervals(diag_rows, ("invalid", "unknown", "suspect")) + anti, flags + anti, clip)
 
 
 def fit_asr(read, samples: int, fs: float, names: list[str], config: dict, qc: QcFit, chunk_seconds: float = 10.0, progress=None, cancelled=None) -> dict | None:
@@ -139,7 +171,15 @@ class Pipeline:
         problems = order_problems(self.order, bool(self.asr))
         if problems:
             raise ValueError("; ".join(problems))
-        self.pairing = pairing_of(config, self.names)  # bipolar: the S5 / S6 snapshots and the result are pairs of the electrodes (montage.py)
+        # the electrodes the person chose not to let go on after the repair step: the chain still has their rows (the steps are made for all the channels), but they are
+        # masked from the first sample on (never a donor, not in the mean of the reference, not in the ASR) and every snapshot from S3 on and the result leave them out
+        self.kept = kept_names(config, self.names)
+        self.keep_idx = np.array([i for i, n in enumerate(self.names) if n in self.kept], int)
+        for i, n in enumerate(self.names):
+            if n not in self.kept:
+                self.tracker.counts[i] += 1
+                self.tracker.last_bad[i] = True  # (no "change" at the start: nothing to reset)
+        self.pairing = pairing_of(config, self.names)  # bipolar: the S5 / S6 snapshots and the result are pairs of the electrodes that go on (montage.py)
         if self.pairing is not None:
             if self.order != list(DEFAULT_ORDER):
                 raise ValueError("双极参考只能用默认的步骤顺序（参考在去伪迹之后）")
@@ -159,9 +199,11 @@ class Pipeline:
 
     def tap_rows(self, key: str) -> int:
         """How many rows the snapshot ``key`` has: the electrodes, or the pairs of a bipolar run from S5 on."""
-        return len(self.pairing.names) if self.pairing is not None and key in ("S5", "S6") else len(self.names)
+        return len(stage_names(self.cfg, self.names, key))
 
     def _tap(self, key: str, x: np.ndarray) -> None:
+        if key not in ("S1", "S2") and len(self.keep_idx) != len(self.names):  # (from S3 on: only the electrodes that go on)
+            x = x[self.keep_idx]
         if self.pairing is not None and key in ("S5", "S6"):
             x = self.pairing.apply(x)
         if key in self.taps:
@@ -198,10 +240,10 @@ class Pipeline:
             if not stopped:
                 y = self.lp.process(b)
                 self._tap("S6", y)
-                out.append(y)
+                out.append(y[self.keep_idx])
             if self.asr:
                 self.asr.observe(b, self.tracker)
-        return np.concatenate(out, axis=1) if out else np.empty((len(self.names), 0))
+        return np.concatenate(out, axis=1) if out else np.empty((len(self.kept), 0))
 
     def snapshot(self, key: str) -> np.ndarray:
         parts = self.taps[key]
@@ -320,11 +362,11 @@ def run_record(read, samples: int, fs: float, names: list[str], config: dict, *,
     protected = []
     if protect_residual:
         protected = [dict(x, end=x["end"] + settling) for x in qc.masks]
-    stage = ResidualStage(names, config, protected, max(p["warmup_seconds"], settling) if protect_residual else 0.0, out_fs=output_rate(p, fs))
+    stage = ResidualStage(pipe.kept, config, protected, max(p["warmup_seconds"], settling) if protect_residual else 0.0, out_fs=output_rate(p, fs))
     factor = pipe.factor
     n_out = (samples + factor - 1) // factor
     # a bipolar run works on electrodes to the end and makes the pairs from the finished signal (montage.py): the result is then written below
-    final = np.empty((len(names), n_out), np.float32) if pipe.pairing is not None or out is None else out
+    final = np.empty((len(pipe.kept), n_out), np.float32) if pipe.pairing is not None or out is None else out
     pos = 0
     for a in range(0, samples, chunk):
         y = stage.process(pipe.process(read(a, min(samples, a + chunk))))
@@ -345,9 +387,9 @@ def run_record(read, samples: int, fs: float, names: list[str], config: dict, *,
     duration = samples / fs
     warmup = max(p["warmup_seconds"], settling)
     classify_rows(stage.rows)  # as the legacy Stage 3 did before summarising: the warm-up rows have no severity yet
-    masks, flags = final_quality(names, [], duration, qc.masks, stage.rows, dict(report, actions=report["actions"] + stage.handler.actions), warmup, qc.flags)
+    masks, flags = final_quality(pipe.kept, [], duration, qc.masks, stage.rows, dict(report, actions=report["actions"] + stage.handler.actions), warmup, qc.flags)
     fitted = Fitted(list(names), fs, copy.deepcopy(config), qc.masks, qc.calibration, pipe.asr.fitted_state() if pipe.asr else None, QC_VERSION,
-                    list(pipe.pairing.names) if pipe.pairing is not None else None, qc.flags)
+                    list(pipe.pairing.names) if pipe.pairing is not None else (list(pipe.kept) if len(pipe.kept) != len(names) else None), qc.flags)
     report["quality_clip"] = qc.clip
     res = RunResult(final, fitted, report, masks, flags, stage.rows)
     res.taps = {k: pipe.snapshot(k) for k in taps}  # type: ignore[attr-defined]

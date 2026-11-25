@@ -109,20 +109,44 @@ def build(pairs: list[str], names: list[str]) -> Pairing:
     return Pairing(kept, matrix, dropped, [n for i, n in enumerate(names) if i not in used])
 
 
+def dropped_of(config: dict) -> set[str]:
+    """The electrodes the person chose not to let go on after the repair step (``repair.dropped_channels``), upper case."""
+    return {str(n).strip().upper() for n in config.get("repair", {}).get("dropped_channels", []) if str(n).strip()}
+
+
+def kept_names(config: dict, names: list[str]) -> list[str]:
+    """The electrodes that go on to the steps after the repair, in the record's order. Fewer than two cannot make a signal: then nothing is left out (the card refuses the
+    table, see ``cards.validate``)."""
+    drop = dropped_of(config)
+    kept = [n for n in names if n.upper() not in drop]
+    return kept if len(kept) >= 2 else list(names)
+
+
 def pairing_of(config: dict, names: list[str]) -> Pairing | None:
-    """The pairing of a configuration (None unless it is bipolar)."""
+    """The pairing of a configuration (None unless it is bipolar): over the electrodes that go on (the dropped ones have no pairs)."""
     p = config["processing"]
-    return build(pairs_of(p), names) if p.get("reference") == "bipolar" else None
+    return build(pairs_of(p), kept_names(config, names)) if p.get("reference") == "bipolar" else None
 
 
 def output_names(config: dict, names: list[str]) -> list[str]:
-    """The rows of the final signal: the electrodes, or the pairs of a bipolar run. A table with no usable pair makes no signal at all (the run is refused with the reason,
-    see ``cards.validate``); the electrodes stand in for its rows so nothing downstream has to deal with a stage of no rows."""
+    """The rows of the final signal: the electrodes that go on, or the pairs of a bipolar run. A table with no usable pair makes no signal at all (the run is refused with the
+    reason, see ``cards.validate``); the electrodes stand in for its rows so nothing downstream has to deal with a stage of no rows."""
+    kept = kept_names(config, names)
     try:
         pairing = pairing_of(config, names)
     except ValueError:  # (a custom list that does not parse)
+        return kept
+    return kept if pairing is None or not pairing.names else list(pairing.names)
+
+
+def stage_names(config: dict, names: list[str], key: str) -> list[str]:
+    """The rows of the snapshot ``key``: S1 (the signal as it is read) and S2 (the repair, where the person's choice is made) have every electrode; from S3 on the electrodes
+    that go on (S5, S6 and the final signal: the pairs of them in a bipolar run)."""
+    if key in ("S1", "S2"):
         return list(names)
-    return list(names) if pairing is None or not pairing.names else list(pairing.names)
+    if key in ("S5", "S6", "S7"):
+        return output_names(config, names)
+    return kept_names(config, names)
 
 
 def split_pair(name: str) -> tuple[str, str] | None:

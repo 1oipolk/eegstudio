@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import math
+import re
 from dataclasses import dataclass, field
 
 from . import montage as mt
@@ -52,27 +53,30 @@ class Card:
 
 CARDS: tuple[Card, ...] = (
     Card("qc_mask", "① 坏道质量掩码", "S1", (), (
-        Param("quality.clip_estimate", "限幅值从数据估计", "bool", help="这批记录实际在 ±32255 计数处限幅，不是数字满量程 ±32768；关掉就只认数字满量程"),
-        Param("quality.clip_level_counts", "限幅值（手动，0＝自动）", "int", 0, 32767, 1, "计数",
-              help="0：按“限幅值从数据估计”；大于 0：就用这个计数值（±这个值）当限幅，不管数据怎么说。1 个计数 = 增益 µV（本批记录 0.0977 µV）"),
-        Param("quality.common_mode_enabled", "标记共模大摆幅", "bool", help="多数通道同时出现很大的峰峰值（参考电极、运动）：标成全通道“可疑”，不置零；平均参考能去掉大部分"),
-        Param("quality.common_mode_ptp_uv", "共模：峰峰值阈值", "float", 500, 6000, 100, "µV", help="2 s 窗内峰峰值超过它的通道才算“大摆幅”；调低更敏感，标出的段更多"),
-        Param("quality.abs_max_uv", "幅值上限", "float", 200, 5000, 50, "µV", advanced=True, help="窗内幅值超过它判为疑似：不作插值供体、不进 ASR 校准（不置零）"),
+        Param("quality.clip_level_counts", "限幅值（0＝从数据估计）", "int", 0, 32767, 1, "计数",
+              help="这批记录实际在 ±32255 计数（±3150 µV）处限幅，不是数字满量程 ±32768。0：从数据里估出来；大于 0：就用这个值，不管数据怎么说。1 个计数 = 增益 µV（本批记录 0.0977 µV）"),
+        Param("quality.common_mode_enabled", "标记全头大摆幅事件", "bool",
+              help="多数通道同时大摆动（参考电极晃动、运动：公共信号的峰峰值超过阈值）或同时限幅，算一个“事件”：整段全通道标“可疑”，信号不动，平均参考能去掉大部分。只有单个通道自己卡在限幅上才掩码置零。关掉：不标事件，每个限幅平台各自掩码置零"),
+        Param("quality.clip_episode_blind", "限幅事件里 S8 读取为空", "bool", when=("quality.common_mode_enabled", True),
+              help="开：S8 的模型在全头限幅的事件里读不到信号（NaN）；关：读原样。信号本身不动。公共信号的大摆幅不受它影响（模型自己做参考，会抵消）"),
+        Param("quality.common_mode_ptp_uv", "大摆幅事件阈值", "float", 500, 6000, 100, "µV", advanced=True, when=("quality.common_mode_enabled", True),
+              help="2 s 窗内所有通道的公共信号（逐点取中位数）的峰峰值超过它，就是一个大摆幅事件；调低更敏感，标出的段更多"),
+        Param("quality.abs_max_uv", "幅值上限", "float", 200, 5000, 50, "µV", advanced=True, help="去掉公共信号（各通道按各自的增益）之后，窗内幅值超过它判为疑似：标成可疑、不作插值供体、不进 ASR 校准（不置零）。公共的大摆幅不算，只算这个通道自己的大幅值"),
         Param("quality.correlation_min", "最低通道相关", "float", 0.0, 0.9, 0.05, "", advanced=True, help="与其余通道相关低于它、且幅度或高频同时偏离，才判综合离群（单独一项不判）"),
         Param("quality.line_ratio_max", "工频占比上限", "float", 0.05, 1.0, 0.05, "", advanced=True, help="50 Hz 及倍频的功率占比超过它，判为工频污染"),
-        Param("quality.common_mode_fraction", "共模：同时超限的通道比例", "float", 0.1, 1.0, 0.05, "", advanced=True, help="至少这个比例的通道同时超过峰峰值阈值（且不少于 4 个通道）才判共模"),
         Param("quality.clip_tolerance_counts", "限幅容差", "int", 0, 20, 1, "计数", advanced=True, help="离限幅值不超过这个计数的样本都算“贴着限幅”（硬件限幅点会有几个计数的抖动）"),
         Param("quality.flat_seconds", "平坦判定时长", "float", 0.5, 30, 0.5, "s", advanced=True, help="信号几乎不变持续超过这么久，判为平坦（电极脱落、断线）"),
         Param("quality.flat_tolerance_uv", "平坦容差", "float", 0.001, 5, 0.01, "µV", advanced=True, help="起伏小于它就算“几乎不变”"),
         Param("quality.std_min_uv", "最小标准差", "float", 0.01, 5, 0.05, "µV", advanced=True, help="窗内标准差低于它，判为信号过弱（近乎没有信号）"),
-        Param("quality.step_max_uv", "相邻点跳变上限", "float", 20, 2000, 10, "µV", advanced=True, help="相邻两个采样点之差超过它，判为疑似（突变、接触不良）"),
-        Param("quality.saturation_fraction", "饱和比例", "float", 0.001, 0.5, 0.005, "", advanced=True, help="窗内贴着限幅值的样本占比超过它，判为饱和"),
+        Param("quality.step_max_uv", "相邻点跳变上限", "float", 20, 2000, 10, "µV", advanced=True, help="去掉公共信号之后，相邻两个采样点之差超过它，判为疑似（突变、接触不良）"),
         Param("quality.window_seconds", "判定窗长", "float", 1, 10, 0.5, "s", advanced=True, help="每次判定看多长一段；越长越稳，但掩码起点越晚"),
         Param("quality.step_seconds", "判定步长", "float", 0.25, 5, 0.25, "s", advanced=True, help="每隔多久判定一次；越短掩码边界越细，计算越慢"),
         Param("quality.robust_z", "稳健 z 阈值", "float", 2, 12, 0.5, "", advanced=True, help="与其余通道比较时的离群阈值（偏离中位数的稳健标准差倍数）；越小越敏感"),
     ), "只产生掩码，不改信号；掩码是之后每一步的输入"),
     Card("repair", "② 坏道置零 / 插值", "S2", (("repair.enabled", "修复坏道"),), (
         Param("repair.interpolate", "用相邻通道插值（否则置零）", "bool"),
+        Param("repair.dropped_channels", "不进入下一步的通道", "channels",
+              help="写通道名，用逗号或空格分开（如 C3, T3）；留空＝全部进入。这里的通道从 S3 起所有步骤、最终信号和导出里都没有了（S1、S2 里还看得到）；它们不进平均参考的平均、不作插值供体、不进 ASR。哪个通道有问题，在“检查”页和坏道清单里看；要保留一个通道的位置并补上它，用上面的插值而不是这里"),
         Param("repair.interpolation_max_bad", "同时可插值的最多坏道数", "int", 1, 8, 1, "", advanced=True, help="同一时刻坏的通道超过这个数就不插值，改为置零（坏得太多时邻居也不可信）"),
         Param("repair.interpolation_min_good", "至少需要的好通道数", "int", 2, 19, 1, "", advanced=True, help="剩下的健康通道少于这个数就不插值，改为置零"),
     ), "被掩码的通道在此步之后不再携带原始坏数据"),
@@ -90,7 +94,9 @@ CARDS: tuple[Card, ...] = (
     ), "用过去的干净数据校准；发作期大幅同步节律有被当成伪迹削掉的风险"),
     Card("reref", "⑤ 重参考", "S5", (), (
         Param("processing.reference", "参考方式", "choice", choices=("preserve", "average", "robust", "bipolar"),
-              help="preserve＝保留系统参考；bipolar＝输出电极对（在残余复检之后由电极信号派生，之前的步骤都在电极上做）"),
+              help="preserve＝保留系统参考；average＝平均参考（减去健康通道的平均）；robust＝稳健参考（每秒用过去几秒的数据，找出偏离其余通道很远的通道、排除在平均之外，再用剩下的好通道求平均，只用过去的数据）；bipolar＝输出电极对（在残余复检之后由电极信号派生，之前的步骤都在电极上做）"),
+        Param("quality.exclude_anti_phase", "平均参考：排除反相通道", "bool", when=("processing.reference", "average"),
+              help="有的通道对所有通道共有的信号（参考电极的摆动）是反相的（增益约 −1，测试项目里的 C3），把它算进平均会让其余通道多留下一部分摆幅。开：检测出来之后把它排除在平均之外（它不再作插值供体、不进 ASR 校准）；它自己的输出仍带着两倍的摆幅，需要的话手动标坏让它被插值。稳健参考不需要这一项"),
         Param("processing.bipolar_preset", "双极：电极对", "choice", choices=mt.PRESET_KEYS, when=("processing.reference", "bipolar"),
               help="默认按文献：双香蕉 18 对（epilepsy2bids）或 TCP 22 对（TUH、DINO-EEG，需要 A1/A2）；也可以自定义"),
         Param("processing.bipolar_pairs", "双极：自定义的对", "pairs", when=(("processing.reference", "bipolar"), ("processing.bipolar_preset", "custom")),
@@ -118,6 +124,19 @@ PARAM_BY_KEY = {p.key: p for c in CARDS for p in c.params}
 
 
 # ---------------------------------------------------------------------------------------------------- values
+def parse_channels(text) -> list[str]:
+    """"C3, T3\nPz" (or a list) -> ["C3", "T3", "Pz"]: names separated by commas, semicolons, spaces or new lines; repeated names (any case) once. Raises ValueError on a token
+    that cannot be an electrode name."""
+    joined = " ".join(text) if isinstance(text, (list, tuple)) else str(text)
+    out: list[str] = []
+    for t in (t for t in re.split(r"[,;\s，；]+", joined) if t):
+        if not re.fullmatch(r"[A-Za-z0-9']+", t):
+            raise ValueError(f"“{t}”不是通道名（写成 C3，用逗号或空格分开）")
+        if t.upper() not in {x.upper() for x in out}:
+            out.append(t)
+    return out
+
+
 def get_value(cfg: dict, key: str):
     section, name = key.split(".")
     try:
@@ -127,7 +146,7 @@ def get_value(cfg: dict, key: str):
         v = defaults()[section][name]
     if key == "processing.notch_hz":
         return next((label for label, hz in NOTCH_CHOICES.items() if hz == list(v)), "自定义")
-    if key == "processing.bipolar_pairs":
+    if key in ("processing.bipolar_pairs", "repair.dropped_channels"):
         return ", ".join(v)  # (shown and edited as text)
     return v
 
@@ -146,6 +165,9 @@ def set_value(cfg: dict, key: str, value) -> None:
         v = float(value)
     elif p.kind == "pairs":
         cfg[section][name] = mt.parse_pairs(value)  # raises ValueError with what is wrong
+        return
+    elif p.kind == "channels":
+        cfg[section][name] = parse_channels(value)
         return
     else:
         if key == "processing.notch_hz":
@@ -262,6 +284,14 @@ def validate(cfg: dict, fs: float, samples: int | None = None, n_channels: int |
                              f"判定窗长/步长在{where}采样率 {rate:g} Hz 下不是整数个采样点（{'、'.join(f'{q[k]:g} s' for k in bad)}）"))
     for msg in order_problems(list(order_of(cfg)), r["asr"]):
         out.append(Issue("error", "asr", msg))
+    dropped = [n for n in r.get("dropped_channels", [])]
+    if dropped and names:
+        have = {n.upper() for n in names}
+        gone = [n for n in dropped if n.upper() not in have]
+        if gone:
+            out.append(Issue("warning", "repair", f"“不进入下一步的通道”里的 {'、'.join(gone)} 不在这条记录里（忽略）"))
+        if len([n for n in names if n.upper() not in {d.upper() for d in dropped}]) < 2:
+            out.append(Issue("error", "repair", "不进入下一步的通道太多：至少要留 2 个通道"))
     if r["interpolate"] and r["interpolation_min_good"] > (n_channels or 99) - 1:
         out.append(Issue("error", "repair", "至少需要的好通道数超过了通道总数"))
     if samples is not None and r["asr"] and r["asr_calibration_seconds"] * fs >= samples:

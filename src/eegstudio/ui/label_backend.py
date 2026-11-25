@@ -18,6 +18,7 @@ from ..detectors import registry
 from ..detectors.scan import load_cached
 from ..labels.group import GroupLabels
 from ..labels.store import LabelError, LabelStore
+from ..pipeline import mask_share
 from ..viewer_core.timeline import Segment
 from ..viewer_core.prob_curve import ProbCurve
 from ..viewer_core.viewmodel import END_COLOR, START_COLOR, TRACK_COLORS, TRACK_NAMES, LabelItem
@@ -87,6 +88,7 @@ SOURCES = {"raw": "原始＋模型自己的预处理（推荐）", "final": "最
 class LabelBackend(QObject):
     changed = pyqtSignal()
     scanFinished = pyqtSignal()
+    operatorNeeded = pyqtSignal()  # a decision wants the operator's name and there is none: the window points at the field
     optionsChanged = pyqtSignal()  # the person changed the model / its input here: the preprocessing page's S8 follows
 
     def __init__(self, viewer, store, record_path: str = "", record_kind: str = "scalp", masks_path: str | None = None, cache_dir: str | Path = ".", operator: str = "",
@@ -95,6 +97,8 @@ class LabelBackend(QObject):
         path, masks and detector cache)."""
         super().__init__()
         self.viewer = viewer
+        self._drag = None  # a handle that is being dragged: dict(id, s, e) until the mouse is released
+        self._mask_cache: dict = {}  # record id -> ((masks file, its stamp), mask_share.MaskIndex or None)
         self._selected: str = ""  # what the inspector shows (a candidate, a final event, or a plain doctor mark)
         self._line: str = ""  # the doctor mark that was clicked (highlighted in the list and on the waveform)
         self._only_view, self._search = False, ""
@@ -267,7 +271,8 @@ class LabelBackend(QObject):
             t = x["start"] if x["start"] is not None else x["end"]
             refs.append(dict(x, time=t, timeText=self._clock(t, True), endText=self._clock(x["end"]) if x["start"] is not None and x["end"] is not None else "",
                              sourceName="医生" if x["source"] == "doctor" else "模型", scoreText="" if x["score"] is None else f"{x['score']:.2f}",
-                             selected=x["id"] in (self._line, self._selected)))
+                             selected=x["id"] in (self._line, self._selected),
+                             **self._mask_fields(x.get("record", ""), x["start"], x["end"] if x["end"] is not None else x.get("pair_end"))))
         self._snap["refs"] = refs
 
     def _view_moved(self) -> None:
@@ -288,7 +293,41 @@ class LabelBackend(QObject):
                     score=-1.0 if i.get("score") is None else float(i["score"]), text=i.get("text", ""), channels=len(i.get("channels", [])), uncertain=bool(i.get("uncertain")),
                     badge=i.get("badge", ""), editable=bool(i.get("editable")), judgeable=i["track"] != "final" and i["status"] != "info", category=i.get("category", ""),
                     categoryName=i.get("categoryName", ""), candidate=bool(i.get("candidate")), record=i.get("record", ""), onWave=bool(i.get("onWave", True)),
-                    role=i.get("role", ""))
+                    role=i.get("role", ""), **self._mask_fields(i.get("record", ""), s, e))
+
+    # ------------------------------------------------------------------ how much of a seizure the quality masks take away
+    def _mask_index(self, rid: str):
+        """The first round's masks of a record (read again only when the file changed; None while it is missing or being written)."""
+        path = next((r.get("masks") for r in self.records if r["id"] == rid), None)
+        if not path:
+            return None
+        try:
+            st = Path(path).stat()
+        except OSError:
+            return None
+        stamp = (st.st_mtime_ns, st.st_size)
+        hit = self._mask_cache.get(rid)
+        if hit is None or hit[0] != (path, stamp):
+            hit = ((path, stamp), mask_share.load_index(path))
+            self._mask_cache[rid] = hit
+        return hit[1]
+
+    def _mask_fields(self, rid: str, s: float | None, e: float | None) -> dict:
+        """``maskText`` / ``maskTip`` of a seizure (timeline times ``s``..``e``): the share of it that the first quality round masked; empty when it has no
+        two ends or its record has not been processed."""
+        empty = dict(maskText="", maskTip="", maskShare=-1.0)
+        if s is None or e is None or e <= s:
+            return empty
+        try:
+            seg = next((g for g, _ in self.store.parts if g.id == rid), None)
+            idx = self._mask_index(rid) if seg is not None else None
+            if idx is None:
+                return empty
+            st = mask_share.stretch(idx, max(0.0, s - seg.offset), min(seg.duration, e - seg.offset))
+            short, tip = mask_share.text(st)
+            return dict(maskText=short, maskTip=tip, maskShare=float(st["masked"]))
+        except Exception:  # pragma: no cover - a row without the number is better than a broken page
+            return empty
 
     def _sync_viewer(self, items: list[dict]) -> None:
         labs = []
@@ -342,7 +381,11 @@ class LabelBackend(QObject):
             self._changed(ok)
             return True
         except LabelError as e:
-            self._changed(str(e))
+            if str(e) == "需要操作者姓名":  # (the field is at the top right of the window: say so, and the window points at it)
+                self._changed("没有记下：请先在窗口右上角填写“操作者”姓名，再重做这一步")
+                self.operatorNeeded.emit()
+            else:
+                self._changed(str(e))
             return False
 
     # ------------------------------------------------------------------ properties
@@ -755,12 +798,38 @@ class LabelBackend(QObject):
 
     @pyqtSlot(str, float, float, int)
     def dragBoundary(self, which, dx_px, width_px, pane):
-        """A handle of the selected block was dragged by dx pixels in a pane of the given width."""
+        """A handle of the selected block is being dragged by dx pixels in a pane of the given width. Only the picture follows (the block moves on the waveform); the
+        store gets ONE edit when the mouse is released (``commitDrag``): one undo step and one line in the audit log for a drag, not one for every mouse move."""
         row = self._g("selected", {})
         if not row or not row.get("editable") or width_px <= 0:
             return
+        if self._drag is None or self._drag["id"] != self._selected:
+            got = self._bounds()
+            if got is None:
+                return
+            self._drag = dict(id=self._selected, s=got[1], e=got[2])
         dt = dx_px / width_px * self.viewer.vm.vp(pane).span
-        self.nudge(which, dt)
+        d = self._drag
+        if which == "start" and d["s"] is not None:
+            d["s"] = d["s"] + dt if d["e"] is None else min(d["s"] + dt, d["e"] - 0.05)
+        elif which == "end" and d["e"] is not None:
+            d["e"] = d["e"] + dt if d["s"] is None else max(d["e"] + dt, d["s"] + 0.05)
+        for lab in self.viewer.vm.labels:
+            if lab.id == d["id"]:
+                if lab.kind == "end":  # (an end-only flag is drawn at its time, which is ``start`` for the viewer)
+                    lab.start = d["e"]
+                else:
+                    lab.start = d["s"] if d["s"] is not None else lab.start
+                    lab.end = d["e"]
+        self.viewer.refresh()
+
+    @pyqtSlot()
+    def commitDrag(self):
+        """The mouse was released after dragging a handle: the new boundaries go to the store as one edit (a refusal puts the block back and says why)."""
+        d, self._drag = self._drag, None
+        if d is None:
+            return
+        self._guard(lambda: self._edit(d["id"], d["s"], d["e"]), "已修改边界")
 
     # ------------------------------------------------------------------ the person's own annotations
     @pyqtSlot()

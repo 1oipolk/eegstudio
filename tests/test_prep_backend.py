@@ -194,3 +194,19 @@ def test_the_scan_after_a_run_is_a_switch_kept_with_the_work_folder(be, tmp_path
     assert be.autoDetect is False
     be.scanNow()
     assert asked == [1]
+
+
+def test_channels_are_buttons_a_click_leaves_one_out_and_another_puts_it_back(be):
+    p = next(x for x in card(be, "repair")["key"] if x["key"] == "repair.dropped_channels")
+    assert p["kind"] == "channels" and p["options"] == list(be.session.names) and p["chosen"] == []
+    be.toggleChannel("repair.dropped_channels", "C3")
+    be.toggleChannel("repair.dropped_channels", "T3")
+    p = next(x for x in card(be, "repair")["key"] if x["key"] == "repair.dropped_channels")
+    assert p["chosen"] == [n for n in p["options"] if n in ("C3", "T3")] and be.session.cfg["repair"]["dropped_channels"] == ["C3", "T3"]
+    be.toggleChannel("repair.dropped_channels", "c3")  # (any case: the same button)
+    assert be.session.cfg["repair"]["dropped_channels"] == ["T3"]
+    be.setParam("repair.dropped_channels", "T3, Nope")  # a name the record does not have is still offered, so that it can be clicked off
+    p = next(x for x in card(be, "repair")["key"] if x["key"] == "repair.dropped_channels")
+    assert p["options"][-1] == "Nope" and p["chosen"] == ["T3", "Nope"]
+    be.toggleChannel("repair.dropped_channels", "Nope")
+    assert be.session.cfg["repair"]["dropped_channels"] == ["T3"]

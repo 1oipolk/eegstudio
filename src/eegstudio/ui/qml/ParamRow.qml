@@ -9,10 +9,13 @@ Item {
     property bool compact: false
     property bool showHelp: false  // the folded-away parameters: the one-line explanation is written under the row (no need to hover)
     readonly property string err: p.error
+    readonly property bool isText: p.kind === "pairs"  // a list written as text (electrode pairs)
+    // the channels of a record are buttons: a click leaves one out (red, struck through), another click puts it back
+    readonly property real extraH: isText ? 44 : p.kind === "channels" && chipsLoader.item ? Math.max(0, chipsLoader.item.height - 26) : 0
     readonly property int base: compact ? 46 : 30
     readonly property real helpH: showHelp && p.help !== "" ? helpText.contentHeight + 2 : 0
     width: parent ? parent.width : 300
-    height: base + (p.kind === "pairs" ? 44 : 0) + helpH + (err !== "" ? 16 : 0)
+    height: base + extraH + helpH + (err !== "" ? 16 : 0)
 
     component CB: Button { font.pixelSize: 12; implicitHeight: 26; implicitWidth: 26; topPadding: 2; bottomPadding: 2; leftPadding: 2; rightPadding: 2 }
 
@@ -20,8 +23,19 @@ Item {
         text: p.label + (p.unit ? "（" + p.unit + "）" : "")
         ToolTip.visible: tip.hovered && p.help !== ""; ToolTip.text: p.help
         HoverHandler { id: tip } }
-    Loader { x: row.compact ? 0 : 210; y: row.compact ? 18 : 2
-        sourceComponent: p.kind === "bool" ? boolEdit : p.kind === "choice" ? choiceEdit : p.kind === "pairs" ? pairsEdit : numberEdit }
+    Loader { id: chipsLoader; x: row.compact ? 0 : 210; y: row.compact ? 18 : 2
+        sourceComponent: p.kind === "bool" ? boolEdit : p.kind === "choice" ? choiceEdit : p.kind === "channels" ? channelsEdit : row.isText ? pairsEdit : numberEdit }
+    Component { id: channelsEdit
+        Column { width: row.compact ? row.width : Math.max(row.width - 215, 240); spacing: 3
+            Flow { objectName: "channelChips_" + row.p.key; width: parent.width; spacing: 4
+                Repeater { model: row.p.options
+                    Button { id: chan; objectName: "chan_" + modelData; property bool off: row.p.chosen.indexOf(modelData) >= 0
+                        text: modelData; font.pixelSize: 11; implicitHeight: 24; topPadding: 1; bottomPadding: 1; leftPadding: 7; rightPadding: 7
+                        contentItem: Text { text: chan.text; font.pixelSize: 11; font.strikeout: chan.off; color: chan.off ? "white" : "#243746"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                        background: Rectangle { radius: 3; color: chan.off ? "#d0364a" : chan.hovered ? "#dfe8ee" : "#eef2f5"; border.color: chan.off ? "#8a1c2c" : "#c9d3db" }
+                        onClicked: prep.toggleChannel(row.p.key, modelData) } } }
+            Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"
+                text: row.p.chosen.length === 0 ? "点一下通道＝不让它进入下一步；全部进入时不用点" : "红色划掉的不进入下一步：" + row.p.chosen.join("、") + "（再点一下恢复）" } } }
     Component { id: boolEdit
         CheckBox { objectName: "param_" + row.p.key; checked: row.p.value; onToggled: prep.setParam(row.p.key, checked) } }
     Component { id: choiceEdit
@@ -31,7 +45,7 @@ Item {
     Component { id: pairsEdit
         ScrollView { width: row.compact ? row.width : Math.max(row.width - 215, 240); height: 40
             TextArea { id: pairsText; objectName: "param_" + row.p.key; font.pixelSize: 12; wrapMode: TextArea.Wrap; selectByMouse: true; text: row.p.value
-                placeholderText: "Fp1-F3, F3-C3 …"
+                placeholderText: row.p.kind === "channels" ? "C3, T3 …（留空＝全部进入）" : "Fp1-F3, F3-C3 …"
                 background: Rectangle { color: "white"; border.color: row.err !== "" ? "#d0364a" : "#9fb0bf"; radius: 2 }
                 onEditingFinished: { prep.setParam(row.p.key, text); text = row.p.value }
                 Keys.onPressed: (e) => { if ((e.key === Qt.Key_Return || e.key === Qt.Key_Enter) && (e.modifiers & Qt.ControlModifier)) { prep.setParam(row.p.key, text); e.accepted = true } } } } }
@@ -43,6 +57,6 @@ Item {
                 background: Rectangle { color: "white"; border.color: row.err !== "" ? "#d0364a" : "#9fb0bf"; radius: 2 }
                 onEditingFinished: { prep.setParam(row.p.key, text); text = Number(row.p.value).toString() } }
             CB { text: "＋"; onClicked: prep.setParam(row.p.key, row.p.value + row.p.step) } } }
-    Text { id: helpText; objectName: "paramHelp"; visible: row.helpH > 0; x: 0; y: row.base + (p.kind === "pairs" ? 44 : 0) - 2; width: row.width; font.pixelSize: 10; color: "#6b7a89"; wrapMode: Text.WordWrap; text: row.p.help }
-    Text { visible: row.err !== ""; x: row.compact ? 0 : 210; y: row.base + (p.kind === "pairs" ? 44 : 0) + row.helpH; width: row.width - (row.compact ? 0 : 210); font.pixelSize: 10; color: "#d0364a"; wrapMode: Text.WordWrap; text: row.err }
+    Text { id: helpText; objectName: "paramHelp"; visible: row.helpH > 0; x: 0; y: row.base + row.extraH - 2; width: row.width; font.pixelSize: 10; color: "#6b7a89"; wrapMode: Text.WordWrap; text: row.p.help }
+    Text { visible: row.err !== ""; x: row.compact ? 0 : 210; y: row.base + row.extraH + row.helpH; width: row.width - (row.compact ? 0 : 210); font.pixelSize: 10; color: "#d0364a"; wrapMode: Text.WordWrap; text: row.err }
 }
