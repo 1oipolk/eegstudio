@@ -494,10 +494,10 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
 
     def detect_to_labels() -> None:  # S8 on the preprocessing page -> the labelling page
         d = prep.detect_settings()
-        labels.set_scan_options(d["detector"], d["source"])
+        labels.set_scan_options(detectors=d["detectors"], source=d["source"])
 
     def labels_to_detect() -> None:  # the judging page changed the model / its input -> S8
-        prep.setDetectOption("detector", labels.detector)
+        prep.set_detectors(list(labels.runDetectors))
         prep.setDetectOption("source", labels.source)
 
     prep.detectChanged.connect(detect_to_labels)

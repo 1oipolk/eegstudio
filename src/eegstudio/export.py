@@ -47,24 +47,31 @@ def _prefilter(cfg: dict) -> str:
 
 
 def model_labels(store, cache_dir: Path) -> list[dict]:
-    """The model's labels of a record as the labelling page shows them (the last scan, at its threshold); [] when there was no scan."""
+    """The models' labels of a record as the labelling page shows them (the last scan of EVERY model, each at its own threshold); [] when there was no scan.
+    A pointer written before there were several models names one scan (``folder``, ``threshold``, ``min_channels``)."""
     p = Path(cache_dir) / "last_scan.json"
     if not p.exists():
         return []
+    out: list[dict] = []
     try:
         from .detectors import registry
         from .detectors.scan import load_cached
         d = json.loads(p.read_text(encoding="utf-8"))
-        scan = load_cached(d["folder"])
-        if scan is None:
-            return []
-        det = registry.make_detector(scan.meta["detector"])
-        thr0, ch0 = registry.defaults(scan.meta["detector"])
-        thr = float(d.get("threshold", thr0))
-        events = scan.events(det, thr, int(d.get("min_channels", ch0)))
-        return [dict(start=e.start, end=e.end, score=e.score, detector=scan.meta["detector"], threshold=thr, channels=list(e.channels)) for e in events]
+        folders = list((d.get("scans") or {}).values()) or ([d["folder"]] if d.get("folder") else [])
+        for folder in folders:
+            scan = load_cached(folder)
+            if scan is None:
+                continue
+            name = scan.meta["detector"]
+            det = registry.make_detector(name)
+            thr0, ch0 = registry.defaults(name)
+            mine = (d.get("params") or {}).get(name) or (d if not d.get("scans") else {})
+            thr = float(mine.get("threshold", thr0))
+            events = scan.events(det, thr, int(mine.get("min_channels", ch0)))
+            out += [dict(start=e.start, end=e.end, score=e.score, detector=name, threshold=thr, channels=list(e.channels)) for e in events]
+        return sorted(out, key=lambda m: m["start"])
     except Exception:  # a damaged scan cache must not stop the export
-        return []
+        return sorted(out, key=lambda m: m["start"])
 
 
 def record_labels(record, store, cache_dir: Path, doctor: bool = True, model: bool = True) -> dict:

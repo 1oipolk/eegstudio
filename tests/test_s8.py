@@ -53,21 +53,42 @@ def test_s8_settings_are_kept_with_the_work_folder_and_reach_the_scan_job(projec
     from eegstudio.viewer_core.viewmodel import ViewModel
     from eegstudio.ui.viewer_backend import ViewerBackend
     prep = PrepBackend(GroupSession(project, jobs=1))
-    assert prep.detect_settings() == dict(auto=True, detector="EventNet", source="raw")  # the default: the raw signal, each model's own preprocessing
+    assert prep.detect_settings() == dict(auto=True, detectors=["EventNet"], source="raw")  # the default: the raw signal, each model's own preprocessing
     changed = []
     prep.detectChanged.connect(lambda: changed.append(1))
     prep.setDetectOption("source", "final")
     prep.setDetectOption("detector", "DINO-EEG")
     prep.setDetectOption("source", "nonsense")
-    assert prep.detect_settings() == dict(auto=True, detector="DINO-EEG", source="final") and changed == [1, 1]
+    assert prep.detect_settings() == dict(auto=True, detectors=["DINO-EEG"], source="final") and changed == [1, 1]  # ("detector": that one model only)
     assert PrepBackend(GroupSession(project, jobs=1)).detect["sourceIndex"] == 1  # kept
     vm = ViewModel({"S0": ArraySource("S0", "原始", ["Fp1"], 250.0, np.zeros((1, 2500), np.float32))}, ["Fp1"], 10.0)
     lb = LabelBackend(ViewerBackend(vm, [("S0", "原始")]), LabelStore(tmp_path / "l", 10.0, []), "rec", "scalp", None, tmp_path / "det", "t")
     lb.set_scan_options("DINO-EEG", "final")
     lb.records[0]["result"] = str(_result(project))
     job = lb._job_record(lb.records[0])
-    assert lb.detector == "DINO-EEG" and lb.threshold == 0.37 and job["source"] == "final" and job["result"] == lb.records[0]["result"]
+    assert lb.detector == "DINO-EEG" and list(lb.runDetectors) == ["DINO-EEG"] and lb.threshold == 0.37 and job["source"] == "final" and job["result"] == lb.records[0]["result"]
     asked = []
     lb.optionsChanged.connect(lambda: asked.append(lb.source))
     lb.setSource("raw")
     assert asked == ["raw"] and lb._job_record(lb.records[0])["source"] == "raw"
+
+
+
+def test_s8_can_run_several_models_and_a_file_of_one_model_is_still_read(project, tmp_path):
+    import json
+    from eegstudio.pipeline.group import GroupSession
+    from eegstudio.ui.prep_backend import PrepBackend
+    prep = PrepBackend(GroupSession(project, jobs=1))
+    seen = []
+    prep.detectChanged.connect(lambda: seen.append(1))
+    prep.setDetectorOn("DINO-EEG", True)
+    assert prep.detect_settings()["detectors"] == ["EventNet", "DINO-EEG"] and prep.detect["names"] == ["EventNet", "DINO-EEG"] and seen == [1]
+    prep.setDetectorOn("DINO-EEG", True)  # (nothing changes: no signal)
+    assert seen == [1]
+    prep.setDetectorOn("EventNet", False)
+    assert prep.detect_settings()["detectors"] == ["DINO-EEG"]
+    prep.setDetectorOn("DINO-EEG", False)  # the last one stays
+    assert prep.detect_settings()["detectors"] == ["DINO-EEG"]
+    path = prep._detect_path()
+    path.write_text(json.dumps(dict(auto=False, detector="DINO-EEG", source="final")), encoding="utf-8")  # (a work folder of before: one model)
+    assert PrepBackend(GroupSession(project, jobs=1)).detect_settings() == dict(auto=False, detectors=["DINO-EEG"], source="final")

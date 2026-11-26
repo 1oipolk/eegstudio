@@ -73,7 +73,7 @@ class PrepBackend(QObject):
 
     # ------------------------------------------------------------------ S8: the automatic detection (a setting of the work folder)
     detectChanged = pyqtSignal()  # the model / its input changed here: the labelling page follows
-    DETECT_DEFAULTS = dict(auto=True, detector="EventNet", source="raw")
+    DETECT_DEFAULTS = dict(auto=True, detectors=["EventNet"], source="raw")
     DETECT_SOURCES = {"raw": "原始＋模型自己的预处理（推荐）", "final": "最终信号 S7"}
 
     def _detect_path(self):
@@ -81,15 +81,21 @@ class PrepBackend(QObject):
         return None if d is None else Path(d) / "detect.json"
 
     def detect_settings(self) -> dict:
-        """S8: ``auto`` (scan every record after a run), ``detector`` (EventNet | DINO-EEG), ``source`` ("raw": the record with the first-round masks, each model
-        doing its own preprocessing, the default | "final": the final signal S7 with the final masks)."""
+        """S8: ``auto`` (scan every record after a run), ``detectors`` (the models it runs, one or several of EventNet | DINO-EEG), ``source`` ("raw": the record with the
+        first-round masks, each model doing its own preprocessing, the default | "final": the final signal S7 with the final masks). A file of before there were several
+        models has ``detector``: that one model."""
+        from ..detectors import registry
         p = self._detect_path()
         out = dict(self.DETECT_DEFAULTS)
         try:
             if p is not None and p.exists():
-                out.update({k: v for k, v in json.loads(p.read_text(encoding="utf-8")).items() if k in out})
+                d = json.loads(p.read_text(encoding="utf-8"))
+                out.update({k: v for k, v in d.items() if k in out})
+                if "detectors" not in d and d.get("detector"):
+                    out["detectors"] = [d["detector"]]
         except (OSError, ValueError):
             pass
+        out["detectors"] = [n for n in registry.NAMES if n in out["detectors"]] or list(self.DETECT_DEFAULTS["detectors"])
         return out
 
     def _save_detect(self, **kw) -> None:
@@ -117,22 +123,38 @@ class PrepBackend(QObject):
     def detect(self):
         d = self.detect_settings()
         from ..detectors import registry
+        problem = ""
         try:
-            problem = registry.final_problem(d["detector"], self.session.final_rows())  # (a bipolar table: the final signal is pairs)
+            rows = self.session.final_rows()
+            problem = next((f"{n}：{p}" if len(d["detectors"]) > 1 else p for n in d["detectors"] for p in [registry.final_problem(n, rows)] if p), "")  # (a bipolar table: the final signal is pairs)
         except Exception:  # pragma: no cover - defensive (a getter's data path)
             problem = ""
-        return dict(d, finalProblem=problem, detectors=list(registry.NAMES), detectorTexts=registry.display_names(), sources=[dict(id=k, name=v) for k, v in self.DETECT_SOURCES.items()],
-                    detectorIndex=list(registry.NAMES).index(d["detector"]) if d["detector"] in registry.NAMES else 0, sourceIndex=list(self.DETECT_SOURCES).index(d["source"])
-                    if d["source"] in self.DETECT_SOURCES else 0)
+        return dict(d, finalProblem=problem, names=list(registry.NAMES), texts=registry.display_names(), sources=[dict(id=k, name=v) for k, v in self.DETECT_SOURCES.items()],
+                    sourceIndex=list(self.DETECT_SOURCES).index(d["source"]) if d["source"] in self.DETECT_SOURCES else 0)
 
     @pyqtSlot(str, str)
     def setDetectOption(self, key, value):
-        """The S8 card: "detector" or "source"."""
+        """The S8 card: "source", or "detector" (that one model only)."""
         from ..detectors import registry
-        if (key == "detector" and value in registry.NAMES) or (key == "source" and value in self.DETECT_SOURCES):
-            if self.detect_settings().get(key) != value:
-                self._save_detect(**{key: value})
-                self.detectChanged.emit()
+        if key == "detector" and value in registry.NAMES:
+            self.set_detectors([value])
+        elif key == "source" and value in self.DETECT_SOURCES and self.detect_settings().get("source") != value:
+            self._save_detect(source=value)
+            self.detectChanged.emit()
+
+    def set_detectors(self, names: list[str]) -> None:
+        """The models S8 runs (at least one; in the order of the models)."""
+        from ..detectors import registry
+        new = [n for n in registry.NAMES if n in names]
+        if new and new != self.detect_settings()["detectors"]:
+            self._save_detect(detectors=new)
+            self.detectChanged.emit()
+
+    @pyqtSlot(str, bool)
+    def setDetectorOn(self, name, on):
+        """A check box of the S8 card: a model is run, or not (the last one cannot be switched off)."""
+        now = self.detect_settings()["detectors"]
+        self.set_detectors([n for n in now if n != name] + ([name] if on else []))
 
     @pyqtSlot()
     def scanNow(self):

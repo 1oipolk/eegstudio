@@ -399,3 +399,111 @@ def test_dragging_a_handle_of_a_segment_shows_it_moving_and_a_refusal_puts_it_ba
     assert next(l for l in viewer.vm.labels if l.id == fid).end == pytest.approx(200.05)
     lb.commitDrag()
     assert lb.store.finals()[0]["end"] == pytest.approx(200.05, abs=0.01) and lb.message == "已修改边界"  # one edit, to where the handle was let go
+
+
+# ------------------------------------------------------------------------------------------------ several models: run them all, show one at a time
+def fake_scan_of(tmp_path, name, folder_name, dets):
+    folder = tmp_path / "det" / folder_name
+    folder.mkdir(parents=True)
+    (folder / "meta.json").write_text(json.dumps(dict(key=folder_name, range=[0.0, 600.0], detector=name, version="v", weights_hash="w" + name[:1])), encoding="utf-8")
+    (folder / "chunk_0000.json").write_text(json.dumps(dict(range=[0, 600], detections=[d.to_json() for d in dets])), encoding="utf-8")
+    (folder / "done.json").write_text(json.dumps(dict(done=True)), encoding="utf-8")
+    return folder
+
+
+def two_models(tmp_path, monkeypatch, fail=()):
+    from eegstudio.detectors import registry
+    eventnet = fake_scan_of(tmp_path, "EventNet", "eventnet_x", [Detection(200.0, 230.0, 0.9), Detection(300.0, 330.0, 0.5)])
+    dino = fake_scan_of(tmp_path, "DINO-EEG", "dino-eeg_x", [Detection(205.0, 240.0, 0.8, ("Fp1-F3",)), Detection(400.0, 420.0, 0.4, ("Fp1-F3",)), Detection(450.0, 460.0, 0.35, ())])
+    folders = {"EventNet": eventnet, "DINO-EEG": dino}
+    ran = []
+
+    def run_job(job, progress=None, cancelled=None, python=None):
+        ran.append(job["detector"])
+        if job["detector"] in fail:
+            raise RuntimeError("no GPU")
+        progress and progress(0.5, "rec（1/1）")
+        return dict(results=[dict(id=r["id"], folder=str(folders[job["detector"]])) for r in job["records"]], failed=[])
+
+    monkeypatch.setattr(registry, "run_job", run_job)
+    monkeypatch.setattr(registry, "available", lambda name: (True, ""))
+    return ran
+
+
+def wait_scan(lb, seconds=30):
+    import time
+    t = time.time()
+    while lb.scanning and time.time() - t < seconds:
+        QCoreApplication.processEvents()
+        time.sleep(0.01)
+    QCoreApplication.processEvents()
+    assert not lb.scanning
+
+
+def test_several_models_are_run_one_after_the_other_and_one_is_shown(tmp_path, monkeypatch):
+    ran = two_models(tmp_path, monkeypatch)
+    lb, viewer = make(tmp_path)
+    assert list(lb.runDetectors) == ["EventNet"] and list(lb.scannedDetectors) == []
+    lb.setRunDetector("DINO-EEG", True)
+    assert list(lb.runDetectors) == ["EventNet", "DINO-EEG"]
+    lb.setRunDetector("EventNet", False)
+    lb.setRunDetector("DINO-EEG", False)  # the last one stays ticked
+    assert list(lb.runDetectors) == ["DINO-EEG"]
+    lb.setRunDetector("EventNet", True)
+    lb.startScan("all")
+    assert lb.scanning
+    wait_scan(lb)
+    assert ran == ["EventNet", "DINO-EEG"] and list(lb.scannedDetectors) == ["EventNet", "DINO-EEG"]
+    assert lb.detector == "DINO-EEG" and "EventNet" in lb.message and "DINO-EEG" in lb.message  # (the model shown stayed what it was when the other was unticked, a model that is run)
+    # one at a time: the shown model's labels, at its own threshold
+    lb.setDetector("EventNet")
+    assert lb.threshold == 0.44 and {c.meta["detector"] for c in lb.store.model_candidates} == {"EventNet"}
+    assert [round(c.score, 1) for c in lb.store.model_candidates] == [0.9, 0.5]
+    lb.setDetector("DINO-EEG")
+    assert lb.threshold == 0.37 and lb.minChannels == 1 and {c.meta["detector"] for c in lb.store.model_candidates} == {"DINO-EEG"}
+    assert [round(c.score, 2) for c in lb.store.model_candidates] == [0.8, 0.4]  # (the third has no supporting channel: not at minimum 1)
+    assert {l.text.split()[0] for l in viewer.vm.labels if l.track == "model"} == {"DINO-EEG"}  # the waveform shows the shown model only
+    lb.setThreshold(0.6)
+    assert [round(c.score, 1) for c in lb.store.model_candidates] == [0.8]
+    lb.setDetector("EventNet")  # each model keeps its own threshold
+    assert lb.threshold == 0.44
+    lb.setDetector("DINO-EEG")
+    assert lb.threshold == 0.6
+    assert [d["name"] for d in lb.scanSummary] == ["EventNet", "DINO-EEG"] and [d["shown"] for d in lb.scanSummary] == [False, True]
+    assert "EventNet" in lb.scanInfo  # (the other model is mentioned)
+
+
+def test_the_scans_the_thresholds_and_the_model_shown_come_back_and_the_export_has_every_model(tmp_path, monkeypatch):
+    two_models(tmp_path, monkeypatch)
+    lb, _ = make(tmp_path)
+    lb.setRunDetector("DINO-EEG", True)
+    lb.startScan("all")
+    wait_scan(lb)
+    lb.setDetector("DINO-EEG")
+    lb.setThreshold(0.6)
+    lb.setDetector("EventNet")
+    lb.setThreshold(0.7)
+    lb.setDetector("DINO-EEG")  # (the pointer is written when the shown model changes)
+    again, _ = make(tmp_path)
+    assert list(again.scannedDetectors) == ["EventNet", "DINO-EEG"] and again.detector == "DINO-EEG" and again.threshold == 0.6
+    again.setDetector("EventNet")
+    assert again.threshold == 0.7 and [round(c.score, 1) for c in again.store.model_candidates] == [0.9]
+    from eegstudio.export import model_labels
+    got = model_labels(lb.store, tmp_path / "det")
+    assert sorted((m["detector"], round(m["score"], 1), m["threshold"]) for m in got) == [("DINO-EEG", 0.8, 0.6), ("EventNet", 0.9, 0.7)]
+    # a pointer written before there were several models: one scan, its threshold
+    (tmp_path / "det" / "last_scan.json").write_text(json.dumps(dict(folder=str(tmp_path / "det" / "eventnet_x"), threshold=0.44, min_channels=0, source="raw")), encoding="utf-8")
+    old, _ = make(tmp_path)
+    assert list(old.scannedDetectors) == ["EventNet"] and old.detector == "EventNet" and len(old.store.model_candidates) == 2
+    assert [m["detector"] for m in model_labels(old.store, tmp_path / "det")] == ["EventNet", "EventNet"]
+
+
+def test_a_model_that_fails_does_not_take_the_others_with_it(tmp_path, monkeypatch):
+    ran = two_models(tmp_path, monkeypatch, fail=("EventNet",))
+    lb, _ = make(tmp_path)
+    lb.setRunDetector("DINO-EEG", True)
+    lb.startScan("all")
+    wait_scan(lb)
+    assert ran == ["EventNet", "DINO-EEG"] and list(lb.scannedDetectors) == ["DINO-EEG"] and lb.detector == "DINO-EEG"  # the shown model is one that has results
+    assert "EventNet 扫描失败" in lb.message and "no GPU" in lb.message and "DINO-EEG" in lb.message
+    assert len(lb.store.model_candidates) == 2

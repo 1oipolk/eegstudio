@@ -610,7 +610,7 @@ Rectangle {
                                             Text { visible: labels.doctorReferences.length === 0; anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: "没有医生的发作起止标记" } } }
                                     Rectangle { width: 1; height: parent.height; color: "#c9d3db" }
                                     Column { width: (parent.width - 5) / 2; height: parent.height; spacing: 1
-                                        Text { font.pixelSize: 11; font.bold: true; color: "#6b4a99"; text: "模型（参考，" + labels.modelReferences.length + "）" }
+                                        Text { font.pixelSize: 11; font.bold: true; color: "#6b4a99"; text: "模型 " + labels.detector + "（参考，" + labels.modelReferences.length + "）" }
                                         KeepListView { id: modelRefView; objectName: "modelRefView"; width: parent.width; height: parent.height - 18; source: function () { return labels.modelReferences }
                                             ScrollBar.vertical: ScrollBar { }
                                             delegate: Rectangle { objectName: "ref_" + modelData.id; width: modelRefView.width; height: 34; color: modelData.selected ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "#eef2f5"
@@ -657,8 +657,19 @@ Rectangle {
                                 // the model (collapsed)
                                 CB { objectName: "autoToggle"; width: parent.width; text: (judgeCol.showAuto ? "▾ " : "▸ ") + "自动判别（模型）" + (labels.scanning ? " · " + Math.round(labels.scanProgress * 100) + " %" : ""); onClicked: judgeCol.showAuto = !judgeCol.showAuto }
                                 Column { visible: judgeCol.showAuto; width: parent.width; spacing: 4
+                                    // which models are run (several can be ticked; the same setting as on the preprocessing page) and which one is SHOWN (one at a time)
                                     Flow { width: parent.width; spacing: 4
-                                        CC { objectName: "detectorBox"; implicitWidth: 110; model: labels.detectorTexts; currentIndex: Math.max(0, labels.detectorNames.indexOf(labels.detector)); onActivated: (i) => labels.setDetector(labels.detectorNames[i]) }
+                                        CL { text: "运行"; anchors.verticalCenter: parent.verticalCenter }
+                                        Repeater { model: labels.detectorNames
+                                            CK { objectName: "runBox_" + modelData; text: labels.detectorTexts[index]; checked: labels.runDetectors.indexOf(modelData) >= 0
+                                                onToggled: { labels.setRunDetector(modelData, checked); checked = Qt.binding(function() { return labels.runDetectors.indexOf(modelData) >= 0 }) } } } }
+                                    Flow { width: parent.width; spacing: 4
+                                        CL { text: "显示"; anchors.verticalCenter: parent.verticalCenter }
+                                        Repeater { model: labels.detectorNames
+                                            Chip { objectName: "showModel_" + modelData; text: modelData; enabled: labels.scannedDetectors.indexOf(modelData) >= 0; checked: labels.detector === modelData
+                                                ToolTip.visible: hovered; ToolTip.delay: 500; ToolTip.text: enabled ? "波形上、模型栏、概率曲线和阈值都按这个模型" : "这个模型还没有扫描结果：勾上“运行”再点“全段判别”"
+                                                onClicked: { labels.setDetector(modelData); checked = Qt.binding(function() { return labels.detector === modelData }) } } } }
+                                    Flow { width: parent.width; spacing: 4
                                         CC { objectName: "sourceBox"; implicitWidth: 200; model: ["原始＋模型自己的预处理（推荐）", "最终信号 S7"]; currentIndex: labels.source === "final" ? 1 : 0
                                             onActivated: (i) => labels.setSource(i === 1 ? "final" : "raw") }
                                         CB { objectName: "scanAll"; text: labels.recordCount > 1 ? "全段判别（" + labels.recordCount + " 个记录）" : "全段判别"; enabled: !labels.scanning; onClicked: labels.startScan("all") }
@@ -682,7 +693,7 @@ Rectangle {
                                                 CL { text: "置信阈值"; anchors.verticalCenter: parent.verticalCenter }
                                                 Slider { id: autoThr; width: 110; from: 0.5; to: 1.0; value: labels.auto.threshold ? labels.auto.threshold : 0.9; stepSize: 0.01 }
                                                 CL { text: autoThr.value.toFixed(2); anchors.verticalCenter: parent.verticalCenter } }
-                                            Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#8a5a00"; text: "开启后，分数≥阈值且至少 3 个通道支持的模型事件直接成为人工（最终）栏里的一段，带“⚙ 模型自动”，随时可以改或删。" } } } }
+                                            Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#8a5a00"; text: "开启后，显示的那个模型的、分数≥阈值且至少 3 个通道支持的事件直接成为人工（最终）栏里的一段，带“⚙ 模型自动”，随时可以改或删。" } } } }
                                 // the audit log (collapsed)
                                 CB { objectName: "auditToggle"; width: parent.width; text: (judgeCol.showAudit ? "▾ " : "▸ ") + "审计日志（最近 " + labels.audit.length + " 条）"; onClicked: judgeCol.showAudit = !judgeCol.showAudit }
                                 Column { visible: judgeCol.showAudit; width: parent.width; spacing: 1

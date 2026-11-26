@@ -43,11 +43,13 @@ Rectangle {
         Rectangle { objectName: "s8Card"; Layout.fillWidth: true; Layout.preferredHeight: 34; color: "#e8eef6"; border.color: "#c9d3db"
             Row { x: 10; anchors.verticalCenter: parent.verticalCenter; spacing: 8
                 Text { anchors.verticalCenter: parent.verticalCenter; text: "⑧ 自动判别（S8）"; font.pixelSize: 13; font.bold: true; color: "#243746" }
-                Text { anchors.verticalCenter: parent.verticalCenter; text: "模型"; font.pixelSize: 12; color: "#41546a" }
-                ComboBox { objectName: "s8Detector"; implicitWidth: 150; implicitHeight: 26; font.pixelSize: 12; model: prep.detect.detectorTexts; currentIndex: prep.detect.detectorIndex
-                    onActivated: (i) => prep.setDetectOption("detector", prep.detect.detectors[i]) }
+                Text { anchors.verticalCenter: parent.verticalCenter; text: "模型（可多选）"; font.pixelSize: 12; color: "#41546a" }
+                Repeater { model: prep.detect.names
+                    CheckBox { objectName: "s8Detector_" + modelData; text: prep.detect.texts[index]; font.pixelSize: 12; implicitHeight: 26; topPadding: 0; bottomPadding: 0; checked: prep.detect.detectors.indexOf(modelData) >= 0
+                        ToolTip.visible: hovered; ToolTip.delay: 500; ToolTip.text: "勾几个就依次运行几个模型；至少留一个。结果都会保存，在“判读”页的“自动判别”里选显示哪一个（同一时间只显示一个）。"
+                        onToggled: { prep.setDetectorOn(modelData, checked); checked = Qt.binding(function() { return prep.detect.detectors.indexOf(modelData) >= 0 }) } } }
                 Text { anchors.verticalCenter: parent.verticalCenter; text: "在哪个信号上"; font.pixelSize: 12; color: "#41546a" }
-                ComboBox { objectName: "s8Source"; implicitWidth: 230; implicitHeight: 26; font.pixelSize: 12; model: prep.detect.sources; textRole: "name"; currentIndex: prep.detect.sourceIndex
+                ComboBox { objectName: "s8Source"; implicitWidth: 190; implicitHeight: 26; font.pixelSize: 12; model: prep.detect.sources; textRole: "name"; currentIndex: prep.detect.sourceIndex
                     ToolTip.visible: hovered; ToolTip.delay: 500
                     ToolTip.text: "原始：读原始信号（第一轮坏段置空），由模型按它训练时的方式自己预处理（EventNet：共平均、256 Hz、不滤波；DINO-EEG：陷波、0.1–70 Hz、200 Hz、双极）——推荐。最终 S7：读处理后的最终信号（已 0.5–40 Hz 等），可能和模型训练的输入不一样。"
                     onActivated: (i) => prep.setDetectOption("source", prep.detect.sources[i].id) }
@@ -59,7 +61,7 @@ Rectangle {
                     ToolTip.text: "独立于处理运行：原始信号直接判别（尚未做质量检测时不置空坏段）；选“最终 S7”时需要先处理过。" }
                 Text { visible: prep.detect.source === "final" && prep.detect.finalProblem !== ""; objectName: "s8FinalProblem"; anchors.verticalCenter: parent.verticalCenter
                     text: "⚠ " + prep.detect.finalProblem; font.pixelSize: 11; color: "#a1243a"; elide: Text.ElideRight; width: 420 }
-                Text { visible: !(prep.detect.source === "final" && prep.detect.finalProblem !== ""); anchors.verticalCenter: parent.verticalCenter; text: labels.scanInfo; font.pixelSize: 11; color: "#6b7a89"; elide: Text.ElideRight; width: 300 } } }
+                Text { visible: !(prep.detect.source === "final" && prep.detect.finalProblem !== ""); anchors.verticalCenter: parent.verticalCenter; text: labels.scanInfo; font.pixelSize: 11; color: "#6b7a89"; elide: Text.ElideRight; width: 200 } } }
         // the detector's progress (it runs after the processing, or when asked)
         Rectangle { objectName: "prepScanBar"; Layout.fillWidth: true; Layout.preferredHeight: labels.scanning ? 22 : 0; visible: labels.scanning; color: "#eef2f8"
             Rectangle { width: parent.width * labels.scanProgress; height: parent.height; color: "#cfe0f2" }

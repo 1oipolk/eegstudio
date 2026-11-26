@@ -118,9 +118,12 @@ class LabelBackend(QObject):
         self._scanning, self._progress, self._scan_label = False, 0.0, ""
         self._job_records: list[str] = []
         self._all_filter = "全部"
-        self._detector = "EventNet"
-        self._threshold, self._min_channels = registry.defaults(self._detector)
-        self._scans: dict = {}  # record id -> ScanResult
+        self._run = ["EventNet"]  # the models S8 runs (several can be ticked; the setting is shared with the preprocessing page)
+        self._detector = "EventNet"  # the model whose results are SHOWN (one at a time: the labels on the waveform, the model column, the probability curve, the threshold)
+        self._params = {n: registry.defaults(n) for n in registry.NAMES}  # per model: (threshold, minimum channels)
+        self._all_scans: dict[str, dict] = {}  # model -> {record id -> ScanResult}
+        self._queue: list[tuple[str, dict]] = []  # the models still to run in this scan (one worker process each: the model is loaded once per model)
+        self._job_detector, self._jobs_done, self._jobs_total, self._job_errors = "", 0, 0, []
         self._scan_source = "raw"  # the input of the scans that are shown
         self._dets: dict = {}
         self.store, self.records = self._wrap(store, record_path, record_kind, masks_path, cache_dir, records)
@@ -142,10 +145,35 @@ class LabelBackend(QObject):
         self.store, self.records = self._wrap(store, record_path, record_kind, masks_path, cache_dir, records)
         self.store.operator = operator
         self._selected, self._line, self._message = "", "", ""
-        self._scans = {}
+        self._all_scans = {}
         self._restore_scan()
         self._refresh()
         self.changed.emit()
+
+    @property
+    def _scans(self) -> dict:
+        """The scans of the model that is shown (record id -> ScanResult)."""
+        return self._all_scans.setdefault(self._detector, {})
+
+    @_scans.setter
+    def _scans(self, value: dict) -> None:
+        self._all_scans[self._detector] = value
+
+    @property
+    def _threshold(self) -> float:
+        return self._params[self._detector][0]
+
+    @_threshold.setter
+    def _threshold(self, v) -> None:
+        self._params[self._detector] = (float(v), self._params[self._detector][1])
+
+    @property
+    def _min_channels(self) -> int:
+        return self._params[self._detector][1]
+
+    @_min_channels.setter
+    def _min_channels(self, v) -> None:
+        self._params[self._detector] = (self._params[self._detector][0], int(v))
 
     @property
     def cache_dir(self) -> Path:
@@ -348,7 +376,7 @@ class LabelBackend(QObject):
     def _sync_prob(self) -> None:
         """The detection probability (and the threshold line) the viewer can show: the scans of the records on the timeline; hidden in blind mode, like the model's labels."""
         vm, sig = self.viewer.vm, self.viewer.stateChanged
-        key = (self.store.blind, tuple((rid, id(res)) for rid, res in self._scans.items()), vm.timeline.segments and tuple((s.id, s.offset) for s in vm.timeline.segments))
+        key = (self.store.blind, self._detector, tuple((rid, id(res)) for rid, res in self._scans.items()), vm.timeline.segments and tuple((s.id, s.offset) for s in vm.timeline.segments))
         if key != getattr(self, "_prob_key", None):
             self._prob_key = key
             curve = None
@@ -544,24 +572,42 @@ class LabelBackend(QObject):
 
     @pyqtProperty(str, notify=changed)
     def detector(self):
+        """The model whose results are shown."""
         return self._detector
+
+    @pyqtProperty("QStringList", notify=changed)
+    def runDetectors(self):
+        """The models S8 runs."""
+        return list(self._run)
+
+    @pyqtProperty("QStringList", notify=changed)
+    def scannedDetectors(self):
+        """The models that have a scan to show (in the order of the models)."""
+        return [n for n in registry.NAMES if self._all_scans.get(n)]
+
+    @pyqtProperty("QVariantList", notify=changed)
+    def scanSummary(self):
+        """One entry per model that has been scanned: name, text, how many records, the raw detections, and whether it is the one shown."""
+        return [dict(name=n, records=len(s), raw=sum(len(x.detections) for x in s.values()), shown=n == self._detector) for n, s in ((n, self._all_scans.get(n)) for n in registry.NAMES) if s]
 
     @pyqtProperty(str, notify=changed)
     def scanInfo(self):
+        others = [f"{n} {len(s)}/{len(self.records)} 个记录" for n, s in self._all_scans.items() if n != self._detector and s]
+        extra = f"（另有 {'、'.join(others)}）" if others else ""
         if not self._scans:
-            return "还没有模型扫描结果"
+            return ("显示的 " + self._detector + " 还没有扫描结果" + extra) if others else "还没有模型扫描结果"
         n = len(self.records)
         raw = sum(len(s.detections) for s in self._scans.values())
         name = next(iter(self._scans.values())).meta.get("detector", self._detector)
         if n == 1:
             res = next(iter(self._scans.values()))
             span = f" · 范围 {self._clock(res.meta['range'][0])}–{self._clock(res.meta['range'][1])}" if res.meta.get("range") else ""
-            return f"{name}（输入：{SOURCES.get(self._scan_source, self._scan_source)}）{span} · 原始检测 {raw} · 当前事件 {len(self.store.model_candidates)}"
-        return f"{name}（输入：{SOURCES.get(self._scan_source, self._scan_source)}）· 已扫描 {len(self._scans)}/{n} 个记录 · 原始检测 {raw} · 当前事件 {len(self.store.model_candidates)}"
+            return f"{name}（输入：{SOURCES.get(self._scan_source, self._scan_source)}）{span} · 原始检测 {raw} · 当前事件 {len(self.store.model_candidates)}{extra}"
+        return f"{name}（输入：{SOURCES.get(self._scan_source, self._scan_source)}）· 已扫描 {len(self._scans)}/{n} 个记录 · 原始检测 {raw} · 当前事件 {len(self.store.model_candidates)}{extra}"
 
     @pyqtProperty(int, notify=changed)
     def scannedRecords(self):
-        return len(self._scans)
+        return len(self._scans)  # (of the model that is shown)
 
     @pyqtProperty(int, notify=changed)
     def recordCount(self):
@@ -953,17 +999,33 @@ class LabelBackend(QObject):
     # ------------------------------------------------------------------ detector scans
     @pyqtSlot(str)
     def setDetector(self, name):
-        if name in registry.NAMES:
-            self.set_scan_options(name, self._source)
+        """The model whose results are shown (one at a time). The labels on the waveform, the model column, the probability curve and the threshold follow."""
+        if name in registry.NAMES and name != self._detector:
+            self._detector = name
+            self._apply_scan(f"显示 {name} 的结果")
+            self._save_pointer()
+
+    @pyqtSlot(str, bool)
+    def setRunDetector(self, name, on):
+        """Tick or untick a model of S8 (at least one stays ticked)."""
+        if name not in registry.NAMES:
+            return
+        new = [n for n in registry.NAMES if (n in self._run and n != name) or (n == name and on)]
+        if new and new != self._run:
+            self.set_scan_options(detectors=new, source=self._source)
             self.optionsChanged.emit()
 
     _source = "raw"  # what the model reads: "raw" (the record with the first-round masks; the model's own preprocessing) | "final" (the final signal S7)
 
-    def set_scan_options(self, detector: str | None = None, source: str | None = None) -> None:
-        """The model and its input (the S8 settings of the preprocessing page)."""
-        if detector in registry.NAMES and detector != self._detector:
-            self._detector = detector
-            self._threshold, self._min_channels = registry.defaults(detector)
+    def set_scan_options(self, detector: str | None = None, source: str | None = None, detectors: list[str] | None = None) -> None:
+        """The models S8 runs and their input (the S8 settings of the preprocessing page). ``detector`` alone: that model only (and it is the one shown)."""
+        if detector in registry.NAMES:
+            detectors = [detector]
+        if detectors is not None:
+            new = [n for n in registry.NAMES if n in detectors] or list(self._run)
+            self._run = new
+            if detector in registry.NAMES or (self._detector not in new and not self._all_scans.get(self._detector)):
+                self._detector = detector if detector in registry.NAMES else new[0]  # (the model shown has to be one that is run, or one that has results)
         if source in SOURCES:
             self._source = source
         self._changed()
@@ -1005,20 +1067,29 @@ class LabelBackend(QObject):
         if not self.records:
             self._changed("没有可扫描的记录")
             return
-        if self._source == "final":  # the final signal of a bipolar run is pairs: a model that builds its own reference from electrodes cannot read it
-            from ..detectors.base import result_rows
-            for r in self.records:
-                try:
-                    rows = result_rows(json.loads((Path(r["result"]) / "fitted.json").read_text(encoding="utf-8"))) if r.get("result") else []
-                except (OSError, ValueError, KeyError):
-                    rows = []
-                problem = registry.final_problem(self._detector, rows)
+        names, skipped = [], []
+        for n in self._run:
+            ok, why = registry.available(n)
+            if not ok:
+                skipped.append(f"{n} 未安装（{why}）")
+                continue
+            if self._source == "final":  # the final signal of a bipolar run is pairs: a model that builds its own reference from electrodes cannot read it
+                from ..detectors.base import result_rows
+                problem = ""
+                for r in self.records:
+                    try:
+                        rows = result_rows(json.loads((Path(r["result"]) / "fitted.json").read_text(encoding="utf-8"))) if r.get("result") else []
+                    except (OSError, ValueError, KeyError):
+                        rows = []
+                    problem = registry.final_problem(n, rows)
+                    if problem:
+                        skipped.append(f"{n}：{r['id']}：{problem}")
+                        break
                 if problem:
-                    self._changed(f"{r['id']}：{problem}")
-                    return
-        ok, why = registry.available(self._detector)
-        if not ok:
-            self._changed(f"{self._detector} 未安装（{why}）；见技术手册第 8 章")
+                    continue
+            names.append(n)
+        if not names:
+            self._changed("；".join(skipped) + "；见技术手册第 8 章" if skipped else "没有可运行的模型")
             return
         if scope == "selection":
             sel = self.viewer.vm.selection
@@ -1032,51 +1103,37 @@ class LabelBackend(QObject):
                 return
             off = seg.offset if seg is not None else 0.0
             a, b = max(0.0, sel[0] - off - 30.0), min(seg.duration if seg is not None else self.viewer.vm.duration, sel[1] - off + 30.0)
-            job = dict(detector=self._detector, params={}, chunk_s=3600.0, records=[self._job_record(r, a, b)])
+            jobs = [(n, dict(detector=n, params={}, chunk_s=3600.0, records=[self._job_record(r, a, b)])) for n in names]
         else:
-            job = dict(detector=self._detector, params={}, chunk_s=1200.0, records=[self._job_record(r) for r in self.records])
-        self._job_records = [r["id"] for r in job["records"]]
+            jobs = [(n, dict(detector=n, params={}, chunk_s=1200.0, records=[self._job_record(r) for r in self.records])) for n in names]
         self._job_source = self._source
+        self._queue, self._jobs_done, self._jobs_total, self._job_errors = list(jobs), 0, len(jobs), list(skipped)
         self._scanning, self._progress, self._scan_label = True, 0.0, "启动检测环境…"
         self._flag["cancel"] = False
         self._message = ""
         self.changed.emit()
+        self._next_job()
+
+    def _next_job(self) -> None:
+        """Start the next model of the scan (each in its own worker process, so each model is loaded once); finish when there is none left."""
+        if not self._queue:
+            self._finish_scan()
+            return
+        self._job_detector, job = self._queue.pop(0)
+        self._job_records = [r["id"] for r in job["records"]]
+        self._scan_label = f"{self._job_detector}：启动检测环境…" if self._jobs_total > 1 else "启动检测环境…"
         self._pool.start(_Scan(job, self._sig, self._flag))
 
-    @pyqtSlot()
-    def cancelScan(self):
-        self._flag["cancel"] = True
-        self._scan_label = "正在取消…（已完成的记录和分块会保留，下次继续）"
-        self.changed.emit()
-
-    def _on_progress(self, f, label):
-        self._progress, self._scan_label = f, label
-        self.changed.emit()
-
-    def _on_scan_done(self, res):
+    def _finish_scan(self, cancelled: bool = False) -> None:
+        self._queue = []
         self._scanning = False
-        results = res.get("results") if "results" in res else [dict(id=self._job_records[0] if self._job_records else "", folder=res.get("folder"))]
-        got = 0
-        for r in results:
-            scan = load_cached(r["folder"]) if r.get("folder") else None
-            rec = next((x for x in self.records if x["id"] == r["id"]), None)
-            if scan is None or rec is None:
-                continue
-            self._scans[r["id"]] = scan
-            self._detector = scan.meta["detector"]
-            got += 1
-            self._scan_source = getattr(self, "_job_source", self._source)
-            try:
-                Path(rec["cache"]).mkdir(parents=True, exist_ok=True)
-                (Path(rec["cache"]) / "last_scan.json").write_text(json.dumps(dict(folder=str(r["folder"]), threshold=self._threshold, min_channels=self._min_channels,
-                                                                                    source=self._source)), encoding="utf-8")
-            except OSError:
-                pass
-        failed = res.get("failed") or []
-        raw = sum(len(self._scans[r["id"]].detections) for r in results if r.get("id") in self._scans)
-        note = f"；{len(failed)} 个记录失败（{'；'.join(f['id'] + ' ' + f['error'][:60] for f in failed[:3])}）" if failed else ""
-        self._apply_scan(f"扫描完成：{got} 个记录，{raw} 个原始检测{note}。拖动阈值可实时更新，不需要重算")
-        if self.store.model_auto.get("enabled"):
+        if not self._all_scans.get(self._detector):  # the model shown has nothing: show one that has
+            have = [n for n in registry.NAMES if self._all_scans.get(n)]
+            if have:
+                self._detector = have[0]
+        errors = list(self._job_errors)
+        self._apply_scan(self._scan_message + (("；" + "；".join(errors)) if errors else "") if not cancelled else "扫描已取消（已完成的记录和模型会保留，再点一次继续）")
+        if not cancelled and self.store.model_auto.get("enabled"):
             try:
                 made = self.store.apply_model_auto()
                 if made:
@@ -1085,15 +1142,51 @@ class LabelBackend(QObject):
                 self._changed(str(e))
         self.scanFinished.emit()
 
+    @pyqtSlot()
+    def cancelScan(self):
+        self._flag["cancel"] = True
+        self._scan_label = "正在取消…（已完成的记录和分块会保留，下次继续）"
+        self.changed.emit()
+
+    def _on_progress(self, f, label):
+        self._progress = (self._jobs_done + f) / max(self._jobs_total, 1)
+        self._scan_label = f"{self._job_detector}：{label}" if self._jobs_total > 1 else label
+        self.changed.emit()
+
+    _scan_message = ""
+
+    def _on_scan_done(self, res):
+        name = self._job_detector or self._detector
+        results = res.get("results") if "results" in res else [dict(id=self._job_records[0] if self._job_records else "", folder=res.get("folder"))]
+        got, raw = 0, 0
+        for r in results:
+            scan = load_cached(r["folder"]) if r.get("folder") else None
+            rec = next((x for x in self.records if x["id"] == r["id"]), None)
+            if scan is None or rec is None:
+                continue
+            self._all_scans.setdefault(name, {})[r["id"]] = scan
+            got += 1
+            raw += len(scan.detections)
+            self._scan_source = getattr(self, "_job_source", self._source)
+        failed = res.get("failed") or []
+        note = f"（{len(failed)} 个记录失败：{'；'.join(f['id'] + ' ' + f['error'][:60] for f in failed[:3])}）" if failed else ""
+        done = f"{name}：{got} 个记录，{raw} 个原始检测{note}"
+        self._scan_message = (self._scan_message + "；" if self._jobs_done else "扫描完成：") + done
+        self._jobs_done += 1
+        if not self._queue:
+            self._scan_message += "。拖动阈值可实时更新，不需要重算"
+        self._save_pointer()
+        self._next_job()
+
     def _on_scan_failed(self, msg):
-        self._scanning = False
-        self._changed("扫描失败：" + msg)
-        self.scanFinished.emit()
+        name = self._job_detector or self._detector
+        self._job_errors.append(f"{name} 扫描失败：{msg}")
+        self._jobs_done += 1
+        self._scan_message = self._scan_message or "扫描完成："
+        self._next_job()
 
     def _on_scan_cancelled(self):
-        self._scanning = False
-        self._changed("扫描已取消（已完成的记录会保留，再点一次继续）")
-        self.scanFinished.emit()
+        self._finish_scan(cancelled=True)
 
     def _detector_for(self, name: str):
         if name not in self._dets:
@@ -1101,34 +1194,76 @@ class LabelBackend(QObject):
         return self._dets[name]
 
     def _apply_scan(self, message: str = "") -> None:
-        for rid, res in self._scans.items():
+        """The labels of the model that is SHOWN (its scans at its threshold); a record that this model has not scanned has none."""
+        for r in self.records:
+            res = self._scans.get(r["id"])
+            if res is None:
+                self.store.set_model_candidates(r["id"], [], {})
+                continue
             det = self._detector_for(res.meta["detector"])
             events = res.events(det, self._threshold, self._min_channels)
-            self.store.set_model_candidates(rid, registry.to_candidates(det, events, self._threshold, res.meta.get("weights_hash", "")), dict(res.meta))
+            self.store.set_model_candidates(r["id"], registry.to_candidates(det, events, self._threshold, res.meta.get("weights_hash", "")), dict(res.meta))
         self._changed(message)
 
+    def _save_pointer(self) -> None:
+        """Next to each record's scans: which scan of each model, the thresholds, which model is shown (read again when the work folder is opened)."""
+        for rec in self.records:
+            scans = {n: str(s[rec["id"]].folder) for n, s in self._all_scans.items() if rec["id"] in s and getattr(s[rec["id"]], "folder", None)}
+            if not scans:
+                continue
+            try:
+                Path(rec["cache"]).mkdir(parents=True, exist_ok=True)
+                (Path(rec["cache"]) / "last_scan.json").write_text(json.dumps(dict(
+                    scans=scans, shown=self._detector, source=self._scan_source,
+                    params={n: dict(threshold=t, min_channels=c) for n, (t, c) in self._params.items()},
+                    # (the shown model again, as the file had it before there were several: what an older reader and the export of one model look for)
+                    folder=scans.get(self._detector, next(iter(scans.values()))), threshold=self._threshold, min_channels=self._min_channels)), encoding="utf-8")
+            except OSError:
+                pass
+
     def _restore_scan(self) -> None:
+        shown, source = "", "raw"
         for r in self.records:
             p = Path(r["cache"]) / "last_scan.json"
             try:
-                if p.exists():
-                    d = json.loads(p.read_text(encoding="utf-8"))
-                    scan = load_cached(d["folder"])
+                if not p.exists():
+                    continue
+                d = json.loads(p.read_text(encoding="utf-8"))
+                scans = d.get("scans") or ({"": d["folder"]} if d.get("folder") else {})
+                for n, folder in scans.items():
+                    scan = load_cached(folder)
                     if scan:
-                        self._scans[r["id"]] = scan
-                        self._detector = scan.meta["detector"]
-                        self._threshold, self._min_channels = d.get("threshold", self._threshold), d.get("min_channels", 0)
-                        self._scan_source = d.get("source", "raw")
+                        name = scan.meta["detector"]
+                        self._all_scans.setdefault(name, {})[r["id"]] = scan
+                        if name in registry.NAMES:
+                            shown = shown or d.get("shown") or name
+                for n, v in (d.get("params") or {}).items():
+                    if n in self._params:
+                        self._params[n] = (float(v.get("threshold", self._params[n][0])), int(v.get("min_channels", self._params[n][1])))
+                if not d.get("params") and d.get("folder"):  # a pointer of before there were several models: its threshold belongs to the model of its scan
+                    scan = load_cached(d["folder"])
+                    if scan and scan.meta["detector"] in self._params:
+                        self._params[scan.meta["detector"]] = (float(d.get("threshold", self._params[scan.meta["detector"]][0])), int(d.get("min_channels", 0)))
+                source = d.get("source", source)
             except Exception:  # a damaged pointer must not stop the application
                 continue
-        if self._scans:
+        self._scan_source = source
+        have = [n for n in registry.NAMES if self._all_scans.get(n)]
+        if have:
+            self._detector = shown if shown in have else have[0]
+            self._run = [n for n in registry.NAMES if n in self._run or n in have] or self._run
             try:
-                for rid, scan in self._scans.items():
-                    det = self._detector_for(scan.meta["detector"])
-                    self.store.set_model_candidates(rid, registry.to_candidates(det, scan.events(det, self._threshold, self._min_channels), self._threshold, scan.meta.get("weights_hash", "")),
-                                                    dict(scan.meta))
+                self._apply_scan_quiet()
             except Exception:
-                self._scans = {}
+                self._all_scans = {}
+
+    def _apply_scan_quiet(self) -> None:
+        for r in self.records:
+            res = self._scans.get(r["id"])
+            if res is not None:
+                det = self._detector_for(res.meta["detector"])
+                self.store.set_model_candidates(r["id"], registry.to_candidates(det, res.events(det, self._threshold, self._min_channels), self._threshold, res.meta.get("weights_hash", "")),
+                                                dict(res.meta))
 
     def wait_idle(self, timeout_ms: int = 600000) -> bool:
         return self._pool.waitForDone(timeout_ms)
