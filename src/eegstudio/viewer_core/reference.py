@@ -14,15 +14,17 @@ a signal that already consists of pairs can be neither re-averaged nor paired ag
 from __future__ import annotations
 
 SYSTEM, AVERAGE, ROBUST, BIPOLAR = "system", "average", "robust", "bipolar"
-KINDS = (SYSTEM, AVERAGE, ROBUST, BIPOLAR)
+SEEG = "seeg"  # the sEEG branch: the reference is part of its processing (seeg/montage.py), the display does not re-reference
+KINDS = (SYSTEM, AVERAGE, ROBUST, BIPOLAR, SEEG)
 
 ALLOWED = {
     SYSTEM: ("as_recorded", "average", "bipolar", "ica", "ica_clean"),
     AVERAGE: ("as_recorded", "bipolar", "ica", "ica_clean"),
     ROBUST: ("as_recorded", "bipolar", "ica", "ica_clean"),
     BIPOLAR: ("as_recorded", "ica", "ica_clean"),
+    SEEG: ("as_recorded",),
 }
-NAMES = {SYSTEM: "系统参考", AVERAGE: "平均参考", ROBUST: "稳健平均参考", BIPOLAR: "双极（行是电极对）"}
+NAMES = {SYSTEM: "系统参考", AVERAGE: "平均参考", ROBUST: "稳健平均参考", BIPOLAR: "双极（行是电极对）", SEEG: "sEEG（参考已在处理里做好）"}
 MONTAGE_NAMES = {"as_recorded": "原样", "average": "平均参考", "bipolar": "双极（双香蕉）", "ica": "ICA 成分", "ica_clean": "ICA 去除后"}
 
 

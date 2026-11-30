@@ -275,6 +275,10 @@ def process_record(record: SeegRecord, params: ProcessParams, left_out: set[str]
     (part / "result.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
     (part / "done.json").write_text(json.dumps(dict(done=True)), encoding="utf-8")
     if out_dir.exists():
-        shutil.rmtree(out_dir)
+        try:
+            shutil.rmtree(out_dir)
+        except PermissionError as e:  # (Windows: a viewer that still maps the old result)
+            shutil.rmtree(part, ignore_errors=True)
+            raise RuntimeError("旧的处理结果还被打开着（查看器占用），先放开它再重新处理") from e
     os.replace(part, out_dir)
     return res
