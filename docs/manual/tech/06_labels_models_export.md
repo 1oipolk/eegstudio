@@ -11,10 +11,10 @@
 `labels/store.py` 开头的文档字符串（`src/eegstudio/labels/store.py:3-11`）列出了存储层强制执行的规则，后面各节都是围绕这些规则实现的：
 
 - **最终事件只有两个来源**：一是人的决定（`decision_source = "human"`）；二是项目里显式开启的模型自动判别（`decision_source = "model_auto"`，并带出处）。医生标签、规则候选和模型候选不会因为保存、浏览或拖动阈值而变成最终事件。
-- **每一步都要操作者姓名**，并追加写入审计日志，包括时间、操作者、动作、前后值，以及做这一步时模型轨道是否可见（`src/eegstudio/labels/store.py:138-141`、`:394-412`）。
-- **每一步都能撤销和重做**，重启后撤销栈和重做栈从审计日志重建（`src/eegstudio/labels/store.py:78-100`）。
-- **一段标签不能跨采集中断**；手动配对时，已经属于某个最终事件的标签会被拒绝；已接受区间内部的医生标签显示为“被覆盖”（covered），区间撤销后恢复（`src/eegstudio/labels/store.py:152-162`、`:363-368`、`:628-651`）。
-- **“没有标签”不等于“没有发作”**：只有人标记了“审阅完成”，`seizure_status` 才可能是 `none`（`src/eegstudio/labels/store.py:754-760`）。
+- **每一步都要操作者姓名**，并追加写入审计日志，包括时间、操作者、动作、前后值，以及做这一步时模型轨道是否可见（`src/eegstudio/labels/store.py:141-144`、`:397-415`）。
+- **每一步都能撤销和重做**，重启后撤销栈和重做栈从审计日志重建（`src/eegstudio/labels/store.py:81-103`）。
+- **一段标签不能跨采集中断**；手动配对时，已经属于某个最终事件的标签会被拒绝；已接受区间内部的医生标签显示为“被覆盖”（covered），区间撤销后恢复（`src/eegstudio/labels/store.py:155-165`、`:366-371`、`:642-665`）。
+- **“没有标签”不等于“没有发作”**：只有人标记了“审阅完成”，`seizure_status` 才可能是 `none`（`src/eegstudio/labels/store.py:768-774`）。
 
 规划依据见 `D:\Projects\Motion\Epilepsy\prep\PLAN_REFACTOR.md` 第 6 节（6.1 最终标签的来源、6.2 医生标签的自动识别）。实现过程和真实数据上的检查记录在 `docs/p6_p7_findings.md`、`docs/p9_findings.md`、`docs/p15_findings.md`、`docs/p16_findings.md`、`docs/p18_findings.md`。
 
@@ -22,8 +22,8 @@
 
 | 对象 | 来源 | 是否可编辑 | 存放位置 |
 |---|---|---|---|
-| 医生候选（`track="doctor"`） | 医生 LOG 行经规则产生（`labels/rules.py`） | 只读；规则或 LOG 变了就重新计算 | 不存盘，每次打开时从 LOG 和 `rules` 重算（`src/eegstudio/labels/store.py:165-168`） |
-| 模型候选（`track="model"`） | 检测器的事件，按当前阈值过滤（`detectors/registry.py:79-85`） | 只读 | 不存在 `labels.json` 里，只在内存中（`src/eegstudio/labels/store.py:340-342`）；来源是检测缓存 |
+| 医生候选（`track="doctor"`） | 医生 LOG 行经规则产生（`labels/rules.py`） | 只读；规则或 LOG 变了就重新计算 | 不存盘，每次打开时从 LOG 和 `rules` 重算（`src/eegstudio/labels/store.py:168-171`） |
+| 模型候选（`track="model"`） | 检测器的事件，按当前阈值过滤（`detectors/registry.py:79-85`） | 只读 | 不存在 `labels.json` 里，只在内存中（`src/eegstudio/labels/store.py:343-345`）；来源是检测缓存 |
 | 人工草稿（`track="manual"`） | 人框选或标起止得到的段 | 可编辑 | `labels.json` → `drafts` |
 | 决定（decision） | 人对某个候选的判读：`accepted` / `rejected` / `uncertain` | 通过动作修改 | `labels.json` → `decisions` |
 | 最终事件（final） | 只来自人的决定或显式开启的模型自动判别 | 可改边界、撤销、拆分、补终点 | `labels.json` → `finals` |
@@ -35,34 +35,34 @@
 | id 形式 | 生成位置 | 说明 |
 |---|---|---|
 | `doc-<10 位 sha1>` | `src/eegstudio/labels/rules.py:60-61` | 对 `角色|时间(3 位小数)|原文` 取 SHA-1；同一行文字在同一时刻的 id 稳定，所以医生竖线和候选能共用同一个 id |
-| `man-0001` … | `src/eegstudio/labels/store.py:453-454`、`:494-495` | 计数器 `counters.draft` |
-| `fin-0001` … | `src/eegstudio/labels/store.py:541-543` | 计数器 `counters.final` |
+| `man-0001` … | `src/eegstudio/labels/store.py:456-457`、`:497-498` | 计数器 `counters.draft` |
+| `fin-0001` … | `src/eegstudio/labels/store.py:544-546` | 计数器 `counters.final` |
 | `mdl-<10 位 sha1>` | `src/eegstudio/detectors/registry.py:82` | 对 `检测器名|起点取整|终点取整` 取 SHA-1；同一模型重扫得到的同一事件 id 不变，之前的决定仍然对得上 |
 | `<记录 id>|<记录内 id>` | `src/eegstudio/labels/group.py:17`、`:83-84` | `GroupLabels` 对外使用的全局 id |
 
 #### 6.1.3 文件：`labels.json`
 
-每个记录的工作目录下有一个 `labels/` 文件夹（`src/eegstudio/ui/app.py:102-107` 中的 `make_store(record, work / "labels")`），里面有 `labels.json` 和 `audit.jsonl`。`labels.json` 先写临时文件 `labels.json.tmp`，再用 `os.replace` 原子替换（`src/eegstudio/labels/store.py:73-76`）。新建时的结构见 `src/eegstudio/labels/store.py:57-59` 和 `:70`：
+每个记录的工作目录下有一个 `labels/` 文件夹（`src/eegstudio/ui/app.py:102-107` 中的 `make_store(record, work / "labels")`），里面有 `labels.json` 和 `audit.jsonl`。`labels.json` 先写临时文件 `labels.json.tmp`，再用 `os.replace` 原子替换（`src/eegstudio/labels/store.py:76-79`）。新建时的结构见 `src/eegstudio/labels/store.py:60-62` 和 `:73`：
 
 | 键 | 内容 |
 |---|---|
 | `version` | 1 |
 | `rules` | 产生医生候选所用的规则：`version`（`RULES_VERSION = 3`，`src/eegstudio/labels/rules.py:16`）、`onset_pattern`、`end_pattern`、`uncertain_pattern`、`pair_max_seconds`、`categories`（医生标记的类别表）。规则随标签一起保存，可直接在文件里修改 |
 | `drafts` | `{man-xxxx: {id, track:"manual", start, end, text, uncertain, score, channels, meta:{by, at}}}` |
-| `decisions` | `{候选 id: {verdict, final, by, at, note, model_visible, candidate}}`。`verdict` 为 `accepted` / `rejected` / `uncertain`；`final` 是接受后对应的 `fin-` id；`candidate` 是非医生候选的快照（医生候选为 `null`，可以从 LOG 重算），这样即使模型候选后来不在了，决定仍能还原它判的是什么（`src/eegstudio/labels/store.py:350-357`） |
-| `finals` | `{fin-xxxx: {id, start, end, kind, pairing, decision_source, sources, note, by, at, provenance}}`。`kind` 为 `span`/`start`/`end`；`pairing` 为 `manual`/`auto`/`unpaired`；`decision_source` 为 `human`/`model_auto`；`sources` 是来源候选的 id 列表；`provenance` 记录来源轨道和文字，模型来源还记录分数、通道、检测器名、版本、阈值、权重哈希（`src/eegstudio/labels/store.py:684-688`） |
+| `decisions` | `{候选 id: {verdict, final, by, at, note, model_visible, candidate}}`。`verdict` 为 `accepted` / `rejected` / `uncertain`；`final` 是接受后对应的 `fin-` id；`candidate` 是非医生候选的快照（医生候选为 `null`，可以从 LOG 重算），这样即使模型候选后来不在了，决定仍能还原它判的是什么（`src/eegstudio/labels/store.py:353-360`） |
+| `finals` | `{fin-xxxx: {id, start, end, kind, pairing, decision_source, sources, note, by, at, provenance}}`。`kind` 为 `span`/`start`/`end`；`pairing` 为 `manual`/`auto`/`unpaired`；`decision_source` 为 `human`/`model_auto`；`sources` 是来源候选的 id 列表；`provenance` 记录来源轨道和文字，模型来源还记录分数、通道、检测器名、版本、阈值、权重哈希（`src/eegstudio/labels/store.py:698-702`） |
 | `review` | `null`，或 `{complete:true, by, at, note}` |
 | `settings` | `blind`（盲评）和 `model_auto`，默认值是 `enabled=False, threshold=0.9, min_channels=3, detector=""`（`src/eegstudio/labels/store.py:26`） |
 | `counters` | `draft`、`final` 两个自增计数器 |
 | `view` | 显示偏好，不是判读决定，**不写审计**：`hidden_categories`（列表里隐藏的类别），`marks`（`{标记 id: {show, category}}`，见下文“标记视图层”） |
 
-时间会吸附到采样网格：`snap()` 按 `grid` 取整（`src/eegstudio/labels/store.py:143-144`），界面传入的 `grid` 是 `1/原始采样率`（`src/eegstudio/ui/app.py:107`）。`_check_span()` 要求至少给出一端，终点晚于起点，并且两端落在同一个 `coverage` 区间内（`src/eegstudio/labels/store.py:152-162`）。界面里每个记录的 `coverage` 就是整条记录（`make_store` 没有传 `coverage`），所以“不跨记录、不落在记录之间的间隔里”这条规则由 `GroupLabels` 检查（见下文）。
+时间会吸附到采样网格：`snap()` 按 `grid` 取整（`src/eegstudio/labels/store.py:146-147`），界面传入的 `grid` 是 `1/原始采样率`（`src/eegstudio/ui/app.py:107`）。`_check_span()` 要求至少给出一端，终点晚于起点，并且两端落在同一个 `coverage` 区间内（`src/eegstudio/labels/store.py:155-165`）。界面里每个记录的 `coverage` 就是整条记录（`make_store` 没有传 `coverage`），所以“不跨记录、不落在记录之间的间隔里”这条规则由 `GroupLabels` 检查（见下文）。
 
 #### 6.1.4 文件：`audit.jsonl` 与撤销／重做
 
 每个动作都经过 `_do()`：先取动作涉及对象的“前值”切片，执行动作，再取“后值”切片，然后追加一行审计、压入撤销栈、清空重做栈、保存 `labels.json`。动作新建的对象在“前值”里记为 `None`，撤销时会被删掉。
 
-`src/eegstudio/labels/store.py:394-412`
+`src/eegstudio/labels/store.py:397-415`
 
 ```
     def _do(self, action: str, args: dict, touch: dict, fn, summary: str = "") -> object:
@@ -102,9 +102,9 @@
 
 动作名：`draft_create`、`draft_edit`、`draft_delete`、`manual_add`、`manual_remove`、`accept`、`accept_model_auto`、`reject`、`uncertain`、`reset`、`revoke`、`edit_final`、`pair`、`unpair`、`complete`、`blind`、`model_auto_config`、`review_complete`、`review_clear`，另有 `undo`、`redo`、`repair`。
 
-撤销把条目的 `before` 写回状态，重做写回 `after`（`src/eegstudio/labels/store.py:414-438`）。两者本身也追加成审计行（`action="undo"/"redo"`，带 `target`）。重启时 `_load_audit()` 从头回放日志，重建两个栈：普通动作入撤销栈，`undo` 把目标移到重做栈，`redo` 移回去，`repair` 跳过。
+撤销把条目的 `before` 写回状态，重做写回 `after`（`src/eegstudio/labels/store.py:417-441`）。两者本身也追加成审计行（`action="undo"/"redo"`，带 `target`）。重启时 `_load_audit()` 从头回放日志，重建两个栈：普通动作入撤销栈，`undo` 把目标移到重做栈，`redo` 移回去，`repair` 跳过。
 
-`src/eegstudio/labels/store.py:78-100`
+`src/eegstudio/labels/store.py:81-103`
 
 ```
     def _load_audit(self) -> None:
@@ -134,13 +134,13 @@
 
 注意：标签状态本身来自 `labels.json`，审计日志只用来重建撤销／重做栈和显示历史，不会用来重算状态。
 
-**清理孤立决定（`_repair`）**。`src/eegstudio/labels/store.py:102-118`：打开标签时，如果某条 `accepted` 决定指向的最终事件已经不存在，或者某条决定挂在一个已经不存在的人工草稿（`man-`）上，就把这些决定删掉，并以操作者 `eegstudio`、动作 `repair` 写一行审计（摘要“清理 n 条没有对应标签的判读记录”）。`repair` 不进撤销栈。起因见 `docs/p18_findings.md` 第 1 节：旧版 `add_manual` 的撤销范围漏掉了它新写的决定，撤销后决定还留着，记录页因此错误地显示“有判读”。现在 `add_manual` 的 `touch` 里包含决定（`src/eegstudio/labels/store.py:507-509`）。
+**清理孤立决定（`_repair`）**。`src/eegstudio/labels/store.py:105-121`：打开标签时，如果某条 `accepted` 决定指向的最终事件已经不存在，或者某条决定挂在一个已经不存在的人工草稿（`man-`）上，就把这些决定删掉，并以操作者 `eegstudio`、动作 `repair` 写一行审计（摘要“清理 n 条没有对应标签的判读记录”）。`repair` 不进撤销栈。起因见 `docs/p18_findings.md` 第 1 节：旧版 `add_manual` 的撤销范围漏掉了它新写的决定，撤销后决定还留着，记录页因此错误地显示“有判读”。现在 `add_manual` 的 `touch` 里包含决定（`src/eegstudio/labels/store.py:510-512`）。
 
 #### 6.1.5 人工段就是最终标签：`add_manual` / `remove_manual`
 
 P16 以后，判读页只保留“加段、删段、改起止”这几种操作（`docs/p16_findings.md` 第 6 节）。`add_manual` 在一次动作里完成三件事：建草稿、建最终事件（`decision_source="human"`，`pairing="manual"`，`sources=[草稿 id]`）、写一条 `accepted` 决定。如果只给了一端，就只留下一个“未完成”的草稿，之后传 `draft=` 补上另一端即可。
 
-`src/eegstudio/labels/store.py:485-510`
+`src/eegstudio/labels/store.py:488-513`
 
 ```
     def add_manual(self, start: float | None, end: float | None, text: str = "", draft: str | None = None) -> str:
@@ -162,7 +162,7 @@ P16 以后，判读页只保留“加段、删段、改起止”这几种操作�
                 return cid, {"drafts": [cid]}
             fid = self._new_final_id()
             self.state["finals"][fid] = dict(id=fid, start=s, end=e, kind="span", pairing="manual", decision_source="human", sources=[cid], note=text, by=self.operator.strip(),
-                                             at=_now(), provenance=dict(track="manual", text=text))
+                                             at=_now(), provenance=dict(track="manual", text=text), modality=self.modality)
             self.state["decisions"][cid] = dict(verdict="accepted", final=fid, by=self.operator.strip(), at=_now(), note=text, model_visible=not self.blind,
                                                 candidate=dict(self.state["drafts"][cid], channels=[]))
             return fid, {"drafts": [cid], "finals": [fid], "decisions": [cid]}
@@ -171,7 +171,7 @@ P16 以后，判读页只保留“加段、删段、改起止”这几种操作�
         return self._do("manual_add", dict(start=s, end=e, draft=draft), touch, fn, f"人工段 {self._fmt(s)}–{self._fmt(e)}")
 ```
 
-`remove_manual`（`src/eegstudio/labels/store.py:512-533`）同样一次动作完成：传入最终事件 id，或者传入已转正草稿的 id（会换成它的最终事件），就删掉这个最终事件、它所有来源候选的决定，以及来源中的人工草稿；医生或模型来源只是回到“未判读”。传入未完成的草稿时，调用 `delete_draft`。`unfinished()`（`src/eegstudio/labels/store.py:535-538`）返回还没有成为任何最终事件来源的草稿，包括只有一端的草稿，以及旧版留下的有两端但从未接受的草稿。
+`remove_manual`（`src/eegstudio/labels/store.py:515-536`）同样一次动作完成：传入最终事件 id，或者传入已转正草稿的 id（会换成它的最终事件），就删掉这个最终事件、它所有来源候选的决定，以及来源中的人工草稿；医生或模型来源只是回到“未判读”。传入未完成的草稿时，调用 `delete_draft`。`unfinished()`（`src/eegstudio/labels/store.py:538-541`）返回还没有成为任何最终事件来源的草稿，包括只有一端的草稿，以及旧版留下的有两端但从未接受的草稿。
 
 #### 6.1.6 旧版判读操作（存储层仍支持）
 
@@ -179,19 +179,19 @@ P16 简化了界面，但下面这些操作在存储层仍然保留，旧数据�
 
 | 方法 | 规则 | 位置 |
 |---|---|---|
-| `accept(cid, start, end, note)` | 已接受过或已是某个最终事件的来源时拒绝；可改边界；`pairing` 规则：一端缺失为 `unpaired`，人工候选或无终点候选为 `manual`，其余为 `auto` | `src/eegstudio/labels/store.py:548-567` |
-| `reject` / `mark_uncertain` | 已接受的候选必须先撤销判读 | `src/eegstudio/labels/store.py:569-585` |
-| `reset` | 回到待判读；已接受的走 `revoke` | `src/eegstudio/labels/store.py:587-598` |
-| `revoke(fid)` | 删除最终事件，来源候选回到待判读，被它覆盖的医生标签重新出现 | `src/eegstudio/labels/store.py:600-611` |
-| `edit_final` | 改边界；如果原来是 `model_auto`，改成 `human`，并在出处中记 `edited_from_model_auto=True` | `src/eegstudio/labels/store.py:613-626` |
-| `pair(start_id, end_id)` | 需要一个单起点和一个单终点；任一方已有配对就拒绝；不能跨采集中断 | `src/eegstudio/labels/store.py:628-651` |
-| `unpair(fid)` | 把一个完整区间拆成显式的单起点和单终点（`pairing="unpaired"`，规则刷新后仍保持不配对） | `src/eegstudio/labels/store.py:653-670` |
-| `complete(fid, end)` | 给单起点事件补终点 | `src/eegstudio/labels/store.py:672-682` |
-| `covered_by(c)` | 候选时刻严格落在某个完整最终区间内部，且不是该区间的来源时，显示为“被覆盖” | `src/eegstudio/labels/store.py:363-368` |
+| `accept(cid, start, end, note)` | 已接受过或已是某个最终事件的来源时拒绝；可改边界；`pairing` 规则：一端缺失为 `unpaired`，人工候选或无终点候选为 `manual`，其余为 `auto` | `src/eegstudio/labels/store.py:551-570` |
+| `reject` / `mark_uncertain` | 已接受的候选必须先撤销判读 | `src/eegstudio/labels/store.py:572-588` |
+| `reset` | 回到待判读；已接受的走 `revoke` | `src/eegstudio/labels/store.py:590-601` |
+| `revoke(fid)` | 删除最终事件，来源候选回到待判读，被它覆盖的医生标签重新出现 | `src/eegstudio/labels/store.py:603-614` |
+| `edit_final` | 改边界；如果原来是 `model_auto`，改成 `human`，并在出处中记 `edited_from_model_auto=True` | `src/eegstudio/labels/store.py:616-629` |
+| `pair(start_id, end_id)` | 需要一个单起点和一个单终点；任一方已有配对就拒绝；不能跨采集中断 | `src/eegstudio/labels/store.py:642-665` |
+| `unpair(fid)` | 把一个完整区间拆成显式的单起点和单终点（`pairing="unpaired"`，规则刷新后仍保持不配对） | `src/eegstudio/labels/store.py:667-684` |
+| `complete(fid, end)` | 给单起点事件补终点 | `src/eegstudio/labels/store.py:686-696` |
+| `covered_by(c)` | 候选时刻严格落在某个完整最终区间内部，且不是该区间的来源时，显示为“被覆盖” | `src/eegstudio/labels/store.py:366-371` |
 
 #### 6.1.7 审阅完成与 `seizure_status`
 
-`src/eegstudio/labels/store.py:731-760`
+`src/eegstudio/labels/store.py:745-774`
 
 ```
     def mark_review_complete(self, note: str = "") -> None:
@@ -238,8 +238,8 @@ P16 简化了界面，但下面这些操作在存储层仍然保留，旧数据�
 
 #### 6.1.8 盲评与模型自动判别
 
-- **盲评**：`set_blind`（`src/eegstudio/labels/store.py:691-695`）是可审计的动作。打开盲评后，`all_candidates`、`auto_items`、`candidate_items` 都不再返回模型候选（`:348`、`:278-279`、`:790`）。之后每条审计和决定都记录 `model_visible`。
-- **模型自动判别**：`configure_model_auto(enabled, threshold, min_channels, detector)`（`:697-705`）。开启时阈值必须在 0.5–1.0 之间。`apply_model_auto()`（`:707-721`）只处理同时满足以下条件的模型候选：两端俱全、仍待判读、不是任何最终事件的来源、检测器名与配置一致（配置了的话）、`score ≥ threshold`、支持通道数 `≥ min_channels`。满足条件的候选通过 `accept(..., _source="model_auto")` 转为最终事件（动作名 `accept_model_auto`，`by` 记为 `model_auto`）。出处里写上阈值和最少通道数，界面上显示“模型自动”徽标，人工可以随时修改或删除。
+- **盲评**：`set_blind`（`src/eegstudio/labels/store.py:705-709`）是可审计的动作。打开盲评后，`all_candidates`、`auto_items`、`candidate_items` 都不再返回模型候选（`:351`、`:281-282`、`:804`）。之后每条审计和决定都记录 `model_visible`。
+- **模型自动判别**：`configure_model_auto(enabled, threshold, min_channels, detector)`（`:711-719`）。开启时阈值必须在 0.5–1.0 之间。`apply_model_auto()`（`:721-735`）只处理同时满足以下条件的模型候选：两端俱全、仍待判读、不是任何最终事件的来源、检测器名与配置一致（配置了的话）、`score ≥ threshold`、支持通道数 `≥ min_channels`。满足条件的候选通过 `accept(..., _source="model_auto")` 转为最终事件（动作名 `accept_model_auto`，`by` 记为 `model_auto`）。出处里写上阈值和最少通道数，界面上显示“模型自动”徽标，人工可以随时修改或删除。
 - 界面开启自动判别时（`src/eegstudio/ui/label_backend.py:973-981`），`min_channels` 取 `max(当前最少通道数, 3)`。EventNet 的检测不带通道（`Detection.channels=()`，见 `src/eegstudio/detectors/eventnet.py:117`），所以从界面开启时，EventNet 的候选按代码不会被自动接受，只有 DINO-EEG 这类按通道报告的模型才可能通过。这一点是从代码推断的，`docs/` 里没有写。扫描完成后如果自动判别已开启，会自动应用一次（`src/eegstudio/ui/label_backend.py:1172-1172`）。
 
 #### 6.1.9 医生 LOG 规则（`labels/rules.py`）
@@ -309,10 +309,10 @@ CMT 注释（`.CMT` 旁文件）由 `cmt_marks`（`src/eegstudio/labels/doctor.p
 
 #### 6.1.11 标记视图层（显示选择，不进审计）
 
-- `set_category_shown`（`src/eegstudio/labels/store.py:191-198`）：只筛选列表中显示哪些类别。
-- 波形上默认只画 `onset` 和 `end` 两类（`WAVE_CATEGORIES`，`:38`；`_on_wave`，`:254-258`）。
-- `set_mark_view(mid, show, category)`（`:209-222`）：单独把一条标签放到波形上或拿下来，或者改用另一个类别的颜色。
-- `set_mark_role(mid, role)`（`:224-243`）：人把一条医生标记设为 `start`、`end` 或 `none`。`start` 对应类别 `onset`，`end` 对应 `end`；`none` 会把规则判出的起止改成 `other`，或者去掉人之前的改动。设定只影响显示和“发作起止与自动判别”表（`all_items`，`:288-306`），不写审计，也不改变医生候选。
+- `set_category_shown`（`src/eegstudio/labels/store.py:194-201`）：只筛选列表中显示哪些类别。
+- 波形上默认只画 `onset` 和 `end` 两类（`WAVE_CATEGORIES`，`:38`；`_on_wave`，`:257-261`）。
+- `set_mark_view(mid, show, category)`（`:212-225`）：单独把一条标签放到波形上或拿下来，或者改用另一个类别的颜色。
+- `set_mark_role(mid, role)`（`:227-246`）：人把一条医生标记设为 `start`、`end` 或 `none`。`start` 对应类别 `onset`，`end` 对应 `end`；`none` 会把规则判出的起止改成 `other`，或者去掉人之前的改动。设定只影响显示和“发作起止与自动判别”表（`all_items`，`:291-309`），不写审计，也不改变医生候选。
 
 #### 6.1.12 多记录：`GroupLabels`（`labels/group.py`）
 
@@ -501,7 +501,7 @@ def display_names() -> list[str]:
 - `worker.py` 把 `src/` 加到 `sys.path`（`src/eegstudio/detectors/worker.py:14`）。任务可以是单个记录，也可以是 `records: [...]` 列表；后者只载入一次模型，依次扫描（`:3-6`、`:52-78`）。一个记录失败不影响其余记录，失败项列在 `failed` 里（`:70-72`）。每个记录的 `source` 为 `"raw"`（`BranchReader`，默认）或 `"final"`（`ResultReader`，需要 `result` 目录），见 `scan_one`（`:29-49`）。默认分块长度为 1200 s（`:57`）。
 - `to_candidates`（`src/eegstudio/detectors/registry.py:79-85`）把某个阈值下的事件变成 `track="model"` 的候选。文字为 `"<模型名> <分数>"`，`meta` 中有 `detector`、`version`、`threshold`、`weights_hash`。
 
-界面里的扫描入口（`src/eegstudio/ui/label_backend.py:1061-1125`）：“全段判别”扫描所有记录，`chunk_s=1200`；“判别选区”扫描选区所在的记录，两侧各加 30 s，`chunk_s=3600`。拖动阈值时调用 `setThreshold`，阈值被限制在 0.2–0.99（`:1047-1050`），然后 `_apply_scan` 在已存检测上重新过滤（`:1196-1206`）。命令行入口是 `eegstudio scan`（`src/eegstudio/cli.py:157-172`）。
+界面里的扫描入口（`src/eegstudio/ui/label_backend.py:1061-1125`）：“全段判别”扫描所有记录，`chunk_s=1200`；“判别选区”扫描选区所在的记录，两侧各加 30 s，`chunk_s=3600`。拖动阈值时调用 `setThreshold`，阈值被限制在 0.2–0.99（`:1047-1050`），然后 `_apply_scan` 在已存检测上重新过滤（`:1196-1206`）。命令行入口是 `eegstudio scan`（`src/eegstudio/cli.py:160-175`）。
 
 #### 6.2.6 EventNet 适配器（`detectors/eventnet.py`）
 
@@ -698,9 +698,9 @@ P1/P3 已审核发作上的结果：16 条记录，约 64 小时，14 个参考�
 
 #### 6.3.1 做什么
 
-`export.export_records`（`src/eegstudio/export.py:117-219`）对每个已有处理结果的记录导出一个文件：最终信号（S7，`processed.npy`，单位 µV，输出采样率），再加上它的标签。全部记录另外汇总成一个 `labels.csv` 和一个 `export.json`。还没有处理结果的记录跳过，原因写进 `skipped`（`:137-139`）。界面入口是“④ 导出”页（`ui/export_backend.py`），命令行是 `eegstudio export`。导出不写任何患者信息，文件里只有记录 id（`:11`）。
+`export.export_records`（`src/eegstudio/export.py:118-220`）对每个已有处理结果的记录导出一个文件：最终信号（S7，`processed.npy`，单位 µV，输出采样率），再加上它的标签。全部记录另外汇总成一个 `labels.csv` 和一个 `export.json`。还没有处理结果的记录跳过，原因写进 `skipped`（`:138-140`）。界面入口是“④ 导出”页（`ui/export_backend.py`），命令行是 `eegstudio export`。导出不写任何患者信息，文件里只有记录 id（`:11`）。
 
-每个记录的标签由 `record_labels` 收集（`src/eegstudio/export.py:77-89`），时间都是记录内秒数：
+每个记录的标签由 `record_labels` 收集（`src/eegstudio/export.py:77-90`），时间都是记录内秒数：
 
 - `finals`：人工最终段或模型自动判别的段，字段为 `start`、`end`、`kind`、`source`（`human`/`model_auto`）、`by`、`at`、`note`。
 - `doctor`（可选）：医生标记中角色为起或止的（含人用 `set_mark_role` 改过的），字段为 `time`、`role`、`text`。
@@ -718,16 +718,16 @@ P1/P3 已审核发作上的结果：16 条记录，约 64 小时，14 个参考�
 | 版本 | `0` | `src/eegstudio/io_edf.py:94` |
 | 患者 | `X X X X`（不写患者信息） | `:94` |
 | 记录 | `Startdate DD-MMM-YYYY X X eegstudio` | `:95` |
-| 开始日期／时间 | `dd.mm.yy` / `hh.mm.ss`（记录开始的钟点，没有时用 2000-01-01，见 `src/eegstudio/export.py:174`） | `:104` |
-| 头部字节数 | `256 × (信号数 + 1)` | `:100`、`:103` |
-| 保留 | `EDF+C` | `:104` |
-| 数据块数／块时长／信号数 | `ceil(n / spr)`、`rec_s`、通道数 + 1（注释信号） | `:60-74`、`:104` |
-| 标签 | 名字不超过 12 个字符时写 `EEG <名>`，否则原名；最后一个是 `EDF Annotations` | `:108` |
-| 换能器／单位 | `AgAgCl electrode` / `uV` | `:109-110` |
-| 物理最小／最大 | 每个通道自己的最小值和最大值（NaN 和 Inf 按 0 计），分别向下、向上取到 0.001，再按 8 个字符写；平直通道用 ±1；注释信号为 -1 / 1 | `:75-90`、`:110-111` |
-| 数字最小／最大 | -32768 / 32767 | `:17`、`:112-113` |
-| 预滤波 | 来自处理参数，如 `HP:0.5Hz LP:40Hz N:mains+harmonics`（`_prefilter`，`src/eegstudio/export.py:35-46`） | `:115` |
-| 每块采样数 | `fs × rec_s`；注释信号为 `max(30, (最长 TAL 字节数 + 1) // 2 + 1)` | `:73`、`:96-97`、`:115` |
+| 开始日期／时间 | `dd.mm.yy` / `hh.mm.ss`（记录开始的钟点，没有时用 2000-01-01，见 `src/eegstudio/export.py:175`） | `:105` |
+| 头部字节数 | `256 × (信号数 + 1)` | `:101`、`:104` |
+| 保留 | `EDF+C` | `:105` |
+| 数据块数／块时长／信号数 | `ceil(n / spr)`、`rec_s`、通道数 + 1（注释信号） | `:60-74`、`:105` |
+| 标签 | 名字不超过 12 个字符时写 `EEG <名>`，否则原名；最后一个是 `EDF Annotations` | `:109` |
+| 换能器／单位 | `AgAgCl electrode` / `uV` | `:110-111` |
+| 物理最小／最大 | 每个通道自己的最小值和最大值（NaN 和 Inf 按 0 计），分别向下、向上取到 0.001，再按 8 个字符写；平直通道用 ±1；注释信号为 -1 / 1 | `:75-91`、`:111-112` |
+| 数字最小／最大 | -32768 / 32767 | `:17`、`:113-114` |
+| 预滤波 | 来自处理参数，如 `HP:0.5Hz LP:40Hz N:mains+harmonics`（`_prefilter`，`src/eegstudio/export.py:35-46`） | `:116` |
+| 每块采样数 | `fs × rec_s`；注释信号为 `max(30, (最长 TAL 字节数 + 1) // 2 + 1)` | `:73`、`:97-98`、`:116` |
 
 数据块时长与 TAL 编码：
 
@@ -787,15 +787,15 @@ def _tal(onset: float, duration: float | None = None, text: str = "") -> bytes:
 
 | 文件 | 内容 | 位置 |
 |---|---|---|
-| `<id>.edf` | 最终信号加 EDF+ 注释：`SEIZURE`（起点和时长）；模型自动判别的段写 `SEIZURE (model auto)`；只有一端时写 `SEIZURE start (no end)` / `SEIZURE end (no start)`；可选 `doctor onset: <原文>` / `doctor end: <原文>`；可选 `model <模型名> <分数>`（带时长） | `src/eegstudio/export.py:92-106`、`:173-174` |
-| `<id>_masks.tsv` | EDF 没有逐通道的坏段，掩码另存：列 `channel`、`onset_s`、`duration_s`、`status`、`reason`；内容为 `quality.json` 的 `masks` 加 `flags` | `src/eegstudio/export.py:175-180` |
-| `<id>.npz` | `np.savez`（不压缩）：`signal`（float32，通道 × 采样，µV）、`channels`、`fs`（float64）、`start_local`、`record_id`、`unit`（`uV`）、`labels`（`record_labels` 的 JSON 文本）、`mask_channel`（int16 通道下标，未知通道为 -1）、`mask_start`、`mask_end`（float64 秒）、`mask_status`（uint8，`invalid=1, unknown=2, suspect=4, reconstructed=8`，其余为 0）、`mask_reason` | `src/eegstudio/export.py:28`、`:184-191` |
-| `labels.csv` | UTF-8 带 BOM，便于 Excel 打开。每个标签一行，列为 `record`、`source`（`final` / `final_model_auto` / `doctor` / `model`）、`kind`、`start_clock`、`end_clock`（`YYYY-MM-DD HH:MM:SS.mmm`）、`start_s`、`end_s`、`text`、`score`；按记录和起点排序 | `src/eegstudio/export.py:195-211` |
-| `export.json` | `format="eegstudio_export_v1"`、`file_format`、`created`（UTC）、`operator`、`records`、`skipped`、`contents`（`doctor`/`model`/`masks` 三个开关）、`note` | `src/eegstudio/export.py:212-216` |
+| `<id>.edf` | 最终信号加 EDF+ 注释：`SEIZURE`（起点和时长）；模型自动判别的段写 `SEIZURE (model auto)`；只有一端时写 `SEIZURE start (no end)` / `SEIZURE end (no start)`；可选 `doctor onset: <原文>` / `doctor end: <原文>`；可选 `model <模型名> <分数>`（带时长） | `src/eegstudio/export.py:93-107`、`:174-175` |
+| `<id>_masks.tsv` | EDF 没有逐通道的坏段，掩码另存：列 `channel`、`onset_s`、`duration_s`、`status`、`reason`；内容为 `quality.json` 的 `masks` 加 `flags` | `src/eegstudio/export.py:176-181` |
+| `<id>.npz` | `np.savez`（不压缩）：`signal`（float32，通道 × 采样，µV）、`channels`、`fs`（float64）、`start_local`、`record_id`、`unit`（`uV`）、`labels`（`record_labels` 的 JSON 文本）、`mask_channel`（int16 通道下标，未知通道为 -1）、`mask_start`、`mask_end`（float64 秒）、`mask_status`（uint8，`invalid=1, unknown=2, suspect=4, reconstructed=8`，其余为 0）、`mask_reason` | `src/eegstudio/export.py:28`、`:185-192` |
+| `labels.csv` | UTF-8 带 BOM，便于 Excel 打开。每个标签一行，列为 `record`、`source`（`final` / `final_model_auto` / `doctor` / `model`）、`kind`、`start_clock`、`end_clock`（`YYYY-MM-DD HH:MM:SS.mmm`）、`start_s`、`end_s`、`text`、`score`；按记录和起点排序 | `src/eegstudio/export.py:196-212` |
+| `export.json` | `format="eegstudio_export_v1"`、`file_format`、`created`（UTC）、`operator`、`records`、`skipped`、`contents`（`doctor`/`model`/`masks` 三个开关）、`note` | `src/eegstudio/export.py:213-217` |
 
-`export.json` 中 `records` 每一项的字段（`src/eegstudio/export.py:203-205`）：`id`、`files`、`bytes`、`fs`、`channels`、`resolution_uv`（EDF 每个通道的量化步长 µV；NPZ 为 `null`，见 `:183`、`:193`）、`start_local`、`seconds`、`result`（结果目录名）、`result_state`、`seizure_status`、`review_complete`、`final_segments`、`unfinished_segments`、`parameters`（处理参数全文）。
+`export.json` 中 `records` 每一项的字段（`src/eegstudio/export.py:204-206`）：`id`、`files`、`bytes`、`fs`、`channels`、`resolution_uv`（EDF 每个通道的量化步长 µV；NPZ 为 `null`，见 `:184`、`:194`）、`start_local`、`seconds`、`result`（结果目录名）、`result_state`、`seizure_status`、`review_complete`、`final_segments`、`unfinished_segments`、`parameters`（处理参数全文）。
 
-**`seizure_status` 的语义**（写在 `export.json` 的 `note` 里，`src/eegstudio/export.py:214-215`）：`seizure` 表示有最终段；`none` 表示审阅完成且没有最终段；`unknown` 表示没有完整审阅。**没有标签不等于没有发作**。需要阴性样本时只能用 `none` 的记录。最终段只来自人，或者来自显式开启并已标明的模型自动判别，后者在 `labels.csv` 中的 `source` 为 `final_model_auto`，可以单独排除。按 `LabelStore.seizure_status()`，`none` 还要求没有任何 `uncertain` 决定（`src/eegstudio/labels/store.py:758`），`note` 的文字没有写出这一点。
+**`seizure_status` 的语义**（写在 `export.json` 的 `note` 里，`src/eegstudio/export.py:215-216`）：`seizure` 表示有最终段；`none` 表示审阅完成且没有最终段；`unknown` 表示没有完整审阅。**没有标签不等于没有发作**。需要阴性样本时只能用 `none` 的记录。最终段只来自人，或者来自显式开启并已标明的模型自动判别，后者在 `labels.csv` 中的 `source` 为 `final_model_auto`，可以单独排除。按 `LabelStore.seizure_status()`，`none` 还要求没有任何 `uncertain` 决定（`src/eegstudio/labels/store.py:772`），`note` 的文字没有写出这一点。
 
 关于隐私：EDF 头部的患者字段固定为 `X X X X`，文件名只用记录 id。注释里的医生原文（`doctor onset: ...`）和 `labels.csv` 的 `text` 列按 LOG 原样写出，如果医生在 LOG 里写过可识别个人的文字，也会一起导出，导出前要自行检查。
 

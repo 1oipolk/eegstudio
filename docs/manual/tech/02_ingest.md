@@ -10,15 +10,15 @@
 |---|---|---|---|---|
 | 扫描 | 找出根目录下所有 `.EEG`，读文件头、`.21E` 通道名表、`.PNT`；提出通道分类建议，按通道表算“布局指纹” | `survey`（`src/eegstudio/ingest/plan.py:82`） | `ingest-survey` | 每个文件几 KB |
 | 确认 | 每种布局由一个**具名的人**确认（可以改类别、规范名，勾选要一并提取的辅助通道） | `confirm_layout`（`src/eegstudio/ingest/plan.py:104`） | `ingest-confirm` | 不读数据 |
-| 提取 | 只把头皮通道（和选中的辅助通道）的 int16 ADC 值原样复制出来，再读一遍源文件逐点核验；sEEG 触点只登记、不复制 | `extract_batch`（`src/eegstudio/ingest/extract.py:121`） | `ingest-extract` | 整个源文件读一到两遍 |
+| 提取 | 只把头皮通道（和选中的辅助通道）的 int16 ADC 值原样复制出来，再读一遍源文件逐点核验；sEEG 触点只登记、不复制 | `extract_batch`（`src/eegstudio/ingest/extract.py:169`） | `ingest-extract` | 整个源文件读一到两遍 |
 
 为什么不直接读 sEEG 原文件：5-6 盘的 sEEG 文件是 2000 Hz、260–274 导，4 小时一段约 15.8 GB，NAS 顺序读约 112 MB/s，整读一个文件约 2.4 分钟（`PLAN_REFACTOR.md` §0.1、`docs/p0_findings.md` §2）。所以查看器和流水线只读提取出来的头皮记录（24 导 × 2000 Hz × 4 h 约 1.4 GB），sEEG 信号留在原处。
 
 几条贯穿本章的规则：
 
 - **源文件只读**。所有读取都是 `open(..., "rb")`、`read_bytes()` 或 `np.memmap(mode="r")`，没有任何写回源目录的代码。
-- **先确认，后提取**。没确认的布局，`extract_record` 直接拒绝（`src/eegstudio/ingest/extract.py:51-53`）；确认必须带确认人姓名（`src/eegstudio/ingest/plan.py:108-109`）。
-- **隐私**：NKT 文件夹名常常就是患者姓名。提取出的记录只保存**文件名**和根目录哈希，完整路径只留在本机工作文件夹的 `import/plan.json`；`.PNT` 里的姓名、出生日期、病历号、性别、备注一律不返回、不保存，只用来算一个不可读的分组哈希 `patient_key`（`src/eegstudio/ingest/nk_meta.py:1-5`，`src/eegstudio/ingest/extract.py:104-105`）。
+- **先确认，后提取**。没确认的布局，`extract_record` 直接拒绝（`src/eegstudio/ingest/extract.py:114-116`）；确认必须带确认人姓名（`src/eegstudio/ingest/plan.py:108-109`）。
+- **隐私**：NKT 文件夹名常常就是患者姓名。提取出的记录只保存**文件名**和根目录哈希，完整路径只留在本机工作文件夹的 `import/plan.json`；`.PNT` 里的姓名、出生日期、病历号、性别、备注一律不返回、不保存，只用来算一个不可读的分组哈希 `patient_key`（`src/eegstudio/ingest/nk_meta.py:1-5`，`src/eegstudio/ingest/extract.py:134-135`）。
 - **增益不靠猜**。增益由文件头决定，不由灵敏度代码决定（代码 `0x0510` 在所有文件里都一样）：EEG-1200A 文件头偏移 `0x1820` 的 u16 为 512 时是 0.09765625 µV/count，为 128 时是 0.390625（= 50/该值）；其他值、其他灵敏度代码、`DC01…`/`$A1…` 这类 DC 输入，都不给 µV（`src/eegstudio/ingest/nk.py:37-47`、`:61-70`）。2026-11-30 以前的版本对所有文件用 100/1024，对 198 触点表的 sEEG 文件偏小 4 倍，见 §2.2.3。
 
 模块分工（`docs/p1_p2_findings.md` §1）：
@@ -49,8 +49,8 @@
 | `.EEG` | 文件头 + 波形数据 | `read_header` / `NkRecording`（`src/eegstudio/ingest/nk.py:146`、`:213`） | 不是记录 |
 | `.21E` | 电极编号 → 通道名表（文本） | `channel_labels`（`src/eegstudio/ingest/nk.py:98`） | 退回 NK 默认表 `DEFAULT_CHANNELS`，界面警告 |
 | `.PNT` | 开始时间、设备型号、患者字段 | `read_pnt`（`src/eegstudio/ingest/nk_meta.py:60`） | 扫描时开始时间、型号、`patient_key` 记为空串（`src/eegstudio/ingest/plan.py:90-93`） |
-| `.LOG` | 事件日志（医生和设备写的标记） | `read_log`（`src/eegstudio/ingest/nk_meta.py:108`） | `doctor_events.json` 里 `log` 为空表（`src/eegstudio/ingest/extract.py:100`） |
-| `.CMT` | 评论（临床描述） | `read_cmt`（`src/eegstudio/ingest/nk_meta.py:144`） | `cmt` 为 `null`（`src/eegstudio/ingest/extract.py:101`） |
+| `.LOG` | 事件日志（医生和设备写的标记） | `read_log`（`src/eegstudio/ingest/nk_meta.py:108`） | `doctor_events.json` 里 `log` 为空表（`src/eegstudio/ingest/extract.py:127`） |
+| `.CMT` | 评论（临床描述） | `read_cmt`（`src/eegstudio/ingest/nk_meta.py:144`） | `cmt` 为 `null`（`src/eegstudio/ingest/extract.py:127`） |
 
 缺 `.21E` 是真实踩过的坑：只拷了 `.EEG/.PNT/.LOG/.CMT` 做样本时，3 个 sEEG 文件按默认表推断通道名，整个被认成 EEG（`docs/p10_findings.md` §1）。现在导入页对每个缺 `.21E` 的文件计数并在布局行和提示条里警告（`src/eegstudio/ui/import_backend.py:23-25`、`:133`、`:305`）。
 
@@ -196,7 +196,7 @@ CMT 时间是钟面时刻，不是记录内秒数；换算在显示时做：`lab
 | sEEG 触点 ≥ 8 | 19 导核心齐全 | 类型 | 后续 |
 |---|---|---|---|
 | 是 | 是 | `seeg_with_scalp` | 提取头皮导联，sEEG 触点登记 |
-| 是 | 否 | `seeg_only` | 只登记，不提取（`src/eegstudio/ingest/extract.py:49-50`） |
+| 是 | 否 | `seeg_only` | 只登记，不提取（`src/eegstudio/ingest/extract.py:112-113`） |
 | 否 | 是 | `eeg_only` | 提取头皮导联 |
 | 否 | 否 | `unknown` | 能否提取取决于确认后是否有头皮通道 |
 
@@ -250,18 +250,18 @@ CMT 时间是钟面时刻，不是记录内秒数；换算在显示时做：`lab
 
 ### 2.5 提取
 
-`extract_record(record, plan, out_dir, chunk_samples=1<<20, verify=True, …)`（`src/eegstudio/ingest/extract.py:42-118`）的步骤：
+`extract_record(record, plan, out_dir, chunk_samples=1<<20, verify=True, …)`（`src/eegstudio/ingest/extract.py:42-148`）的步骤：
 
-1. `out_dir/<id>/done.json` 已存在：直接返回，什么都不做（幂等，`:47-48`）。
-2. 拒绝 `seeg_only`（`:49-50`）；拒绝未确认的布局（`PermissionError`，`:51-53`）；确认后没有任何头皮通道也拒绝（`:55-56`）。
-3. 打开源文件，核对采样率和样本数与扫描时一致，否则说明文件变了（`:62-64`）。
-4. **续跑判断**：写入目标是 `out_dir/<id>.partial/signal.npy`，旁边有 `progress.json`。“身份” = 源文件大小、修改时间（纳秒）、要复制的列、样本数。上次的 `progress.json` 身份一致，就从 `next_sample` 继续；否则从 0 重来（`:65-74`）。所以暂停期间源文件变了，不会把新旧数据拼在一起（测试 `tests/test_extract.py:120`）。
+1. `out_dir/<id>/done.json` 已存在：直接返回，什么都不做（幂等，`:110-111`）。
+2. 拒绝 `seeg_only`（`:112-113`）；拒绝未确认的布局（`PermissionError`，`:114-116`）；确认后没有任何头皮通道也拒绝（`:118-119`）。
+3. 打开源文件，核对采样率和样本数与扫描时一致，否则说明文件变了（`:127-127`）。
+4. **续跑判断**：写入目标是 `out_dir/<id>.partial/signal.npy`，旁边有 `progress.json`。“身份” = 源文件大小、修改时间（纳秒）、要复制的列、样本数。上次的 `progress.json` 身份一致，就从 `next_sample` 继续；否则从 0 重来（`:127-127`）。所以暂停期间源文件变了，不会把新旧数据拼在一起（测试 `tests/test_extract.py:120`）。
 5. **复制**：`np.lib.format.open_memmap` 建一个 int16、形状（通道, 样本）的 `.npy`，按每块 2^20 = 1 048 576 个样本循环：`mm[:, a:b] = rec.read_adc(a, b, cols)`，然后 `flush()`，再写 `progress.json`（`:72-84`）。先落盘信号，后记进度，所以进度文件不会超前。每块前检查取消标志，取消时抛 `Cancelled`，`.partial` 留着。
 6. **核验**（默认开启）：再从源文件读一遍，每块 `np.array_equal(已写入, 源)`；任何一块不一致就报错，记录不会完成（`:85-93`；测试 `tests/test_extract.py:135`）。进度条前一半是复制，后一半是核验。
 7. **元数据**：每个提取通道和 sEEG 触点的增益（未知代码为 `None`），读 `.LOG`/`.CMT`，写 `meta.json`、`seeg_registry.json`、`doctor_events.json`；计算 `signal.npy` 的 SHA-256（`:96-113`）。
 8. **完成**：删 `progress.json`，写 `done.json`，最后 `os.replace(<id>.partial, <id>)` 把文件夹改名（`:114-116`）。只有改名后的文件夹才算记录；`ScalpRecord` 和 `Project.entries` 都要求 `done.json`（`src/eegstudio/ingest/scalp_record.py:19-20`、`src/eegstudio/project.py:98`）。
 
-`extract_batch`（`src/eegstudio/ingest/extract.py:121-146`）：对计划里（或 `only` 指定的）每条记录，`seeg_only` 记为 `skipped: seeg_only (registered only)`，未确认记为 `skipped: layout not confirmed`，成功记 `done`，取消记 `cancelled` 并停下；其他异常记 `failed: 类型: 信息` 后**继续下一条**——几百个文件的批次不能因为一个坏文件停下。最后在输出目录写 `ingest_manifest.json`（`root`、每条结果、计划摘要）。
+`extract_batch`（`src/eegstudio/ingest/extract.py:169-221`）：对计划里（或 `only` 指定的）每条记录，`seeg_only` 记为 `skipped: seeg_only (registered only)`，未确认记为 `skipped: layout not confirmed`，成功记 `done`，取消记 `cancelled` 并停下；其他异常记 `failed: 类型: 信息` 后**继续下一条**——几百个文件的批次不能因为一个坏文件停下。最后在输出目录写 `ingest_manifest.json`（`root`、每条结果、计划摘要）。
 
 实测（`docs/p1_p2_findings.md` §1）：
 
@@ -285,7 +285,7 @@ CMT 时间是钟面时刻，不是记录内秒数；换算在显示时做：`lab
 | `done.json` | `{"done": true}`；完成标志，最后写 |
 | `progress.json` | 只在 `.partial` 文件夹里出现，完成时删掉 |
 
-`meta.json` 字段（`src/eegstudio/ingest/extract.py:102-109`）：
+`meta.json` 字段（`src/eegstudio/ingest/extract.py:132-139`）：
 
 | 字段 | 含义 |
 |---|---|
@@ -307,7 +307,7 @@ CMT 时间是钟面时刻，不是记录内秒数；换算在显示时做：`lab
 | `extraction.signal_sha256` | `signal.npy` 整个文件的 SHA-256 |
 | `extraction.skipped` | 没有提取的通道规范名（未勾选的辅助通道、未识别通道） |
 
-`seeg_registry.json`（`src/eegstudio/ingest/extract.py:111-113`）：`source`（源文件名）、`fs`、`samples`、`contacts[]`（每个触点的 `source_index`、`name`、`original`、`uv_per_count`）、`note`（说明 sEEG 信号要从源文件读，源文件位置由导入计划把文件名映射回去）。`eeg_only` 记录的 `contacts` 是空表。
+`seeg_registry.json`（`src/eegstudio/ingest/extract.py:141-143`）：`source`（源文件名）、`fs`、`samples`、`contacts[]`（每个触点的 `source_index`、`name`、`original`、`uv_per_count`）、`note`（说明 sEEG 信号要从源文件读，源文件位置由导入计划把文件名映射回去）。`eeg_only` 记录的 `contacts` 是空表。
 
 隐私：早期版本在记录里存了源文件完整路径，P10 改为只存文件名和根目录哈希；测试用名为 “Some Patient Name” 的合成目录检查 `meta.json` 和 `seeg_registry.json` 里不出现目录（`docs/p10_findings.md` §1，`tests/test_extract.py:186-197`）。
 
@@ -331,7 +331,7 @@ CMT 时间是钟面时刻，不是记录内秒数；换算在显示时做：`lab
 
 ### 2.8 工作文件夹
 
-一个工作文件夹（`--work`）就是一个项目。`Project(records_dir, work_root)`（`src/eegstudio/project.py:61-73`）；窗口切换工作文件夹时用 `Project.for_workspace(work)`：记录文件夹取 `project.json` 里的 `records`，没有就是 `<work>/records`（`src/eegstudio/project.py:75-87`；命令 `app` 不给记录目录时也一样，`src/eegstudio/cli.py:233`）。典型布局：
+一个工作文件夹（`--work`）就是一个项目。`Project(records_dir, work_root)`（`src/eegstudio/project.py:61-73`）；窗口切换工作文件夹时用 `Project.for_workspace(work)`：记录文件夹取 `project.json` 里的 `records`，没有就是 `<work>/records`（`src/eegstudio/project.py:75-87`；命令 `app` 不给记录目录时也一样，`src/eegstudio/cli.py:236`）。典型布局：
 
 ```
 <work>/
@@ -361,7 +361,7 @@ CMT 时间是钟面时刻，不是记录内秒数；换算在显示时做：`lab
 
 ### 2.9 命令行
 
-入口是 `eegstudio = eegstudio.cli:main`（`pyproject.toml`）。与接入相关的子命令（`src/eegstudio/cli.py:273-297`、`:327-340`）：
+入口是 `eegstudio = eegstudio.cli:main`（`pyproject.toml`）。与接入相关的子命令（`src/eegstudio/cli.py:292-319`、`:349-362`）：
 
 ```
 eegstudio ingest-survey <NKT文件夹> --out plan.json
@@ -377,11 +377,11 @@ eegstudio batch <work>/records --work <work> --jobs 3
 | 命令 | 行为 | 代码 |
 |---|---|---|
 | `ingest-survey` | 扫描并写计划；打印记录数、布局数、类型计数，以及每种布局的指纹、文件数、类型、采样率、通道数和一个例子 | `src/eegstudio/cli.py:12-21` |
-| `ingest-confirm` | `--by` 必填；`--layout` 可重复，确认指定布局（可带 `--include-aux`，可重复）；或 `--all-defaults` 显式接受所有未确认布局的自动建议；两者都不给时退出码 2 | `src/eegstudio/cli.py:24-38` |
-| `ingest-extract` | 调用 `extract_batch`；`--only` 限定 id；`--no-verify` 跳过逐点核验；有失败时退出码 1 | `src/eegstudio/cli.py:41-57` |
-| `ingest-legacy` | 打印旧原始包的记录数、时长、起点和已审核事件数 | `src/eegstudio/cli.py:72-77` |
-| `project` | 列出记录及处理状态；`--type` 过滤 | `src/eegstudio/cli.py:175-186` |
-| `batch` | 批量处理；`--type`、`--ids`、`--force`、`--jobs`、`--params`（所有记录用同一份参数文件）；有失败时退出码 1 | `src/eegstudio/cli.py:189-202` |
+| `ingest-confirm` | `--by` 必填；`--layout` 可重复，确认指定布局（可带 `--include-aux`，可重复）；或 `--all-defaults` 显式接受所有未确认布局的自动建议；两者都不给时退出码 2 | `src/eegstudio/cli.py:24-41` |
+| `ingest-extract` | 调用 `extract_batch`；`--only` 限定 id；`--no-verify` 跳过逐点核验；有失败时退出码 1 | `src/eegstudio/cli.py:44-60` |
+| `ingest-legacy` | 打印旧原始包的记录数、时长、起点和已审核事件数 | `src/eegstudio/cli.py:75-80` |
+| `project` | 列出记录及处理状态；`--type` 过滤 | `src/eegstudio/cli.py:178-189` |
+| `batch` | 批量处理；`--type`、`--ids`、`--force`、`--jobs`、`--params`（所有记录用同一份参数文件）；有失败时退出码 1 | `src/eegstudio/cli.py:192-205` |
 
 命令行写计划的位置由 `--out` 决定；要让窗口看到同一个计划，就放在 `<work>/import/plan.json`。
 
@@ -394,18 +394,18 @@ eegstudio batch <work>/records --work <work> --jobs 3
 | `struct.unpack("<H")` / `("<I")` | 读 `.EEG`/`.LOG` 头里的小端 u16/u32 | `src/eegstudio/ingest/nk.py:142-143`、`:200`；`src/eegstudio/ingest/nk_meta.py:45` |
 | `numpy.memmap(dtype="<u2", mode="r")` | 只读映射 `.EEG` 数据区（样本 × (通道+1)） | `src/eegstudio/ingest/nk.py:220` |
 | `numpy.memmap(dtype="<i2", mode="r")` | 原地映射旧 NPZ 里不压缩的 `digital.npy` | `src/eegstudio/ingest/raw_npz.py:91` |
-| `numpy.lib.format.open_memmap` | 新建（`w+`）或续写（`r+`）`signal.npy` | `src/eegstudio/ingest/extract.py:72`、`:74` |
+| `numpy.lib.format.open_memmap` | 新建（`w+`）或续写（`r+`）`signal.npy` | `src/eegstudio/ingest/extract.py:127`、`:127` |
 | `numpy.load(mmap_mode="r")` | 读 `signal.npy` | `src/eegstudio/ingest/scalp_record.py:24` |
-| `numpy.array_equal` | 逐块核验复制结果 | `src/eegstudio/ingest/extract.py:90` |
+| `numpy.array_equal` | 逐块核验复制结果 | `src/eegstudio/ingest/extract.py:127` |
 | `numpy.lib.format.read_magic` / `read_array_header_1_0` / `_2_0` | 解析 ZIP 内 `.npy` 头 | `src/eegstudio/ingest/raw_npz.py:37-41` |
 | `zipfile.ZipFile.getinfo` | 取 NPZ 成员的本地头偏移、确认不压缩 | `src/eegstudio/ingest/raw_npz.py:24-28` |
 | `hashlib.sha256` | `signal.npy` 校验和；`patient_key` | `src/eegstudio/ingest/extract.py:29-34`；`src/eegstudio/ingest/nk_meta.py:87` |
-| `hashlib.sha1` | 布局指纹；`source.root_id` | `src/eegstudio/ingest/channels.py:95`；`src/eegstudio/ingest/extract.py:104` |
-| `os.replace` | `.partial` 原子改名为正式记录 | `src/eegstudio/ingest/extract.py:117` |
+| `hashlib.sha1` | 布局指纹；`source.root_id` | `src/eegstudio/ingest/channels.py:95`；`src/eegstudio/ingest/extract.py:134` |
+| `os.replace` | `.partial` 原子改名为正式记录 | `src/eegstudio/ingest/extract.py:147` |
 | `re` | sEEG/辅助通道名规则；PNT 时间、CMT 20 位时间串 | `src/eegstudio/ingest/channels.py:25-33`；`src/eegstudio/ingest/nk_meta.py:69`、`:163` |
 | `datetime.strptime` | PNT 开始时间转 ISO | `src/eegstudio/ingest/nk_meta.py:71` |
 | `pathlib.Path.rglob` | 递归找 `.EEG` | `src/eegstudio/ingest/plan.py:85` |
-| `dataclasses.asdict` + `json` | 计划、记录元数据序列化 | `src/eegstudio/ingest/plan.py:70-73`；`src/eegstudio/ingest/extract.py:110-114` |
+| `dataclasses.asdict` + `json` | 计划、记录元数据序列化 | `src/eegstudio/ingest/plan.py:70-73`；`src/eegstudio/ingest/extract.py:140-144` |
 | `QThreadPool` / `QRunnable` / `pyqtSignal` | 导入页后台扫描和提取，结果用信号回到界面线程 | `src/eegstudio/ui/import_backend.py:28-44`、`:59-65` |
 | `concurrent.futures.ProcessPoolExecutor` | 批处理多进程 | `src/eegstudio/project.py:234-238` |
 
@@ -523,11 +523,13 @@ def layout_fingerprint(names: list[str]) -> str:
 
 **按布局确认，必须有确认人**：
 
-src/eegstudio/ingest/plan.py:104-118
+src/eegstudio/ingest/plan.py:106-128
 
 ```
-def confirm_layout(plan: IngestPlan, layout: str, *, by: str, overrides: dict | None = None, include_aux: list[str] | None = None) -> LayoutDecision:
-    """Record a person's decision for one layout. ``overrides`` maps a source channel index to {"kind": ..., "name": ...}."""
+def confirm_layout(plan: IngestPlan, layout: str, *, by: str, overrides: dict | None = None, include_aux: list[str] | None = None,
+                   branches: list[str] | None = None, include_aux_seeg: list[str] | None = None) -> LayoutDecision:
+    """Record a person's decision for one layout. ``overrides`` maps a source channel index to {"kind": ..., "name": ...}.
+    ``branches``: which branches take the layout (``["eeg"]``, ``["seeg"]`` or both; unchanged when None)."""
     if layout not in plan.layouts():
         raise KeyError(f"unknown layout {layout}")
     if not by.strip():
@@ -538,41 +540,82 @@ def confirm_layout(plan: IngestPlan, layout: str, *, by: str, overrides: dict | 
             raise ValueError(f"bad kind {o.get('kind')!r}")
     d.overrides = {str(k): dict(v) for k, v in (overrides or d.overrides).items()}
     d.include_aux = list(include_aux if include_aux is not None else d.include_aux)
+    d.include_aux_seeg = list(include_aux_seeg if include_aux_seeg is not None else d.include_aux_seeg)
+    if branches is not None:
+        bad = [b for b in branches if b not in ("eeg", "seeg")]
+        if bad or not branches:
+            raise ValueError(f"branches must be a non-empty subset of eeg, seeg (got {branches!r})")
+        d.branches = [b for b in ("eeg", "seeg") if b in branches]
     d.confirmed, d.confirmed_by = True, by.strip()
     d.confirmed_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     return d
 ```
 
-**续跑与分块复制**（身份不变才从断点继续；先 flush 信号，再写进度）：
+**续跑与分块复制**（`stream_copy`：一遍读盘写出各支线的信号；身份不变才从断点继续；先 flush 信号，再写进度）：
 
-src/eegstudio/ingest/extract.py:65-84
+src/eegstudio/ingest/extract.py:42-96
 
 ```
-        identity = dict(size=st.st_size, mtime_ns=st.st_mtime_ns, cols=cols, samples=rec.samples)
+def stream_copy(rec: NkRecording, record_id: str, sinks: list[tuple[list[int], Path]], *, chunk_samples: int, verify: bool, progress=None, cancelled=lambda: False,
+                identity_extra: dict | None = None) -> None:
+    """One streaming pass over the source file that fills ``<part>/signal.npy`` (int16, rows x samples) of every sink; ``sinks``: (source columns, partial folder).
+
+    The file is read once for all sinks (the data area is interleaved by sample, so reading a few columns costs as much as reading all of them); a verification
+    pass (optional) reads it once more and compares. Resumable: the progress of each sink is written after every chunk; a run resumes from the point every sink
+    reached when the source and the columns are the same. The partial folders are created here."""
+    union = sorted({c for cols, _ in sinks for c in cols})
+    at = {c: i for i, c in enumerate(union)}
+    rows = [[at[c] for c in cols] for cols, _ in sinks]
+    identities, starts = [], []
+    for cols, part in sinks:
+        part.mkdir(parents=True, exist_ok=True)
+        identity = dict(identity_extra or {}, cols=list(cols), samples=rec.samples)
+        identities.append(identity)
+        sig_path, prog_path = part / "signal.npy", part / "progress.json"
         done_to = 0
         if sig_path.exists() and prog_path.exists():
             prev = json.loads(prog_path.read_text(encoding="utf-8"))
             if prev.get("identity") == identity:
                 done_to = int(prev["next_sample"])
+        starts.append(done_to)
+    done_to = min(starts) if all(starts) else 0
+    mms = []
+    for cols, part in sinks:
         if done_to == 0:
-            mm = np.lib.format.open_memmap(sig_path, mode="w+", dtype=np.int16, shape=(len(cols), rec.samples))
+            mms.append(np.lib.format.open_memmap(part / "signal.npy", mode="w+", dtype=np.int16, shape=(len(cols), rec.samples)))
         else:
-            mm = np.lib.format.open_memmap(sig_path, mode="r+")
-        try:
-            for a in range(done_to, rec.samples, chunk_samples):
-                if cancelled():
-                    raise Cancelled(record.id)
-                b = min(rec.samples, a + chunk_samples)
-                mm[:, a:b] = rec.read_adc(a, b, cols)
+            mms.append(np.lib.format.open_memmap(part / "signal.npy", mode="r+"))
+    try:
+        for a in range(done_to, rec.samples, chunk_samples):
+            if cancelled():
+                raise Cancelled(record_id)
+            b = min(rec.samples, a + chunk_samples)
+            block = rec.read_adc(a, b, union)
+            for mm, r in zip(mms, rows):
+                mm[:, a:b] = block[r]
                 mm.flush()
-                prog_path.write_text(json.dumps(dict(identity=identity, next_sample=b)), encoding="utf-8")
+            for (_, part), identity in zip(sinks, identities):
+                (part / "progress.json").write_text(json.dumps(dict(identity=identity, next_sample=b)), encoding="utf-8")
+            if progress:
+                progress(b / rec.samples * (0.5 if verify else 1.0), record_id)
+        if verify:
+            for a in range(0, rec.samples, chunk_samples):
+                if cancelled():
+                    raise Cancelled(record_id)
+                b = min(rec.samples, a + chunk_samples)
+                block = rec.read_adc(a, b, union)
+                for mm, r in zip(mms, rows):
+                    if not np.array_equal(mm[:, a:b], block[r]):
+                        raise ValueError(f"{record_id}: verification failed between samples {a} and {b}")
                 if progress:
-                    progress(b / rec.samples * (0.5 if verify else 1.0), record.id)
+                    progress(0.5 + b / rec.samples * 0.5, record_id)
+    finally:
+        del mms
 ```
 
 **元数据只存文件名；`done.json` 最后写，然后原子改名**：
 
-src/eegstudio/ingest/extract.py:102-119
+src/eegstudio/ingest/extract.py:132-147
 
 ```
     meta = dict(schema=1, gain_rule=GAIN_RULE_VERSION, gain_word=gain_word, kind=KIND, id=record.id, fs=record.fs, samples=record.samples, start_local=record.start_local, model=record.model,
@@ -585,19 +628,17 @@ src/eegstudio/ingest/extract.py:102-119
                                 signal_sha256=_sha256_file(sig_path), skipped=[c.name for c in cp.skipped]))
     (part / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
     (part / "seeg_registry.json").write_text(json.dumps(dict(source=src.name, fs=record.fs, samples=record.samples, contacts=seeg_rows,
-                                                             note="sEEG signals are not copied; read them from the source file (the import plan maps the file name to its location)"),
+                                                             note="sEEG signals are not copied here; the sEEG branch extracts them into its own record (seeg/extract.py)"),
                                                         ensure_ascii=False, indent=1), encoding="utf-8")
     (part / "doctor_events.json").write_text(json.dumps(dict(log=log, cmt=cmt), ensure_ascii=False, indent=1), encoding="utf-8")
     prog_path.unlink(missing_ok=True)
     (part / "done.json").write_text(json.dumps(dict(done=True)), encoding="utf-8")
     os.replace(part, final)
-    return final
-
 ```
 
 **重新扫描时沿用相同布局的确认**：
 
-src/eegstudio/ui/import_backend.py:290-303
+src/eegstudio/ui/import_backend.py:347-360
 
 ```
     def _on_scanned(self, plan: IngestPlan):
@@ -622,10 +663,10 @@ src/eegstudio/ui/import_backend.py:290-303
 - **多数据块**：普通分支里有多个控制块或数据块时，样本数取各块之和，内存映射却从第一块的数据起点开始连续映射（`src/eegstudio/ingest/nk.py:209-210`、`:220`）。只有当数据确实首尾相连时才对；代码没有检查这一点。真实文件里是否出现过多块，文档里没有记录（未核实）。
 - **扫描遇到坏文件会整体失败**：`survey` 里 `read_header` 的异常没有被捕获（`src/eegstudio/ingest/plan.py:88`），一个不认识的 `.EEG` 会让整个扫描报错；`.PNT` 出错则被容忍（`:90-93`）。提取阶段则是单条失败、继续下一条。
 - **`$A1`/`$A2` 等名字归为 `unknown`**（`docs/p1_p2_findings.md` §1），需要的话要在确认时手工改类别。
-- **（P19 已修正）`ingest_manifest.json` 曾含扫描根目录的完整路径**：现在这个文件只写 `results` 和 `summary`，扫描根目录只留在工作文件夹的导入计划里（提取需要它），`tests/test_extract.py` 检查清单里没有源路径；`d-example\eegstudio` 下两个测试工作区里已有的清单也删掉了这一项。修正前的情况：`extract_batch` 把 `plan.root` 写进记录文件夹里的这个文件（`src/eegstudio/ingest/extract.py:144-144`）。如果扫描的根目录是某个患者的文件夹，路径里就有姓名。隐私测试只检查了 `meta.json` 和 `seeg_registry.json`（`tests/test_extract.py:194`）。默认记录文件夹在本机工作文件夹里，但把整个 `records/` 拷给别人之前应删掉这个文件。
+- **（P19 已修正）`ingest_manifest.json` 曾含扫描根目录的完整路径**：现在这个文件只写 `results` 和 `summary`，扫描根目录只留在工作文件夹的导入计划里（提取需要它），`tests/test_extract.py` 检查清单里没有源路径；`d-example\eegstudio` 下两个测试工作区里已有的清单也删掉了这一项。修正前的情况：`extract_batch` 把 `plan.root` 写进记录文件夹里的这个文件（`src/eegstudio/ingest/extract.py:219-219`）。如果扫描的根目录是某个患者的文件夹，路径里就有姓名。隐私测试只检查了 `meta.json` 和 `seeg_registry.json`（`tests/test_extract.py:194`）。默认记录文件夹在本机工作文件夹里，但把整个 `records/` 拷给别人之前应删掉这个文件。
 - **`doctor_events.json` 原样保存 LOG/CMT 文字**，代码不过滤；评论里是否可能写有能识别身份的信息，取决于临床书写习惯（未核实）。
 - **确认人姓名**（操作者，不是患者）会写进 `meta.json` 的 `decision.confirmed_by`。
-- 命令行不能改通道类别和规范名，只有窗口可以（`src/eegstudio/cli.py:24-38`）。
+- 命令行不能改通道类别和规范名，只有窗口可以（`src/eegstudio/cli.py:24-41`）。
 - 记录 id 和工作文件夹里的 `records`、`import`、`group` 同层，没有防冲突（见 2.8）。
 
 相关测试：`tests/test_nk.py`（头字段、字 − 32768、事件字不复制、未知代码拒绝、分块拼接）、`tests/test_nk_meta.py`（LOG 中文、CMT 槽和歧义、PNT 不返回身份、同一人跨病历号合并）、`tests/test_channels.py`、`tests/test_extract.py`（续跑、源文件变化重来、核验发现损坏、批次跳过 `seeg_only` 和未确认、不存目录）、`tests/test_import_backend.py`、`tests/test_project.py`。合成 NK 文件由 `tests/nkfile.py` 生成（普通分支 + `.21E/.PNT/.LOG/.CMT`），不含任何患者数据。

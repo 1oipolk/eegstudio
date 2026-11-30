@@ -22,6 +22,8 @@ record a person's confirmation of channel layouts in the plan
 | `--layout` | layout fingerprint (repeatable) |  |
 | `--all-defaults` | explicitly accept the automatic proposal for every unconfirmed layout |  |
 | `--include-aux` | aux channel to copy with the scalp signal, e.g. EKG (with --layout) |  |
+| `--branches` | which branches take the layout(s): eeg (scalp leads), seeg (contacts), or both |  |
+| `--include-aux-seeg` | aux channel to copy with the contacts, e.g. EKG (the sEEG branch's own choice) |  |
 
 ### `ingest-extract`
 
@@ -30,9 +32,20 @@ copy the scalp channels of confirmed layouts (sEEG is registered, not copied)
 | 参数 | 说明 | 默认 |
 |---|---|---|
 | `plan` |  |  |
-| `--out`（必填） |  |  |
+| `--out`（必填） | folder of the EEG branch's records |  |
+| `--out-seeg` | folder of the sEEG branch's records (layouts confirmed with --branches seeg are extracted there) |  |
 | `--only` |  |  |
 | `--no-verify` |  |  |
+
+### `ingest-fix-gain`
+
+correct uv_per_count of records extracted with the old gain rule (needs the folder with the source .EEG files)
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `records` | the folder of extracted records |  |
+| `--source-root`（必填） | a folder below which the source .EEG files of these records can be found |  |
+| `--dry-run` |  |  |
 
 ### `ingest-legacy`
 
@@ -134,6 +147,18 @@ open the application window: one record folder, or a folder of records (project)
 | `--size` | window size, e.g. 1280x800 | (1280, 800) |
 | `--gpu` | graphics adapter: 'auto' (the discrete GPU if any) or its number (see the records page); default: the saved choice |  |
 
+### `seeg-app`
+
+open the sEEG branch's window (its own records, contacts and processing pages, the viewer, export)
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `--work`（必填） | the same work folder as the EEG window: the sEEG records are in <work>/records_seeg, parameters and results in <work>/seeg |  |
+| `--records` | folder of sEEG records (default: <work>/records_seeg) |  |
+| `--operator` |  |  |
+| `--size` |  | (1400, 860) |
+| `--gpu` |  |  |
+
 ### `export`
 
 export the final signal of the records (EDF+ or NPZ) with their labels, a labels.csv and an export.json
@@ -168,4 +193,74 @@ check the installation: runtime, graphics adapters, detector environment (torch,
 | 参数 | 说明 | 默认 |
 |---|---|---|
 | `--no-run` | do not run EventNet (only check that the files are there) |  |
+
+### `seeg-list`
+
+list the sEEG records of a folder (and their state in a work folder)
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `records` |  |  |
+| `--work` |  |  |
+
+### `seeg-quality`
+
+aids for judging contacts: per-contact numbers and the spectrogram wall of one record (evidence, not a verdict)
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `record` |  |  |
+| `--work`（必填） | work root (the session of the record is <work>/seeg/<id>) |  |
+| `--top` |  | 20 |
+| `--quiet` |  |  |
+
+### `seeg-remove`
+
+take contacts out of a record for the whole record (a person's decision: needs --operator), or put them back
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `record` |  |  |
+| `--work`（必填） |  |  |
+| `--operator`（必填） |  |  |
+| `--contacts`（必填） |  |  |
+| `--note` |  |  |
+| `--restore` |  |  |
+
+### `seeg-process`
+
+run the sEEG chain on a record: main band (+ HFO band) and the chosen reference
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `record` |  |  |
+| `--work`（必填） |  |  |
+| `--operator` |  |  |
+| `--montage` |  | bipolar |
+| `--highpass` |  | 0.5 |
+| `--lowpass` |  | 120.0 |
+| `--out-fs` |  | 500.0 |
+| `--notch` | notch frequency (off by default; the contacts of the 5-6 data carry no line) |  |
+| `--notch-harmonics` |  |  |
+| `--hfo` | also the HFO band, stored: ripple / fast_ripple / LO-HI (Hz, custom) |  |
+| `--quiet` |  |  |
+
+### `seeg-export`
+
+export processed sEEG records (EDF+ / NPZ) with labels, stimulation marks and masks; --eeg-export merges an EEG export folder
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `records` |  |  |
+| `--work`（必填） |  |  |
+| `--out`（必填） |  |  |
+| `--format` |  | edf |
+| `--ids` |  |  |
+| `--signals` |  | ['main', 'hfo'] |
+| `--channels` | only these rows of the result (names as in the viewer) |  |
+| `--no-doctor` |  |  |
+| `--no-masks` |  |  |
+| `--no-stim` |  |  |
+| `--operator` |  |  |
+| `--eeg-export` | folder of an EEG branch export (eegstudio export): copied to <out>/eeg and merged with this one in <out> |  |
 
