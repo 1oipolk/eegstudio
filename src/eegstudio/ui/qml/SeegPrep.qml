@@ -3,8 +3,9 @@ import QtQuick.Controls
 import QtQuick.Layouts
 
 // ② contacts and processing of the open sEEG record
-//   left:  the chain's parameters (main band, reference, HFO band) and the run
-//   right: the aids for judging contacts (spectrogram wall, per-contact numbers) and the decisions (remove a contact for the whole record, put it back)
+//   left:  S1 (what is marked) and S2 (what is done with the marks), the chain's parameters (main band and its filter, reference, HFO band) and the run
+//   right: the time-frequency picture of the contact in focus (switch contact by buttons, keys, the wall or the table), the spectrogram wall, the per-contact numbers and the
+//          decisions (remove a contact for the whole record, put it back)
 Rectangle {
     id: page
     color: "#f4f7f9"
@@ -40,6 +41,42 @@ Rectangle {
                 Flickable { anchors.fill: parent; anchors.margins: 8; contentHeight: pcol.height; clip: true
                     ScrollBar.vertical: ScrollBar { }
                     Column { id: pcol; width: parent.width - 12; spacing: 8
+                        // ---- S1: what is marked
+                        Rectangle { width: parent.width; height: s1col.height + 12; color: "white"; border.color: "#c9d3db"; radius: 3
+                            Column { id: s1col; x: 8; y: 6; width: parent.width - 16; spacing: 4
+                                Lbl { font.bold: true; text: "S1 标出（只标出，不改信号）" }
+                                Repeater { model: seeg.marksSummary
+                                    Row { spacing: 6
+                                        Lbl { width: 92; font.bold: true; text: modelData.reason }
+                                        Lbl { objectName: "marks_" + modelData.key; font.pixelSize: 11; text: modelData.marks + " 段 · " + modelData.contacts + " 个触点 · " + modelData.seconds + " 秒" } } }
+                                Lbl { visible: seeg.marksSummary.length === 0; font.pixelSize: 11; color: "#6b7a89"; text: "还没有标出的段" }
+                                Text { visible: seeg.marksNeedAids; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#8a5a00"
+                                    text: "限幅和平直要先点上面的“计算触点辅助”才会标出；电刺激来自日志，现在就有。" }
+                                CB { objectName: "checkMarks"; text: "到波形里检查 →"; onClicked: seeg.checkMarks() }
+                                Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"
+                                    text: "在波形页的“标出”标签里逐段看：可以“不是坏段”撤掉一个标出，也可以框选后“标出这段”；你的修改记在这条记录里。" } } }
+                        // ---- S2: what is done with the marks
+                        Rectangle { width: parent.width; height: s2col.height + 12; color: "white"; border.color: "#c9d3db"; radius: 3
+                            Column { id: s2col; x: 8; y: 6; width: parent.width - 16; spacing: 4
+                                Lbl { font.bold: true; text: "S2 处理方法（对标出的段）" }
+                                Flow { width: parent.width; spacing: 4
+                                    Lbl { width: 70; height: 26; text: "电刺激段" }
+                                    Chip { objectName: "stimKeep"; text: "保留"; checked: page.p.stimHandling === "keep"; onClicked: seeg.setParam("stimHandling", "keep") }
+                                    Chip { objectName: "stimBridge"; text: "线性桥接"; checked: page.p.stimHandling === "bridge"; onClicked: seeg.setParam("stimHandling", "bridge") } }
+                                Flow { width: parent.width; spacing: 4; visible: page.p.stimHandling === "bridge"
+                                    Lbl { width: 70; height: 26; text: "影响范围" }
+                                    Chip { objectName: "scopeMarked"; text: "已标出的触点"; checked: page.p.stimScope === "marked"; onClicked: seeg.setParam("stimScope", "marked") }
+                                    Chip { objectName: "scopeNear"; text: "＋同轴 ±2"; checked: page.p.stimScope === "near2"; onClicked: seeg.setParam("stimScope", "near2") }
+                                    Chip { objectName: "scopeAll"; text: "全部触点"; checked: page.p.stimScope === "all"; onClicked: seeg.setParam("stimScope", "all") } }
+                                Flow { width: parent.width; spacing: 4
+                                    Lbl { width: 70; height: 26; text: "其他标出段" }
+                                    Chip { objectName: "badKeep"; text: "保留"; checked: page.p.badHandling === "keep"; onClicked: seeg.setParam("badHandling", "keep") }
+                                    Chip { objectName: "badBridge"; text: "线性桥接"; checked: page.p.badHandling === "bridge"; onClicked: seeg.setParam("badHandling", "bridge") } }
+                                Text { objectName: "handlingText"; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; font.bold: true; color: "#243746"; text: seeg.handlingText }
+                                Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"
+                                    text: "保留：信号不变，导出的 masks 表里写着“kept”。线性桥接：这一段的原始采样换成两端之间的直线（在任何滤波之前，饱和的台阶不会进滤波器）；导出里写“bridged”。刺激的影响范围按实测：被刺激的一对约 95% 限幅；同轴 ±2 以内的触点 15–50% 幅度超过 3 倍（多半不限幅）；其他轴大多不受影响（有一条记录几乎全部触点都受影响）。" } } }
+
+                        Rectangle { width: parent.width; height: 1; color: "#c9d3db" }
                         Lbl { font.bold: true; text: "主频带（默认 0.5–120 Hz，输出 500 Hz）" }
                         Row { spacing: 6
                             CK { objectName: "hpOn"; text: "高通"; checked: page.p.highpassOn; onToggled: seeg.setParam("highpassOn", checked) }
@@ -53,6 +90,13 @@ Rectangle {
                             Lbl { text: "输出采样率" }
                             Num { objectName: "outFsField"; text: page.p.outFs; onEditingFinished: seeg.setParam("outFs", parseFloat(text)) }
                             Lbl { text: "Hz（要能整除记录采样率）" } }
+                        Flow { width: parent.width; spacing: 4
+                            Lbl { width: 70; height: 26; text: "滤波器" }
+                            Chip { objectName: "mainIir"; text: "因果 IIR"; checked: page.p.mainFilter === "iir"; onClicked: seeg.setParam("mainFilter", "iir") }
+                            Chip { objectName: "mainFir"; text: "线性相位 FIR"; checked: page.p.mainFilter === "fir"; onClicked: seeg.setParam("mainFilter", "fir") } }
+                        Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"
+                            text: page.p.mainFilter === "fir" ? "FIR：线性相位，滤波器的延迟事后拿掉，棘波的时刻不被滤波器移动；代价是用到几秒的“将来”（回顾性，不能用于实时），尖锐瞬态前后都有振铃。−3 dB 点在设定频率，阻带 60 dB；高通 0.5 Hz 的过渡带约 0.5 Hz，滤波器约 3600 点（500 Hz 下）。" :
+                                  "IIR：因果 Butterworth（高通 2 阶、低通 6 阶），不用将来的信号；相位有失真，棘波会略晚。" }
                         Row { spacing: 6
                             CK { objectName: "notchOn"; text: "50 Hz 陷波"; checked: page.p.notchOn; onToggled: seeg.setParam("notchOn", checked) }
                             CK { objectName: "notchHarm"; text: "含谐波"; enabled: page.p.notchOn; checked: page.p.notchHarmonics; onToggled: seeg.setParam("notchHarmonics", checked) } }
@@ -102,18 +146,32 @@ Rectangle {
 
             // ---------------------------------------------------------------- the aids and the decisions
             ColumnLayout { Layout.fillWidth: true; Layout.fillHeight: true; spacing: 0
+                SeegFocus { id: focusPanel; Layout.fillWidth: true; Layout.preferredHeight: Math.max(260, page.height * 0.40) }
                 RowLayout { Layout.fillWidth: true; Layout.margins: 6; spacing: 6
-                    Lbl { font.bold: true; text: "谱图墙（每个触点一格，全记录，纵轴 0.5–500 Hz 对数，横轴时间）" }
+                    Lbl { font.bold: true; text: "谱图墙（点一格＝看那个触点）" }
                     Item { Layout.fillWidth: true }
                     CB { text: "全部电极轴"; checkable: true; checked: seeg.wallShaft === ""; onClicked: seeg.setWallShaft("") }
                     Repeater { model: seeg.shafts
                         CB { objectName: "wallShaft_" + modelData; text: modelData; checkable: true; checked: seeg.wallShaft === modelData; onClicked: seeg.setWallShaft(modelData) } } }
-                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: Math.max(120, page.height * 0.30); color: "#e6ebf0"; border.color: "#c9d3db"
-                    Flickable { anchors.fill: parent; contentWidth: wall.implicitWidth; contentHeight: wall.implicitHeight; clip: true
+                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: Math.max(110, page.height * 0.20); color: "#e6ebf0"; border.color: "#c9d3db"
+                    Flickable { id: wallFlick; anchors.fill: parent; contentWidth: wall.implicitWidth; contentHeight: wall.implicitHeight; clip: true
                         ScrollBar.vertical: ScrollBar { }
                         ScrollBar.horizontal: ScrollBar { }
-                        Image { id: wall; objectName: "wallImage"; source: seeg.qualityName === "没有" ? "" : seeg.wallSource; cache: false; fillMode: Image.Pad } }
-                    Text { visible: seeg.qualityName === "没有"; anchors.centerIn: parent; font.pixelSize: 12; color: "#6b7a89"; text: "先点上面的“计算触点辅助”" } }
+                        Item { width: wall.implicitWidth; height: wall.implicitHeight
+                            Image { id: wall; objectName: "wallImage"; source: seeg.qualityName === "没有" ? "" : seeg.wallSource; cache: false; fillMode: Image.Pad }
+                            // the contact's name in every cell (the picture itself has none)
+                            Repeater { model: seeg.qualityName === "没有" ? [] : seeg.wallLayout.rows
+                                delegate: Item { id: wallRow; property int r: index
+                                    Repeater { model: modelData.names
+                                        Rectangle { objectName: "wallLabel_" + modelData; x: index * seeg.wallLayout.cw + 2; y: wallRow.r * seeg.wallLayout.ch + 2; width: cellName.implicitWidth + 4; height: 13; color: "#99000000"; radius: 2
+                                            Text { id: cellName; x: 2; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 9; color: "white"; text: modelData } } } } }
+                            Rectangle { id: focusCell; objectName: "wallFocus"; visible: x >= 0; color: "transparent"; border.color: "white"; border.width: 2
+                                width: seeg.wallLayout.cw; height: seeg.wallLayout.ch
+                                property var at: { var rows = seeg.wallLayout.rows; for (var r = 0; r < rows.length; r++) { var c = rows[r].names.indexOf(seeg.focus); if (c >= 0) return [r, c] } return [-1, -1] }
+                                x: at[1] >= 0 ? at[1] * seeg.wallLayout.cw : -1000
+                                y: at[0] >= 0 ? at[0] * seeg.wallLayout.ch : -1000 }
+                            MouseArea { objectName: "wallArea"; anchors.fill: parent; onClicked: function (m) { var n = seeg.wallContactAt(m.x, m.y); if (n !== "") { seeg.setFocus(n); focusPanel.forceActiveFocus() } } } } }
+                    Text { visible: seeg.qualityName === "没有"; anchors.centerIn: parent; font.pixelSize: 12; color: "#6b7a89"; text: "谱图墙要先点上面的“计算触点辅助”（上面的时频图不需要）" } }
                 RowLayout { Layout.fillWidth: true; Layout.margins: 6; spacing: 6
                     Lbl { font.bold: true; text: "触点（" + seeg.contacts.length + "）" }
                     Lbl { font.pixelSize: 11; color: "#6b7a89"; text: "只是线索，不是判定：持续异常也可能只是位置不同；发作时幅度会整体升高——看邻点相关和谱图，不要只看幅度" }
@@ -128,9 +186,10 @@ Rectangle {
                 ListView { id: ctable; objectName: "contactTable"; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; model: seeg.contacts
                     ScrollBar.vertical: ScrollBar { }
                     delegate: Rectangle { objectName: "contact_" + modelData.name; width: ctable.width; height: 24
-                        color: modelData.removed ? "#f3dde0" : modelData.selected ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "#eef2f5"
+                        color: modelData.removed ? "#f3dde0" : modelData.name === seeg.focus ? "#fff1c7" : modelData.selected ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "#eef2f5"
+                        MouseArea { objectName: "contactRow_" + modelData.name; anchors.fill: parent; onClicked: { seeg.setFocus(modelData.name); focusPanel.forceActiveFocus() } }
                         Row { x: 6; anchors.verticalCenter: parent.verticalCenter
-                            CheckBox { width: 28; height: 22; padding: 0; checked: modelData.selected; onClicked: seeg.toggleSelect(modelData.name) }
+                            CheckBox { objectName: "contactCheck_" + modelData.name; width: 28; height: 22; padding: 0; checked: modelData.selected; onClicked: seeg.toggleSelect(modelData.name) }
                             Text { width: 62; font.pixelSize: 12; font.bold: modelData.score > 0; text: modelData.name }
                             Text { width: 40; font.pixelSize: 11; color: modelData.score >= 2 ? "#a06a00" : "#243746"; text: modelData.score }
                             Text { width: 62; font.pixelSize: 11; text: modelData.std == null ? "—" : modelData.std }

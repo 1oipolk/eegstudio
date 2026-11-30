@@ -227,6 +227,17 @@ take contacts out of a record for the whole record (a person's decision: needs -
 | `--note` |  |  |
 | `--restore` |  |  |
 
+### `seeg-marks`
+
+S1: count (and list) the marked stretches of a record: stimulation, saturation, flat, the person's own
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `record` |  |  |
+| `--work`（必填） |  |  |
+| `--operator` |  |  |
+| `--list` | also list the first N stretches |  |
+
 ### `seeg-process`
 
 run the sEEG chain on a record: main band (+ HFO band) and the chosen reference
@@ -243,6 +254,10 @@ run the sEEG chain on a record: main band (+ HFO band) and the chosen reference
 | `--notch` | notch frequency (off by default; the contacts of the 5-6 data carry no line) |  |
 | `--notch-harmonics` |  |  |
 | `--hfo` | also the HFO band, stored: ripple / fast_ripple / LO-HI (Hz, custom) |  |
+| `--filter` | main band: causal Butterworth, or linear-phase FIR (delay taken out: retrospective) | iir |
+| `--stim-handling` | S2, stimulation marks: keep (only marked) or bridge (a straight line between the neighbours, before the filters) | keep |
+| `--stim-scope` | which contacts a bridged stimulation treats: those marked, + same shaft within 2, all | marked |
+| `--bad-handling` | S2, the other marks (saturation, flat, the person's own) | keep |
 | `--quiet` |  |  |
 
 ### `seeg-export`

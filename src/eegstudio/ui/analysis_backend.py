@@ -28,7 +28,7 @@ class Images(QQuickImageProvider):
         self.images[name] = QImage(np.ascontiguousarray(rgb).data, w, h, 3 * w, QImage.Format.Format_RGB888).copy()
 
     def requestImage(self, id, requested):  # noqa: A002 - PyQt6 signature: (id, requestedSize) -> (QImage, QSize)
-        img = self.images.get(id)
+        img = self.images.get(id.split("?", 1)[0])  # (a ?revision after the name only makes the URL new for the QML Image)
         if img is None:
             img = QImage(1, 1, QImage.Format.Format_RGB888)
             img.fill(0xE1E6EB)

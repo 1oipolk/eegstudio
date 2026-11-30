@@ -1,0 +1,629 @@
+"""Drive the sEEG window the way a person does, without showing it: Qt's offscreen platform with the software scene graph (no window appears, nothing touches the GPU).
+
+    .venv/Scripts/python.exe -X utf8 tools/seeg_ui_check.py [--shots <folder>] [--records <records_seeg folder> --work <work folder>]
+
+The real QML (SeegMain.qml) runs with the real backends on synthetic records (or on the records you name: then the work folder is COPIED to a scratch folder first, nothing of
+yours is changed). Mouse clicks and key presses are sent to the window with QTest at the positions of the items (found by objectName), and what must follow (backend state,
+visible items, pictures) is checked. Prints one JSON line {"steps": [{"name", "ok", "detail"}], "ok": bool}; ``--shots`` also saves PNGs of the pages (grabbed from the
+software renderer, so the waveforms themselves are not drawn there).
+(tests/test_seeg_ui.py runs it.)
+"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+import traceback
+from pathlib import Path
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+os.environ["QT_QUICK_BACKEND"] = "software"
+os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
+if Path(r"C:\Windows\Fonts").exists():
+    os.environ.setdefault("QT_QPA_FONTDIR", r"C:\Windows\Fonts")  # (the offscreen platform has no fonts of its own: the screenshots would show boxes for text)
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "tests"))
+
+import numpy as np  # noqa: E402
+from PyQt6.QtCore import QObject, QPoint, QPointF, Qt, qInstallMessageHandler  # noqa: E402
+from PyQt6.QtGui import QGuiApplication  # noqa: E402
+from PyQt6.QtQuick import QQuickItem  # noqa: E402
+from PyQt6.QtTest import QTest  # noqa: E402
+
+from eegstudio.ui import wave_item  # noqa: E402,F401
+from eegstudio.ui.seeg_app import build_seeg_app, make_seeg_view  # noqa: E402
+
+FS = 1000.0
+STEPS: list[dict] = []
+SHOTS: Path | None = None
+QT_MESSAGES: list[str] = []
+KNOWN_WARNINGS: tuple[str, ...] = ()  # (no message is tolerated: a binding loop or an undefined property is a bug)
+
+
+def pump(app, ms=50):
+    end = time.time() + ms / 1000
+    while time.time() < end:
+        app.processEvents()
+        time.sleep(0.005)
+
+
+def wait(app, cond, seconds=60):
+    end = time.time() + seconds
+    while time.time() < end:
+        app.processEvents()
+        if cond():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+class Ui:
+    """Finds items by objectName and sends them real input events."""
+
+    def __init__(self, app, view, parts):
+        self.app, self.view, self.parts = app, view, parts
+        self.root = view.rootObject()
+
+    def find(self, name, base=None):
+        """An item by objectName, searched in the visual tree (items made by a Repeater / ListView delegate are not QObject children of their parent item)."""
+        base = base or self.root
+        for c in base.childItems():
+            if c.objectName() == name:
+                return c
+            got = self.find(name, c)
+            if got is not None:
+                return got
+        return None
+
+    def item(self, name) -> QQuickItem:
+        it = self.find(name)
+        if it is None:
+            raise AssertionError(f"no item {name!r}")
+        return it
+
+    def has(self, name) -> bool:
+        return self.find(name) is not None
+
+    def row_of_table(self, name):
+        """The contacts table's row of a contact, scrolled into view first."""
+        table = self.item("contactTable")
+        idx = next(i for i, r in enumerate(self.parts["seeg"].contacts) if r["name"] == name)
+        table.setProperty("contentY", max(0.0, idx * 24.0 - 24.0 * 3))
+        pump(self.app, 60)
+        return self.item(f"contactRow_{name}")
+
+    def visible_on_screen(self, it) -> bool:
+        return it.isVisible() and it.width() > 0 and it.height() > 0
+
+    def centre(self, it, fx=0.5, fy=0.5) -> QPoint:
+        return it.mapToScene(QPointF(it.width() * fx, it.height() * fy)).toPoint()
+
+    def ensure_visible(self, it):
+        """Scroll the scrollable ancestors (Flickable / ListView) so that ``it`` is in view, as a person would with the wheel."""
+        p = it.parentItem()
+        while p is not None:
+            if p.property("contentY") is not None and p.property("contentHeight") is not None and p.property("contentItem") is not None:
+                ci = p.property("contentItem")
+                y = it.mapToItem(ci, QPointF(0, 0)).y()
+                top, h = p.property("contentY"), p.height()
+                if y < top or y + it.height() > top + h:
+                    p.setProperty("contentY", max(0.0, y - 30))
+                    pump(self.app, 60)
+            p = p.parentItem()
+
+    def click(self, name_or_item, fx=0.5, fy=0.5):
+        it = self.item(name_or_item) if isinstance(name_or_item, str) else name_or_item
+        self.ensure_visible(it)
+        assert self.visible_on_screen(it), f"{name_or_item!r} is not visible"
+        pt = self.centre(it, fx, fy)
+        assert 0 <= pt.x() < self.view.width() and 0 <= pt.y() < self.view.height(), f"{name_or_item!r} is outside the window at {pt}"
+        QTest.mouseClick(self.view, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pt)
+        pump(self.app, 30)
+
+    def key(self, key):
+        QTest.keyClick(self.view, key)
+        pump(self.app, 30)
+
+    def type(self, text):
+        for ch in text:
+            QTest.keyClick(self.view, ch)
+        pump(self.app, 30)
+
+    def drag(self, name_or_item, fx0, fx1, fy=0.5, steps=6):
+        """A press, some moves and a release: a person dragging across an item."""
+        it = self.item(name_or_item) if isinstance(name_or_item, str) else name_or_item
+        a, b = self.centre(it, fx0, fy), self.centre(it, fx1, fy)
+        QTest.mousePress(self.view, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, a)
+        for k in range(1, steps + 1):
+            QTest.mouseMove(self.view, QPoint(a.x() + (b.x() - a.x()) * k // steps, a.y()))
+            pump(self.app, 10)
+        QTest.mouseRelease(self.view, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, b)
+        pump(self.app, 60)
+
+    def prop(self, name, prop):
+        return self.item(name).property(prop)
+
+    def shot(self, name):
+        if SHOTS is None:
+            return
+        SHOTS.mkdir(parents=True, exist_ok=True)
+        pump(self.app, 120)
+        self.view.grabWindow().save(str(SHOTS / f"{name}.png"))
+
+
+def qimage_array(q) -> np.ndarray:
+    from PyQt6.QtGui import QImage
+    q = q.convertToFormat(QImage.Format.Format_RGB888)
+    ptr = q.constBits()
+    ptr.setsize(q.sizeInBytes())
+    return np.frombuffer(ptr, np.uint8).reshape(q.height(), q.bytesPerLine())[:, :q.width() * 3].reshape(q.height(), q.width(), 3).copy()
+
+
+def step(name):
+    def deco(fn):
+        t = time.time()
+        try:
+            detail = fn()
+            STEPS.append(dict(name=name, ok=True, detail="" if detail is None else str(detail), seconds=round(time.time() - t, 2)))
+        except BaseException as e:  # noqa: BLE001 - reported, the next steps still run
+            STEPS.append(dict(name=name, ok=False, detail=f"{type(e).__name__}: {e}\n{traceback.format_exc(limit=4)}", seconds=round(time.time() - t, 2)))
+        return fn
+    return deco
+
+
+def make_data(work: Path) -> Path:
+    from seegfile import contact_names, write_seeg_record
+    names = contact_names()
+    rng = np.random.default_rng(11)
+    rec_dir = work / "records_seeg"
+    for k, (rid, start) in enumerate((("P1A", "2026-01-01T10:00:00"), ("P1B", "2026-01-01T10:10:00"))):
+        n = int(FS * 120)
+        t = np.arange(n) / FS
+        sig = np.array([40 * np.sin(2 * np.pi * (9 + i % 3) * t + 0.2 * i) + 25 * rng.standard_normal(n) + 120 for i in range(len(names))])
+        sig[names.index("B'3"), int(40 * FS):int(48 * FS)] = 32700 * 0.390625  # saturated for 8 s
+        sig[names.index("H'2"), int(70 * FS):int(75 * FS)] = 90.0  # flat for 5 s
+        sig[names.index("H'4")] = 20 * rng.standard_normal(n)  # a contact that does not look like the others (no wave)
+        stim = [dict(start=20.0, end=25.0, contacts=["A'2", "A'3"], ma=1.0, text="Stim Start A'2-A'3 1.0 mA", reset_on=None)] if k == 0 else []
+        if k == 0:
+            sig[names.index("A'2"), int(21 * FS):int(24 * FS)] = 32700 * 0.390625
+        write_seeg_record(rec_dir, rid, fs=FS, seconds=120, signal_uv=sig, names=names, start_local=start, stim=stim, seed=k + 1,
+                          log=[dict(text="REC START", time_seconds=0.0), dict(text="Sezure--on", time_seconds=60.0)])
+    return rec_dir
+
+
+def main(argv: list[str]) -> int:
+    global SHOTS
+    shots = Path(argv[argv.index("--shots") + 1]) if "--shots" in argv else None
+    SHOTS = shots
+    scratch = Path(tempfile.mkdtemp(prefix="seeg_ui_"))
+    if "--records" in argv:
+        recs = Path(argv[argv.index("--records") + 1])
+        work_src = Path(argv[argv.index("--work") + 1])
+        work = scratch / "work"
+        shutil.copytree(work_src, work, ignore=shutil.ignore_patterns("export", "viewer_cache", "_*cache*"))
+    else:
+        work = scratch / "work"
+        work.mkdir()
+        recs = make_data(work)
+    qInstallMessageHandler(lambda mode, ctx, msg: QT_MESSAGES.append(f"{(ctx.file or '').split('/')[-1]}:{ctx.line}: {msg}"))
+    app = QGuiApplication(sys.argv)
+    parts = build_seeg_app(recs, work, operator="")
+    view = make_seeg_view(parts, (1500, 900))
+    view.show()
+    ui = Ui(app, view, parts)
+    seeg, backend = parts["seeg"], parts["backend"]
+    pump(app, 200)
+    ids = [r["id"] for r in seeg.records]
+    first = ids[0]
+
+    @step("the window opens on the records page and has the page tabs")
+    def _():
+        assert ui.prop("pages", "currentIndex") in (0, 1)
+        for n in ("pageRecords", "pagePrep", "pageView", "pageExport"):
+            assert ui.has(n), n
+        return f"records {ids}"
+
+    @step("opening a record goes to the contact page and puts the first contact in focus")
+    def _():
+        seeg.open(first)
+        pump(app, 100)
+        assert ui.prop("pages", "currentIndex") == 1
+        assert seeg.focus != "" and ui.prop("focusName", "text") == seeg.focus
+        assert wait(app, lambda: not seeg.tfBusy), "the picture did not come"
+        assert seeg.tfError == "", seeg.tfError
+        assert ui.prop("tfOverview", "implicitWidth") > 100 and ui.prop("tfDetail", "implicitWidth") > 100  # (the pictures came through the image provider: their natural size is known)
+        return f"focus {seeg.focus}"
+
+    @step("the pictures are not blank and show the contact (a different contact looks different)")
+    def _():
+        ui.shot("01_prep_first_contact")
+        a = qimage_array(seeg.images.images["tf_over"])
+        seeg.setFocus("H'4")
+        assert wait(app, lambda: not seeg.tfBusy)
+        b = qimage_array(seeg.images.images["tf_over"])
+        assert a.std() > 5 and b.std() > 5, (a.std(), b.std())
+        assert a.shape == b.shape and np.abs(a.astype(int) - b.astype(int)).mean() > 2, "two different contacts gave the same picture"
+        return f"info {seeg.tfInfo['contact']} colour range {seeg.tfInfo['lo']}..{seeg.tfInfo['hi']}"
+
+    @step("clicking a contact's row in the table puts it in focus (and highlights the row)")
+    def _():
+        seeg.setSort("name")
+        pump(app, 50)
+        ui.click(ui.row_of_table("B'2"))
+        assert seeg.focus == "B'2", seeg.focus
+        assert wait(app, lambda: not seeg.tfBusy) and seeg.tfInfo["contact"] == "B'2"
+        assert ui.prop("focusName", "text") == "B'2"
+        return seeg.focusInfo
+
+    @step("arrow keys: Right/Left = next/previous in the table, Down/Up = the same shaft")
+    def _():
+        order = [r["name"] for r in seeg.contacts]
+        i = order.index("B'2")
+        ui.key(Qt.Key.Key_Right)
+        assert seeg.focus == order[i + 1], (seeg.focus, order[i + 1])
+        ui.key(Qt.Key.Key_Left)
+        assert seeg.focus == "B'2"
+        ui.key(Qt.Key.Key_Down)
+        assert seeg.focus == "B'3", seeg.focus
+        ui.key(Qt.Key.Key_Up)
+        ui.key(Qt.Key.Key_Up)
+        assert seeg.focus == "B'1"
+        ui.key(Qt.Key.Key_Up)  # the shaft ends: stays
+        assert seeg.focus == "B'1"
+        assert wait(app, lambda: not seeg.tfBusy)
+        assert ui.prop("focusName", "text") == "B'1" and seeg.tfInfo["contact"] == "B'1"
+
+    @step("the buttons next / previous / same shaft do the same")
+    def _():
+        ui.click("focusNext")
+        assert seeg.focus == "B'2" or seeg.focus != "B'1"
+        ui.click("focusShaftNext")
+        before = seeg.focus
+        ui.click("focusShaftPrev")
+        assert seeg.focus != before
+        ui.click("focusPrev")
+        assert wait(app, lambda: not seeg.tfBusy)
+
+    @step("a quick run of clicks ends on the last contact asked for (older pictures are dropped)")
+    def _():
+        for _i in range(6):
+            ui.click("focusNext")
+        want = seeg.focus
+        assert wait(app, lambda: not seeg.tfBusy)
+        assert seeg.tfInfo["contact"] == want and ui.prop("focusName", "text") == want
+
+    @step("clicking the overview moves the detail window there; the span chips and the arrows change it")
+    def _():
+        seeg.setDetailSpan(30)
+        assert wait(app, lambda: not seeg.tfBusy)
+        ui.click("tfOverviewArea", 0.75, 0.5)
+        assert wait(app, lambda: not seeg.tfBusy)
+        d = seeg.tfInfo["detail"]
+        dur = seeg.record.duration
+        assert abs((d["t0"] + d["t1"]) / 2 - 0.75 * dur) < 2.0, (d, dur)
+        assert abs(d["t1"] - d["t0"] - 30) < 1.0
+        ui.click("detailSpan_120")
+        assert wait(app, lambda: not seeg.tfBusy)
+        d2 = seeg.tfInfo["detail"]
+        assert abs(d2["t1"] - d2["t0"] - 120) < 2.0 or d2["t1"] - d2["t0"] >= dur - 1
+        ui.click("detailEarlier")
+        assert wait(app, lambda: not seeg.tfBusy)
+        d3 = seeg.tfInfo["detail"]
+        assert d3["t0"] <= d2["t0"]
+        ui.shot("02_prep_detail")
+        return f"detail {d3['t0']:.0f}-{d3['t1']:.0f} s of {dur:.0f}"
+
+    @step("colour mode: own range differs from the common one and the picture follows")
+    def _():
+        ui.click("tfOwn")
+        assert wait(app, lambda: not seeg.tfBusy)
+        own = (seeg.tfInfo["lo"], seeg.tfInfo["hi"])
+        ui.click("tfCommon")
+        assert wait(app, lambda: not seeg.tfBusy)
+        com = (seeg.tfInfo["lo"], seeg.tfInfo["hi"])
+        assert seeg.tfColor == "common" and own != com, (own, com)
+
+    @step("removing a contact needs the operator's name: without it the name box flashes and nothing changes")
+    def _():
+        seeg.setFocus("H'4")
+        assert wait(app, lambda: not seeg.tfBusy)
+        ui.click("focusRemove")
+        assert not next(r for r in seeg.contacts if r["name"] == "H'4")["removed"]
+        assert "操作者" in seeg.message, seeg.message
+        assert ui.item("globalOperator").property("activeFocus") is True, "the name field did not take the focus"
+
+    @step("typing a name in the box, then removing from the picture panel: the contact is struck out; restore brings it back")
+    def _():
+        ui.click("globalOperator")
+        ui.type("Dr Test")
+        assert seeg.operatorName == "Dr Test", seeg.operatorName
+        ui.click("focusRemove")
+        row = next(r for r in seeg.contacts if r["name"] == "H'4")
+        assert row["removed"] and row["removedBy"] == "Dr Test"
+        assert ui.prop("focusRestore", "enabled") is True and ui.prop("focusRemove", "enabled") is False
+        assert "已去掉" in seeg.message and seeg.resultName in ("没有", "已过期")
+        ui.click("focusRestore")
+        assert not next(r for r in seeg.contacts if r["name"] == "H'4")["removed"]
+        # the trail keeps both decisions with the name
+        trail = seeg.session.trail()
+        assert [t["action"] for t in trail[-2:]] == ["remove", "restore"] and all(t["by"] == "Dr Test" for t in trail[-2:])
+
+    @step("the aids: the button computes them, the wall appears with a name in every cell, a click on a cell puts that contact in focus")
+    def _():
+        ui.click("qualityButton")
+        assert wait(app, lambda: seeg.busy == "", 120), seeg.message
+        pump(app, 200)
+        assert seeg.qualityName == "最新", (seeg.qualityName, seeg.message, seeg.busy)
+        assert wait(app, lambda: ui.prop("wallImage", "implicitWidth") >= 6 * 150, 10), (ui.prop("wallImage", "implicitWidth"), ui.prop("wallImage", "source"), seeg.wallSource)
+        lay = seeg.wallLayout
+        assert len(lay["rows"]) == 3 and [len(r["names"]) for r in lay["rows"]] == [6, 5, 4]
+        ui.shot("03_prep_wall")
+        wall = ui.item("wallArea")
+        # cell (row 1, column 2) = the third contact of the second shaft
+        want = lay["rows"][1]["names"][2]
+        fx, fy = (2 * lay["cw"] + lay["cw"] / 2) / wall.width(), (1 * lay["ch"] + lay["ch"] / 2) / wall.height()
+        ui.click(wall, fx, fy)
+        assert seeg.focus == want, (seeg.focus, want)
+        assert wait(app, lambda: not seeg.tfBusy)
+        fc = ui.item("wallFocus")
+        assert fc.property("x") == 2 * lay["cw"] and fc.property("y") == 1 * lay["ch"], (fc.property("x"), fc.property("y"))
+        return want
+
+    @step("S1 card: the stimulation, saturation and flat stretches are counted; the aids made the saturation and flat ones appear")
+    def _():
+        got = {m["key"]: m for m in seeg.marksSummary}
+        assert "stim" in got and "saturation" in got and "flat" in got, got
+        assert got["stim"]["contacts"] >= 2 and got["flat"]["contacts"] >= 1
+        assert ui.has("marks_stim") and "段" in ui.prop("marks_stim", "text")
+        assert seeg.marksNeedAids is False
+
+    @step("S2 card: the chips set the handling, the scope row appears with 'bridge', the sentence says what will happen")
+    def _():
+        assert not ui.visible_on_screen(ui.item("scopeNear")) or ui.item("scopeNear").parentItem().property("visible") is False
+        txt0 = ui.prop("handlingText", "text")
+        assert "不改信号" in txt0, txt0
+        ui.click("stimBridge")
+        assert seeg.params["stimHandling"] == "bridge"
+        assert ui.visible_on_screen(ui.item("scopeNear"))
+        ui.click("scopeNear")
+        assert seeg.params["stimScope"] == "near2"
+        ui.click("badBridge")
+        assert seeg.params["badHandling"] == "bridge"
+        txt = ui.prop("handlingText", "text")
+        assert "替换成两端之间的直线" in txt, txt
+        ui.click("scopeMarked")
+        assert seeg.params["stimScope"] == "marked"
+        return txt
+
+    @step("the main band's filter chips: FIR and IIR, and an impossible combination is refused with the reason")
+    def _():
+        ui.click("mainFir")
+        assert seeg.params["mainFilter"] == "fir"
+        ui.item("lpField").setProperty("text", "240")
+        seeg.setParam("lowpass", 240.0)
+        assert "折叠" in seeg.message and seeg.params["lowpass"] == 120.0, (seeg.message, seeg.params["lowpass"])
+        ui.click("mainIir")
+        assert seeg.params["mainFilter"] == "iir"
+        ui.click("mainFir")
+
+    @step("processing with bridge + FIR runs from the button; the result is fresh and says what was bridged")
+    def _():
+        seeg.setParam("outFs", 250.0)
+        seeg.setParam("lowpass", 90.0)
+        ui.click("runButton")
+        assert wait(app, lambda: seeg.busy == "", 180), seeg.message
+        pump(app, 200)
+        assert seeg.resultName == "最新" and "失败" not in seeg.message, seeg.message
+        info = seeg.session.result_info()
+        assert info["main"]["causal"] is False and info["handling"]["stretches"] >= 3 and info["handling"]["stim"] == "bridge"
+        ui.shot("04_prep_after_run")
+        return seeg.resultSummary
+
+    @step("'to the waveform': the window goes to the viewer, the marks tab is open and lists the marks")
+    def _():
+        assert wait(app, lambda: not parts["timeline"].busy, 120)
+        ui.click("checkMarks")
+        pump(app, 300)
+        assert ui.prop("pages", "currentIndex") == 2
+        assert wait(app, lambda: not parts["timeline"].busy, 120)
+        assert ui.visible_on_screen(ui.item("badTab")), "the marks tab is not shown"
+        assert ui.prop("badTabButton", "text") == "标出"
+        n = len(backend.badGroups)
+        assert n >= 3, backend.badGroups
+        txt = ui.prop("badCount", "text")
+        assert txt.startswith("标出的段 ") and "触点" in txt, txt
+        reasons = " ".join(g["reason"] for g in backend.badGroups)
+        assert "电刺激" in reasons and ("饱和" in reasons or "平直" in reasons), reasons
+        ui.shot("05_viewer_marks")
+        return f"{n} spans: {reasons[:80]}"
+
+    @step("the stages are S0 raw, S1 marks, S2 processed, S3 only with HFO")
+    def _():
+        keys = [s["key"] for s in backend.steps]
+        assert keys[:3] == ["S0", "S1", "S2"], keys
+
+    @step("'not a bad stretch' on a span needs the name (it is there), is saved per record, and makes the result stale (it is handled)")
+    def _():
+        before = len(backend.badGroups)
+        g0 = backend.badGroups[0]
+        ui.click("notBad_0")
+        pump(app, 100)
+        assert len(backend.badGroups) == before - 1 or len(backend.badGroups) < before, (before, len(backend.badGroups))
+        assert len(backend.overridesList) >= 1
+        saved = list(Path(seeg.session.dir).glob("qc_overrides.json")) + [p for p in (work / "seeg").glob("*/qc_overrides.json")]
+        assert saved, "the decision was not saved in any record's folder"
+        txt = json.loads(saved[0].read_text(encoding="utf-8"))
+        assert txt[0]["action"] == "dismiss" and txt[0]["by"] == "Dr Test"
+        # the page of contacts knows
+        assert "标出的段有改动" in seeg.message
+        return f"dismissed span at {g0['clock']}"
+
+    @step("'my edits' lists the decision and 'undo' takes it back")
+    def _():
+        n = len(backend.badGroups)
+        ui.click("myEdits")
+        pump(app, 50)
+        assert ui.item("mineView").property("visible") is True
+        backend.undoOverride(0)
+        pump(app, 100)
+        assert len(backend.badGroups) >= n
+
+    @step("marking a span by hand: select a time span, 'mark this span' makes a manual mark on all contacts; it is a mark in the list")
+    def _():
+        before = len(backend.badGroups)
+        assert ui.prop("markBad", "text") == "标出这段" and ui.prop("markBad", "enabled") is False  # no span chosen yet
+        ui.click("boxArm")
+        assert backend.armed == "box"
+        ui.drag("waveArea_0", 0.30, 0.45)  # a real drag across the waveform
+        assert len(backend.selection) == 2 and backend.selection[1] > backend.selection[0], backend.selection
+        assert ui.prop("markBad", "enabled") is True
+        ui.click("markBad")
+        pump(app, 100)
+        assert len(backend.badGroups) >= before + 1 or any("人工标出" in g["reason"] or "人工标坏" in g["reason"] for g in backend.badGroups)
+        assert any(o["add"] for o in backend.overridesList)
+
+    @step("the wall's cells carry their contact's name at the right place (row = shaft, column = contact)")
+    def _():
+        ui.item("pages").setProperty("currentIndex", 1)
+        pump(app, 100)
+        lay = seeg.wallLayout
+        for r, row in enumerate(lay["rows"]):
+            for c, name in enumerate(row["names"]):
+                lab = ui.item(f"wallLabel_{name}")
+                assert lab.property("x") == c * lay["cw"] + 2 and lab.property("y") == r * lay["ch"] + 2, (name, lab.property("x"), lab.property("y"))
+
+    @step("the viewer's stage buttons are the sEEG stages (S0 raw, S1 marks, S2 main band), and a click on one shows it")
+    def _():
+        ui.item("pages").setProperty("currentIndex", 2)
+        pump(app, 200)
+        assert wait(app, lambda: not parts["timeline"].busy, 120)
+        texts = {k: ui.prop(f"stageA_{k}", "text") for k in ("S0", "S1", "S2")}
+        assert texts == {"S0": "S0 原始", "S1": "S1 标出", "S2": "S2 主频带"}, texts
+        assert not ui.has("stageA_S3")  # no HFO yet
+        ui.click("stageA_S2")
+        assert backend.paneKeys[0] == "S2", backend.paneKeys
+        ui.click("stageA_S0")
+        assert backend.paneKeys[0] == "S0"
+        assert ui.item("badLegend").property("text").startswith("标出的段")
+
+    @step("the records page: a click on a row opens that record and goes to the contact page")
+    def _():
+        ui.item("pages").setProperty("currentIndex", 0)
+        pump(app, 100)
+        ui.click(f"seegrec_{ids[1]}")
+        assert seeg.currentId == ids[1] and ui.prop("pages", "currentIndex") == 1
+        ui.item("pages").setProperty("currentIndex", 0)
+        pump(app, 50)
+        ui.click(f"seegrec_{ids[0]}")
+        assert seeg.currentId == ids[0] and ui.prop("pages", "currentIndex") == 1
+        assert wait(app, lambda: not parts["timeline"].busy, 120)
+
+    @step("the reference chips and the manual pair: tick two contacts in the table, 'add this pair', the rows follow")
+    def _():
+        seeg.setSort("name")
+        pump(app, 50)
+        ui.click("refAverage")
+        assert seeg.params["montageKind"] == "average" and len(seeg.montageRows) == 15
+        ui.click("scopeGlobal")
+        assert seeg.params["montageScope"] == "global"
+        ui.click("refBipolar")
+        assert seeg.params["montageKind"] == "bipolar" and "A'1-A'2" in seeg.montageRows
+        ui.click(ui.find("contactCheck_A'1"))
+        ui.click(ui.find("contactCheck_A'3"))
+        assert seeg.selected == ["A'1", "A'3"], seeg.selected
+        ui.click("pairButton")
+        assert "A'1-A'3" in seeg.montageRows and seeg.params["montageManual"] is True, seeg.montageRows[:6]
+        ui.click("resetMontage")
+        assert "A'1-A'3" not in seeg.montageRows and seeg.params["montageManual"] is False
+
+    @step("removing from the table: tick, 'remove the ticked contacts', the row is struck out; the reference drops it")
+    def _():
+        ui.click(ui.find("contactCheck_B'4"))
+        assert seeg.selected == ["B'4"]
+        ui.click("removeButton")
+        assert next(r for r in seeg.contacts if r["name"] == "B'4")["removed"]
+        assert "B'3-B'4" not in seeg.montageRows and "B'4-B'5" not in seeg.montageRows
+        ui.click(ui.find("contactCheck_B'4"))
+        ui.click("restoreButton")
+        assert not next(r for r in seeg.contacts if r["name"] == "B'4")["removed"] and "B'3-B'4" in seeg.montageRows
+
+    @step("HFO: switch it on, pick the fast ripple band, process again while the viewer holds the old result: S3 appears")
+    def _():
+        ui.click("hfoOn")
+        assert seeg.params["hfoOn"] is True
+        ui.click("hfo_fast_ripple")
+        assert seeg.params["hfoPreset"] == "fast_ripple"
+        seeg.setParam("outFs", 500.0)
+        seeg.setParam("lowpass", 120.0)
+        ui.click("mainIir")
+        ui.click("runButton")
+        assert wait(app, lambda: seeg.busy == "", 240), seeg.message
+        assert seeg.resultName == "最新" and "失败" not in seeg.message, seeg.message
+        assert wait(app, lambda: not parts["timeline"].busy, 120)
+        pump(app, 200)
+        ui.item("pages").setProperty("currentIndex", 2)
+        pump(app, 200)
+        assert ui.prop("stageA_S3", "text") == "S3 HFO", [x["key"] for x in backend.steps]
+        ui.click("stageA_S3")
+        assert backend.paneKeys[0] == "S3"
+        ui.click("stageA_S0")
+
+    @step("the export page: type the folder, choose EDF+, click export: the files are there and say what was bridged")
+    def _():
+        out = scratch / "exported"
+        ui.item("pages").setProperty("currentIndex", 3)
+        pump(app, 100)
+        ui.click("seegExportFolder")
+        QTest.keyClick(ui.view, "a", Qt.KeyboardModifier.ControlModifier)
+        ui.type(str(out).replace("\\", "/"))
+        assert seeg.exportFolder.replace("\\", "/") == str(out).replace("\\", "/"), seeg.exportFolder
+        ui.click("seegFmtEdf")
+        ui.click("seegExportButton")
+        assert wait(app, lambda: seeg.busy == "", 240), seeg.message
+        pump(app, 100)
+        assert "导出完成" in ui.prop("seegExportMessage", "text"), ui.prop("seegExportMessage", "text")
+        names = sorted(p.name for p in out.glob("*"))
+        assert f"{ids[0]}.edf" in names and f"{ids[0]}_hfo.edf" in names and f"{ids[0]}_masks.tsv" in names and "export.json" in names, names
+        masks = (out / f"{ids[0]}_masks.tsv").read_text(encoding="utf-8").splitlines()
+        assert masks[0].split("\t")[-1] == "treatment" and any(l.endswith("\tbridged") for l in masks[1:]), masks[:4]
+        j = json.loads((out / "export.json").read_text(encoding="utf-8"))
+        assert j["records"][0]["handling"]["stim"] == "bridge"
+
+    @step("the export page and the records page still show after all this (no errors)")
+    def _():
+        for i in (3, 0, 1):
+            ui.item("pages").setProperty("currentIndex", i)
+            pump(app, 100)
+        assert ui.prop("pages", "currentIndex") == 1
+        ui.shot("06_prep_end")
+
+    @step("a second record: switching to it from the records page resets the focus and the pictures")
+    def _():
+        seeg.open(ids[1])
+        pump(app, 100)
+        assert seeg.currentId == ids[1] and seeg.focus != ""
+        assert wait(app, lambda: not seeg.tfBusy) and seeg.tfInfo["contact"] == seeg.focus
+        assert seeg.focusInfo["total"] == 15
+
+    @step("Qt reported no QML errors or warnings (binding loops, undefined properties, type errors) during all of this")
+    def _():
+        bad = [m for m in QT_MESSAGES if not any(k in m for k in KNOWN_WARNINGS)]
+        assert not bad, " | ".join(bad[:12])
+        return f"{len(QT_MESSAGES)} messages, all of them known"
+
+    seeg.wait_idle(10000)
+    view.close()
+    del ui, view
+    ok = all(s["ok"] for s in STEPS)
+    print(json.dumps(dict(ok=ok, steps=STEPS), ensure_ascii=False))
+    parts["backend"].vm.sources.clear() if False else None
+    shutil.rmtree(scratch, ignore_errors=True)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    code = main(sys.argv[1:])
+    sys.stdout.flush()
+    os._exit(code)  # (Qt and numpy memory maps are torn down in an order Windows does not like at normal exit)

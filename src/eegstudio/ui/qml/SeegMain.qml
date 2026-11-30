@@ -14,7 +14,7 @@ Rectangle {
                 TabButton { objectName: "pagePrep"; text: "② 触点与处理"; font.pixelSize: 13; implicitHeight: 30; implicitWidth: 120 }
                 TabButton { objectName: "pageView"; text: "③ 检查（波形）"; font.pixelSize: 13; implicitHeight: 30; implicitWidth: 140 }
                 TabButton { objectName: "pageExport"; text: "④ 导出"; font.pixelSize: 13; implicitHeight: 30; implicitWidth: 100 }
-                onCurrentIndexChanged: { if (currentIndex === 2) { viewerPage.forceActiveFocus(); backend.refresh() } }
+                onCurrentIndexChanged: { if (currentIndex === 2) { viewerPage.forceActiveFocus(); backend.refresh() } if (currentIndex === 1) seeg.ensureFocus() }
             }
             Rectangle { id: operatorBox; Layout.preferredWidth: 270; Layout.preferredHeight: 30; color: opFlash ? "#d0364a" : "#243746"
                 property bool opFlash: false  // a decision wanted a name and there was none: this box turns red for a moment and the field takes the focus
@@ -46,7 +46,8 @@ Rectangle {
         }
     }
     Connections { target: seeg
-        function onRecordOpened(rid) { if (pages.currentIndex === 0) pages.currentIndex = 1 }
+        function onRecordOpened(rid) { if (pages.currentIndex === 0) pages.currentIndex = 1; else if (pages.currentIndex === 1) seeg.ensureFocus() }
+        function onShowMarks() { pages.currentIndex = 2; viewerPage.showBadTab(); backend.nextBad(1) }
         function onResultReady() { backend.refresh() }
     }
 }

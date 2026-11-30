@@ -81,7 +81,7 @@ def test_removing_a_contact_and_processing_lets_go_of_the_old_result_and_shows_t
     seeg.run()
     assert wait(lambda: seeg.busy == "") and seeg.resultName == "最新", seeg.message
     vm = timeline_ready(parts)
-    assert "S1" in vm.sources and vm.sources["S1"].reference == "bipolar"
+    assert "S2" in vm.sources and vm.sources["S2"].reference == "bipolar"
     # a second run replaces the result files that the viewer maps: the viewer lets go first (aboutToProcess -> raw state), then shows the new result
     del vm  # (this test's own hold on the old state: the application's viewer lets go by itself)
     import gc
@@ -93,7 +93,7 @@ def test_removing_a_contact_and_processing_lets_go_of_the_old_result_and_shows_t
     assert seeg.resultName == "最新" and "已去掉 1 个触点" in seeg.resultSummary and "失败" not in seeg.message, seeg.message
     assert wait(lambda: not parts["timeline"].busy)
     vm2 = parts["backend"].vm
-    assert "S1" in vm2.sources and "A'1-A'2" not in vm2.sources["S1"].names and "A'2-A'3" in vm2.sources["S1"].names
+    assert "S2" in vm2.sources and "A'1-A'2" not in vm2.sources["S2"].names and "A'2-A'3" in vm2.sources["S2"].names
     # another record of the patient: the viewer goes to it on the same timeline
     seeg.open("R2")
     assert wait(lambda: not parts["timeline"].busy)

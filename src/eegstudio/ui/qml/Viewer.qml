@@ -19,6 +19,7 @@ Rectangle {
     property bool moreOpen: false  // the display options row under the toolbar
 
     Component.onCompleted: backend.setTabTool(tabs.currentIndex)
+    function showBadTab() { tabs.currentIndex = 0 }  // (the sEEG window: "look at the marks" from the contact page)
     Connections { target: backend; function onLabelPicked(id) { labels.select(id) } }
 
     Keys.onPressed: (e) => {
@@ -206,7 +207,7 @@ Rectangle {
                     (e.modifiers & Qt.ControlModifier) !== 0, (e.modifiers & Qt.ShiftModifier) !== 0, (e.modifiers & Qt.AltModifier) !== 0,
                     Math.max(0, Math.min(1, hover.point.position.x / plot.width)))
             }
-            MouseArea { id: ma; anchors.fill: parent; acceptedButtons: Qt.LeftButton
+            MouseArea { id: ma; objectName: "waveArea_" + pane.index; anchors.fill: parent; acceptedButtons: Qt.LeftButton
                 property real lastX: 0
                 property real pressX: 0
                 property bool moved: false
@@ -357,7 +358,7 @@ Rectangle {
             Rectangle { objectName: "drawer"; Layout.fillHeight: true; Layout.preferredWidth: 340; Layout.maximumWidth: 340; clip: true; color: "#f7f9fb"
                 ColumnLayout { anchors.fill: parent; spacing: 0
                     TabBar { id: tabs; objectName: "tabs"; Layout.fillWidth: true; currentIndex: 1; onCurrentIndexChanged: backend.setTabTool(currentIndex)
-                        TabButton { objectName: "badTabButton"; text: "坏道"; font.pixelSize: 12; implicitHeight: 26; visible: !backend.seegMode; width: visible ? implicitWidth : 0 }
+                        TabButton { objectName: "badTabButton"; text: backend.seegMode ? "标出" : "坏道"; font.pixelSize: 12; implicitHeight: 26 }
                         TabButton { text: "通道"; font.pixelSize: 12; implicitHeight: 26 }
                         TabButton { text: "分析"; font.pixelSize: 12; implicitHeight: 26 }
                         TabButton { objectName: "judgeTab"; text: "判读"; font.pixelSize: 12; implicitHeight: 26 }
@@ -374,9 +375,9 @@ Rectangle {
                             // what the colours mean
                             Row { Layout.leftMargin: 6; spacing: 4
                                 Rectangle { width: 10; height: 10; y: 2; color: "#d0364a"; opacity: 0.45 }
-                                Text { font.pixelSize: 10; color: "#41546a"; text: "无效（检出的坏段）" }
-                                Rectangle { width: 10; height: 10; y: 2; color: "#6b7a89"; opacity: 0.45 }
-                                Text { font.pixelSize: 10; color: "#41546a"; text: "未知（滤波器预热/恢复期）" }
+                                Text { objectName: "badLegend"; font.pixelSize: 10; color: "#41546a"; text: backend.seegMode ? "标出的段（电刺激、限幅、平直、人工）" : "无效（检出的坏段）" }
+                                Rectangle { visible: !backend.seegMode; width: 10; height: 10; y: 2; color: "#6b7a89"; opacity: 0.45 }
+                                Text { visible: !backend.seegMode; font.pixelSize: 10; color: "#41546a"; text: "未知（滤波器预热/恢复期）" }
                                 Text { font.pixelSize: 10; color: "#286579"; text: " ⓘ"
                                     MouseArea { id: legendHelp; anchors.fill: parent; hoverEnabled: true }
                                     ToolTip.visible: legendHelp.containsMouse; ToolTip.text: "S0/S1 显示第一轮质量检测（平直、饱和、恢复保持）；S2 以后显示处理后的掩码：第一轮的＋残余复检（S7）发现的“综合离群”等，后者在处理时已置零/插值。灰色不是坏段，是滤波器刚开始或刚越过一段置零后还没稳定的几秒。下面的清单只列无效段（第一轮＋你标的），“不是坏段”会进入预处理。" } }
@@ -384,14 +385,14 @@ Rectangle {
                             Rectangle { Layout.fillWidth: true; Layout.margins: 4; Layout.preferredHeight: manualCol.height + 10; color: "#eef3f7"; radius: 3
                                 Column { id: manualCol; x: 6; y: 5; width: parent.width - 12; spacing: 4
                                     Row { spacing: 4
-                                        CL { text: "手动标坏"; font.bold: true; anchors.verticalCenter: parent.verticalCenter }
+                                        CL { text: backend.seegMode ? "手动标出" : "手动标坏"; font.bold: true; anchors.verticalCenter: parent.verticalCenter }
                                         Chip { objectName: "boxArm"; text: "框选"; checked: backend.armed === "box"; onClicked: backend.setArmed("box") }
                                         Chip { objectName: "badLinesArm"; text: "标起止"; checked: backend.armed === "lines"; accent: "#d0364a"; onClicked: backend.setArmed("lines") } }
                                     Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#41546a"
                                         text: backend.selection.length === 2 ? "选区 " + backend.selectionText : backend.armed === "lines" ? "单击波形放起点，再单击放终点" : backend.armed === "box" ? "在波形上拖出一段时间" : "先选“框选”（拖动）或“标起止”（两次单击）定一段时间" }
                                     Row { spacing: 4
                                         CB { objectName: "badChannelsButton"; text: (badTab.picked.length === 0 ? "所有通道" : badTab.picked.length + " 个通道") + " ▾"; onClicked: chMenu.open() }
-                                        CB { objectName: "markBad"; text: "标为坏段"; enabled: backend.selection.length === 2
+                                        CB { objectName: "markBad"; text: backend.seegMode ? "标出这段" : "标为坏段"; enabled: backend.selection.length === 2
                                             onClicked: backend.addBadFromSelection(badTab.picked.length === 0 ? "*" : badTab.picked.join(",")) } }
                                     Row { spacing: 6
                                         CB { objectName: "myEdits"; text: (badTab.showMine ? "▾ " : "▸ ") + "我的修改（" + backend.overridesList.length + "）"; onClicked: badTab.showMine = !badTab.showMine }
@@ -432,7 +433,7 @@ Rectangle {
                                         CB { text: "取消"; onClicked: backend.cancelBadAdjust() } }
                                     Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: "在波形上拖动这段两端的深红把手，或输入起止。通常在看 S1 时调整；保存后从 S2 起的预览和处理按新范围（要重新预览或处理）。" } } }
                             RowLayout { Layout.margins: 4
-                                CL { text: "坏段 " + backend.badGroups.length + " 段（各通道合在一起）"; font.bold: true }
+                                CL { objectName: "badCount"; text: (backend.seegMode ? "标出的段 " : "坏段 ") + backend.badGroups.length + " 段（各" + (backend.seegMode ? "触点" : "通道") + "合在一起）"; font.bold: true }
                                 Item { Layout.fillWidth: true }
                                 CB { text: "◀"; implicitWidth: 28; onClicked: backend.nextBad(-1) }
                                 CB { text: "▶"; implicitWidth: 28; onClicked: backend.nextBad(1) } }
@@ -665,12 +666,12 @@ Rectangle {
                                 Column { visible: judgeCol.showAuto; width: parent.width; spacing: 4
                                     // which models are run (several can be ticked; the same setting as on the preprocessing page) and which one is SHOWN (one at a time)
                                     Flow { width: parent.width; spacing: 4
-                                        CL { text: "运行"; anchors.verticalCenter: parent.verticalCenter }
+                                        CL { text: "运行"; height: 26; verticalAlignment: Text.AlignVCenter }
                                         Repeater { model: labels.detectorNames
                                             CK { objectName: "runBox_" + modelData; text: labels.detectorTexts[index]; checked: labels.runDetectors.indexOf(modelData) >= 0
                                                 onToggled: { labels.setRunDetector(modelData, checked); checked = Qt.binding(function() { return labels.runDetectors.indexOf(modelData) >= 0 }) } } } }
                                     Flow { width: parent.width; spacing: 4
-                                        CL { text: "显示"; anchors.verticalCenter: parent.verticalCenter }
+                                        CL { text: "显示"; height: 26; verticalAlignment: Text.AlignVCenter }
                                         Repeater { model: labels.detectorNames
                                             Chip { objectName: "showModel_" + modelData; text: modelData; enabled: labels.scannedDetectors.indexOf(modelData) >= 0; checked: labels.detector === modelData
                                                 ToolTip.visible: hovered; ToolTip.delay: 500; ToolTip.text: enabled ? "波形上、模型栏、概率曲线和阈值都按这个模型" : "这个模型还没有扫描结果：勾上“运行”再点“全段判别”"

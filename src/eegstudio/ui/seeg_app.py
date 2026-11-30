@@ -71,9 +71,10 @@ def build_seeg_app(records_dir: str | Path, work_dir: str | Path, operator: str 
         return build_record_state(rec, ses)
 
     vm, steps = single_state()
-    viewer = ViewerBackend(vm, steps, [], operator, on_overrides=lambda o: None)
+    ses_now = current()[1]
+    viewer = ViewerBackend(vm, steps, ses_now.overrides() if ses_now else [], operator, on_overrides=ses_now.save_overrides if ses_now else (lambda o: None))
     viewer.set_seeg_mode(True)
-    viewer.rebind(vm, steps, [], lambda o: None, None)
+    viewer.rebind(vm, steps, ses_now.overrides() if ses_now else [], ses_now.save_overrides if ses_now else (lambda o: None), getattr(vm, "seeg_base_masks", None))
     analysis = AnalysisBackend(viewer, cache_dir=work_dir / "seeg" / "_analysis_cache")
     viewer.stateChanged.connect(analysis.changed)
     rec0, ses0 = current()
@@ -126,7 +127,7 @@ def build_seeg_app(records_dir: str | Path, work_dir: str | Path, operator: str 
         old = viewer.vm
         vm2 = res["vm"]
         vm2.inherit_view(old)
-        viewer.rebind(vm2, res["steps"], [], lambda o: None, None)
+        viewer.rebind(vm2, res["steps"], res["overrides"], res["save_overrides"], res["base_masks"])
         viewer.set_scope("timeline")
         analysis.cache_dir = work_dir / "seeg" / "_analysis_cache"
         analysis.rebind()
@@ -153,9 +154,10 @@ def build_seeg_app(records_dir: str | Path, work_dir: str | Path, operator: str 
         """Before a run: the viewer lets go of the stored result (files that are mapped cannot be replaced on Windows) and shows the raw signal meanwhile."""
         timeline.invalidate()
         rec, _ = current()
-        vm2, steps2 = build_record_state(rec, None, seeg.session.cache_dir if seeg.session else None)
+        ses = seeg.session
+        vm2, steps2 = build_record_state(rec, ses, ses.cache_dir if ses else None, results=False)
         vm2.inherit_view(viewer.vm)
-        viewer.rebind(vm2, steps2, [], lambda o: None, None)
+        viewer.rebind(vm2, steps2, ses.overrides() if ses else [], ses.save_overrides if ses else (lambda o: None), getattr(vm2, "seeg_base_masks", None))
         viewer.set_scope("record")
         analysis.rebind()  # (the analysis page also holds the state: it must follow)
         gc.collect()
@@ -169,40 +171,32 @@ def build_seeg_app(records_dir: str | Path, work_dir: str | Path, operator: str 
     seeg.aboutToProcess.connect(release_result)
     seeg.resultReady.connect(after_result)
     seeg.operatorNeeded.connect(lambda: None)
+    viewer.overridesChanged.connect(seeg.marksEdited)  # a stretch dismissed / marked in the viewer: the marks in force changed, a result that treats them is stale
     return dict(seeg=seeg, backend=viewer, analysis=analysis, labels=labels, timeline=timeline, cur=cur, jump_to_record=jump_to_record, on_opened=on_opened,
                 set_operator=lambda name: [setattr(o, "operatorName", name) for o in (seeg, viewer, labels)])
 
 
-def open_seeg_app(records_dir: str, work_dir: str, size=(1300, 820), operator: str = "", gpu: str | None = None):  # pragma: no cover - needs a display
-    """The sEEG window. ``records_dir``: the folder of sEEG records (default: ``<work>/records_seeg``)."""
-    os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
-    import sys
-
-    from PyQt6.QtCore import QTimer, QUrl
-    from PyQt6.QtGui import QGuiApplication
+def make_seeg_view(parts: dict, size=(1300, 820), gpu_backend=None):  # pragma: no cover - needs Qt Quick (tested by tools/seeg_ui_check.py on the offscreen platform)
+    """The QML view of the sEEG window for ``parts`` (from ``build_seeg_app``), not shown yet: context properties, image providers, the viewer's scene-graph items."""
+    from PyQt6.QtCore import QUrl
     from PyQt6.QtQuick import QQuickView
 
-    from . import gpu as gpu_mod
-    from . import wave_item  # noqa: F401  (registers the QML types)
+    from . import wave_item
 
-    gpu_info = gpu_mod.apply(gpu)
-    app = QGuiApplication.instance() or QGuiApplication(sys.argv)
-    parts = build_seeg_app(records_dir, work_dir, operator)
     view = QQuickView()
     view.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
     ctx = view.engine().rootContext()
-    gpu_be = gpu_mod.backend(gpu_info)
     for name in ("seeg", "backend", "analysis", "labels", "timeline"):
         ctx.setContextProperty(name, parts[name])
-    ctx.setContextProperty("gpu", gpu_be)
+    if gpu_backend is not None:
+        ctx.setContextProperty("gpu", gpu_backend)
     view.engine().addImageProvider("analysis", parts["analysis"].images)
     view.engine().addImageProvider("seeg", parts["seeg"].images)
-    view._keep = (parts, gpu_be)
+    view._keep = (parts, gpu_backend)
     view.setSource(QUrl.fromLocalFile(str(Path(__file__).parent / "qml" / "SeegMain.qml")))
     if view.status() != QQuickView.Status.Ready:
         raise SystemExit("QML errors: " + "; ".join(e.toString() for e in view.errors()))
     view.resize(*size)
-    view.show()
     root = view.rootObject()
     backend = parts["backend"]
     backend.set_items([[root.findChild(wave_item.WaveItem, f"wave_{p}_{l}") for l in (0, 1)] for p in (0, 1)])
@@ -210,6 +204,25 @@ def open_seeg_app(records_dir: str, work_dir: str, size=(1300, 820), operator: s
                            [(root.findChild(wave_item.MaskItem, f"laneRects_{p}"), root.findChild(wave_item.MaskItem, f"lineRects_{p}")) for p in (0, 1)],
                            root.findChild(wave_item.MaskItem, "overviewRects"))
     backend.set_bad_lane_items([root.findChild(wave_item.MaskItem, f"badLane_{p}") for p in (0, 1)])
+    return view
+
+
+def open_seeg_app(records_dir: str, work_dir: str, size=(1300, 820), operator: str = "", gpu: str | None = None):  # pragma: no cover - needs a display
+    """The sEEG window. ``records_dir``: the folder of sEEG records (default: ``<work>/records_seeg``)."""
+    os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
+    import sys
+
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtGui import QGuiApplication
+
+    from . import gpu as gpu_mod
+    from . import wave_item  # noqa: F401  (registers the QML types)
+
+    gpu_info = gpu_mod.apply(gpu)
+    app = QGuiApplication.instance() or QGuiApplication(sys.argv)
+    parts = build_seeg_app(records_dir, work_dir, operator)
+    view = make_seeg_view(parts, size, gpu_mod.backend(gpu_info))
+    view.show()
     if parts["seeg"].hasRecord:
         QTimer.singleShot(0, parts["timeline"].refresh)
-    return app, view, backend
+    return app, view, parts["backend"]

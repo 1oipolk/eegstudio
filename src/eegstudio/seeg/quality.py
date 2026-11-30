@@ -29,33 +29,25 @@ from pathlib import Path
 import numpy as np
 from scipy import signal
 
+from . import marks as mk
 from .record import SeegRecord
 from .shafts import parse_contact
 
 FEATURES = ("std", "rail", "flat", "line50", "slope", "hf", "nbcorr")
 Z_LIMIT = 6.0
 PERSISTENT = 0.5  # fraction of segments
-RAIL_COUNT = 32600
+RAIL_COUNT = mk.RAIL_COUNT
 HARD = dict(rail=0.001, flat=0.05)  # fraction of the record at the rail / in flat runs: a hard fault
 FLOOR = dict(std=lambda m: 0.1 * abs(m), line50=lambda m: 0.1, slope=lambda m: 0.1, hf=lambda m: 1.0, nbcorr=lambda m: 0.01)
-QUALITY_VERSION = 2  # 2: segments of a stimulation are left out of the summaries
-STIM_MARGIN = (1.0, 5.0)  # seconds before the start / after the end of a stimulation that count as the stimulation
-STIM_OPEN = 10.0  # a stimulation with only one of its two marks: this many seconds from (to) the mark
+QUALITY_VERSION = 3  # 2: segments of a stimulation are left out of the summaries; 3: + marks.npz (saturation and flat runs to the sample, for S1)
+STIM_MARGIN = mk.STIM_MARGIN
+STIM_OPEN = mk.STIM_OPEN
 
 
-def _flat_fraction(counts: np.ndarray, fs: float) -> np.ndarray:
-    """Per row: the fraction of the segment inside runs (>= 1 s) of identical consecutive samples."""
-    d = counts[:, 1:] == counts[:, :-1]
-    out = np.zeros(len(counts))
-    need = int(fs)
-    for i in range(len(counts)):
-        row = d[i]
-        if not row.any():
-            continue
-        edges = np.flatnonzero(np.diff(np.concatenate(([0], row.astype(np.int8), [0]))))
-        lens = edges[1::2] - edges[::2]
-        out[i] = lens[lens >= need].sum() / len(row)
-    return out
+def _flat_fraction(counts: np.ndarray, fs: float, runs=None) -> np.ndarray:
+    """Per row: the fraction of the segment inside runs (>= 1 s) of identical consecutive samples. ``runs``: the result of ``marks.flat_runs`` when already at hand."""
+    r, a, b = runs if runs is not None else mk.flat_runs(counts, fs)
+    return np.bincount(r, weights=(b - 1 - a).astype(np.float64), minlength=len(counts)) / max(counts.shape[1] - 1, 1)
 
 
 def _neighbours(names: list[str]) -> list[list[int]]:
@@ -75,13 +67,8 @@ def _neighbours(names: list[str]) -> list[list[int]]:
 def stim_segments(record: SeegRecord, nseg: int, seg_s: float) -> np.ndarray:
     """Boolean per segment: does it overlap a stimulation (with the margin)?"""
     skip = np.zeros(nseg, bool)
-    for s in record.stim_events:
-        a, b = s.get("start"), s.get("end")
-        if a is None and b is None:
-            continue
-        lo = (a if a is not None else b - STIM_OPEN) - STIM_MARGIN[0]
-        hi = (b if b is not None else a + STIM_OPEN) + STIM_MARGIN[1]
-        skip[max(int(lo // seg_s), 0):min(int(hi // seg_s) + 1, nseg)] = True
+    for w in mk.stim_windows(record):
+        skip[max(int(w["start"] // seg_s), 0):min(int(w["end"] // seg_s) + 1, nseg)] = True
     return skip
 
 
@@ -89,8 +76,9 @@ def bin_edges(fs: float, fbins: int, fmin: float = 0.5, fmax: float = 500.0) -> 
     return np.geomspace(fmin, min(fmax, fs / 2 * 0.99), fbins + 1)
 
 
-def compute_quality(record: SeegRecord, out_dir: str | Path, *, seg_s: float = 10.0, fbins: int = 48, progress=None, cancelled=lambda: False) -> dict:
-    """Writes ``features.npz``, ``spectro.npy`` and ``quality.json`` into ``out_dir`` (replaced atomically); returns quality.json's content."""
+def compute_quality(record: SeegRecord, out_dir: str | Path, *, seg_s: float = 10.0, fbins: int = 48, progress=None, cancelled=lambda: False, key: str = "") -> dict:
+    """Writes ``features.npz``, ``marks.npz``, ``spectro.npy`` and ``quality.json`` (with ``key``: what the result depends on) into ``out_dir`` (replaced as a whole: the old folder
+    is renamed aside first, so a reader that still has it open (Windows) makes this fail with a reason and leaves the old result whole); returns quality.json's content."""
     t0 = time.time()
     fs = record.fs
     contacts = record.contacts
@@ -117,6 +105,7 @@ def compute_quality(record: SeegRecord, out_dir: str | Path, *, seg_s: float = 1
     lf_c = lf - lf.mean()
     hf = (f_axis >= 250) & (f_axis < min(500, fs / 2))
     sos = signal.butter(3, [1, 80], btype="band", fs=fs, output="sos")
+    found: dict[str, list] = {k: [] for k in ("rail", "flat")}  # runs to the sample, in record samples: (row, start, stop)
     try:
         for k in range(nseg):
             if cancelled():
@@ -126,8 +115,12 @@ def compute_quality(record: SeegRecord, out_dir: str | Path, *, seg_s: float = 1
             x = counts.astype(np.float64) * np.array([record.gain(c) for c in contacts])[:, None]
             x -= x.mean(axis=1, keepdims=True)
             feats["std"][:, k] = x.std(axis=1)
+            rr, ra, rb = mk.rail_runs(counts)
+            fr, fa, fb = mk.flat_runs(counts, fs)
+            found["rail"].append((rr, ra + a, rb + a))
+            found["flat"].append((fr, fa + a, fb + a))
             feats["rail"][:, k] = (np.abs(counts.astype(np.int32)) >= RAIL_COUNT).mean(axis=1)
-            feats["flat"][:, k] = _flat_fraction(counts, fs)
+            feats["flat"][:, k] = _flat_fraction(counts, fs, (fr, fa, fb))
             f, p = signal.welch(x, fs=fs, nperseg=nper, axis=1)
             with np.errstate(invalid="ignore", divide="ignore"):  # (a flat contact has no power at all: its ratio is not a number)
                 feats["line50"][:, k] = p[:, k50].max(axis=1) / p[:, side].mean(axis=1)
@@ -155,17 +148,44 @@ def compute_quality(record: SeegRecord, out_dir: str | Path, *, seg_s: float = 1
     del spec
     skip = stim_segments(record, nseg, seg_s)
     np.savez(part / "features.npz", skip=skip, **feats)
+    _save_marks(part / "marks.npz", found, fs)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)  # (all-NaN slices: contacts without any usable segment)
         res = _summarise(record, contacts, {k: np.where(skip[None, :], np.nan, v) for k, v in feats.items()}, nseg, seg_s, edges, fbins)
     res["stim_segments"] = int(skip.sum())
     res["seconds"] = round(time.time() - t0, 2)
+    res["key"] = key
     (part / "quality.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
     (part / "done.json").write_text(json.dumps(dict(done=True)), encoding="utf-8")
+    aside = out_dir.with_name(out_dir.name + ".old")
+    if aside.exists():
+        shutil.rmtree(aside, ignore_errors=True)
     if out_dir.exists():
-        shutil.rmtree(out_dir)
+        try:
+            os.replace(out_dir, aside)
+        except PermissionError as e:
+            shutil.rmtree(part, ignore_errors=True)
+            raise RuntimeError("旧的触点辅助还被打开着（谱图墙在用），先放开它再重新计算；旧结果没有动") from e
     os.replace(part, out_dir)
+    shutil.rmtree(aside, ignore_errors=True)
     return res
+
+
+def _save_marks(path: Path, found: dict, fs: float) -> None:
+    """Saturation and flat runs of the whole record (merged across segment borders; saturation runs closer than RAIL_GAP_S are one, and need RAIL_MIN_SAMPLES samples)."""
+    cols = {"row": [], "start": [], "end": [], "kind": []}
+    for kind, (name, gap, need) in enumerate((("rail", int(mk.RAIL_GAP_S * fs), mk.RAIL_MIN_SAMPLES), ("flat", 0, 1))):
+        parts = found[name]
+        row, a, b = (np.concatenate([p[i] for p in parts]) if parts else np.zeros(0, np.int64) for i in range(3))
+        row, a, b, inside = mk.merge_runs(row, a, b, gap)
+        keep = inside >= need
+        cols["row"].append(row[keep])
+        cols["start"].append(a[keep] / fs)
+        cols["end"].append(b[keep] / fs)
+        cols["kind"].append(np.full(int(keep.sum()), kind, np.int8))
+    cat = {k: np.concatenate(v) for k, v in cols.items()}
+    o = np.lexsort((cat["start"], cat["row"]))
+    np.savez(path, **{k: v[o] for k, v in cat.items()})
 
 
 def _rz(feature: str, v: np.ndarray) -> np.ndarray:
@@ -211,6 +231,14 @@ class Quality:
         self.rows = {r["contact"]: r for r in self.info["rows"]}
         self._spec = None
         self._feats = None
+
+    def marks(self) -> dict | None:
+        """The saturation (kind 0) and flat (kind 1) runs to the sample: {row (index in ``contacts``), start, end (seconds), kind}; None for aids computed before they existed."""
+        p = self.dir / "marks.npz"
+        if not p.exists():
+            return None
+        with np.load(p) as z:
+            return {k: z[k] for k in z.files}
 
     @property
     def skipped_segments(self) -> np.ndarray:

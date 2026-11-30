@@ -26,7 +26,6 @@ from .labels import make_store as make_seeg_store
 from .montage import pair_masks
 from .record import SeegRecord
 from .session import SeegSession
-from .viewer_state import record_masks
 
 SETS = ("main", "hfo")
 FORMATS = ("edf", "npz")
@@ -113,9 +112,10 @@ def export_records(entries: list[tuple[SeegRecord, SeegSession]], out_dir: str |
         if not sets:
             skipped.append(dict(id=rec.id, reason="要导出的信号集不在结果里（没有开启 HFO？）"))
             continue
-        all_masks, flags = record_masks(rec, ses) if masks else ([], [])
+        all_masks = ses.marks() if masks else []
         paired = info["params"]["montage"]["kind"] == "bipolar"
-        ms = pair_masks(all_masks + flags, out_names) if paired else [m for m in all_masks + flags if m["channel"] in out_names]
+        ms = pair_masks(all_masks, out_names) if paired else [m for m in all_masks if m["channel"] in out_names]
+        hd = info.get("handling") or {}
         store = make_store(rec, ses.dir / "labels")
         lab = record_labels(rec, store, ses.dir / "detections", doctor, False)
         try:
@@ -135,9 +135,9 @@ def export_records(entries: list[tuple[SeegRecord, SeegSession]], out_dir: str |
             if masks:
                 with open(out_dir / f"{rec.id}_masks.tsv", "w", encoding="utf-8", newline="") as f:
                     w = csv.writer(f, delimiter="\t")
-                    w.writerow(["channel", "onset_s", "duration_s", "status", "reason"])
+                    w.writerow(["channel", "onset_s", "duration_s", "status", "reason", "treatment"])
                     for m in ms:
-                        w.writerow([m["channel"], f"{m['start']:.3f}", f"{m['end'] - m['start']:.3f}", m.get("status", ""), m.get("reason", "")])
+                        w.writerow([m["channel"], f"{m['start']:.3f}", f"{m['end'] - m['start']:.3f}", m.get("status", ""), m.get("reason", ""), _treatment(m, hd)])
                 files.append(f"{rec.id}_masks.tsv")
         else:
             idx = {n: i for i, n in enumerate(out_names)}
@@ -175,7 +175,7 @@ def export_records(entries: list[tuple[SeegRecord, SeegSession]], out_dir: str |
                          contacts_removed=info["left_out"], rows_without=info["dropped"], reference=info["montage"], uv_per_count=gains, gain_rule=rec.meta.get("gain_rule"),
                          parameters=info["params"], start_local=rec.start_local, result_state=ses.result_state(), seizure_status=lab["seizure_status"],
                          review_complete=lab["review_complete"], final_segments=len(lab["finals"]), unfinished_segments=lab["unfinished"],
-                         causal=dict(main=info["main"]["causal"], hfo=None if not info.get("hfo") else info["hfo"]["causal"])))
+                         causal=dict(main=info["main"]["causal"], hfo=None if not info.get("hfo") else info["hfo"]["causal"]), handling=hd))
     _write_labels(out_dir / "labels.csv", rows)
     summary = dict(format="eegstudio_export_v1", branch="seeg", file_format=fmt, created=datetime.now(timezone.utc).isoformat(timespec="seconds"), operator=operator, records=done,
                    skipped=skipped, contents=dict(signals=list(signals), doctor=doctor, masks=masks, stim=stim, channels=[c for c in (channels or []) if c.strip()] or "all"),
@@ -185,6 +185,13 @@ def export_records(entries: list[tuple[SeegRecord, SeegSession]], out_dir: str |
     if progress:
         progress(1.0, "完成")
     return summary
+
+
+def _treatment(m: dict, handling: dict) -> str:
+    """What the processing did with a mark: ``bridged`` (S2 replaced it by a line, before the filters) or ``kept`` (marked only)."""
+    reasons = {r for r in str(m.get("reason", "")).split(";") if r}
+    on = ("stim" in reasons and handling.get("stim") == "bridge") or (bool(reasons - {"stim"}) and handling.get("bad") == "bridge")
+    return "bridged" if on else "kept"
 
 
 LABEL_COLUMNS = ["record", "modality", "source", "kind", "start_clock", "end_clock", "start_s", "end_s", "contacts", "text", "score"]

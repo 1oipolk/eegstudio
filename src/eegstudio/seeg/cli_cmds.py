@@ -57,7 +57,8 @@ def cmd_remove(a) -> int:
 
 def cmd_process(a) -> int:
     ses = open_session(a.record, a.work, a.operator)
-    p = ProcessParams(highpass_hz=a.highpass, notch_hz=a.notch, notch_harmonics=a.notch_harmonics, lowpass_hz=a.lowpass, out_fs=a.out_fs, montage=MONTAGES[a.montage])
+    p = ProcessParams(highpass_hz=a.highpass, notch_hz=a.notch, notch_harmonics=a.notch_harmonics, lowpass_hz=a.lowpass, out_fs=a.out_fs, montage=MONTAGES[a.montage],
+                      main_filter=a.filter, stim_handling=a.stim_handling, stim_scope=a.stim_scope, bad_handling=a.bad_handling)
     if a.hfo:
         p.hfo_enabled = True
         if a.hfo in ("ripple", "fast_ripple"):
@@ -75,6 +76,24 @@ def cmd_process(a) -> int:
           + f", {res['seconds']} s; removed {res['left_out'] or 'none'}; reference: {res['montage']}")
     if res["dropped"]:
         print("no row for: " + "; ".join(res["dropped"][:6]) + (" ..." if len(res["dropped"]) > 6 else ""))
+    return 0
+
+
+def cmd_marks(a) -> int:
+    from . import marks as mk
+    ses = open_session(a.record, a.work, a.operator)
+    ms = ses.marks()
+    if ses.quality_state() == "none" or ses.quality().marks() is None:
+        print("note: only the stimulation is marked; run seeg-quality first for the saturation and flat stretches")
+    for reason, d in mk.counts(ms).items():
+        print(f"{reason:11s} {d['marks']:5d} stretches  {d['contacts']:4d} contacts  {d['seconds']:9.1f} s")
+    if a.list:
+        for m in sorted(ms, key=lambda m: (m["start"], m["channel"]))[:a.list]:
+            print(f"  {m['channel']:8s} {m['start']:10.2f} - {m['end']:10.2f} s  {m['reason']}")
+    p = ses.params
+    if p.stim_handling != "keep" or p.bad_handling != "keep":
+        iv = ses.intervals()
+        print(f"S2 would bridge {sum(len(v) for v in iv.values())} stretches on {len(iv)} contacts ({p.stim_handling} stimulation, reach {p.stim_scope}; {p.bad_handling} others)")
     return 0
 
 
@@ -126,6 +145,12 @@ def add_parsers(sub) -> None:
     r.add_argument("--note", default="")
     r.add_argument("--restore", action="store_true")
     r.set_defaults(fn=cmd_remove)
+    mk_ = sub.add_parser("seeg-marks", help="S1: count (and list) the marked stretches of a record: stimulation, saturation, flat, the person's own")
+    mk_.add_argument("record")
+    mk_.add_argument("--work", required=True)
+    mk_.add_argument("--operator", default="")
+    mk_.add_argument("--list", type=int, default=0, help="also list the first N stretches")
+    mk_.set_defaults(fn=cmd_marks)
     pr = sub.add_parser("seeg-process", help="run the sEEG chain on a record: main band (+ HFO band) and the chosen reference")
     pr.add_argument("record")
     pr.add_argument("--work", required=True)
@@ -137,6 +162,10 @@ def add_parsers(sub) -> None:
     pr.add_argument("--notch", type=float, default=None, help="notch frequency (off by default; the contacts of the 5-6 data carry no line)")
     pr.add_argument("--notch-harmonics", action="store_true")
     pr.add_argument("--hfo", help="also the HFO band, stored: ripple | fast_ripple | LO-HI (Hz, custom)")
+    pr.add_argument("--filter", choices=["iir", "fir"], default="iir", help="main band: causal Butterworth, or linear-phase FIR (delay taken out: retrospective)")
+    pr.add_argument("--stim-handling", choices=["keep", "bridge"], default="keep", help="S2, stimulation marks: keep (only marked) or bridge (a straight line between the neighbours, before the filters)")
+    pr.add_argument("--stim-scope", choices=["marked", "near2", "all"], default="marked", help="which contacts a bridged stimulation treats: those marked, + same shaft within 2, all")
+    pr.add_argument("--bad-handling", choices=["keep", "bridge"], default="keep", help="S2, the other marks (saturation, flat, the person's own)")
     pr.add_argument("--quiet", action="store_true")
     pr.set_defaults(fn=cmd_process)
     ex = sub.add_parser("seeg-export", help="export processed sEEG records (EDF+ / NPZ) with labels, stimulation marks and masks; --eeg-export merges an EEG export folder")

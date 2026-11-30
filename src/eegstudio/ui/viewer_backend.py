@@ -11,6 +11,7 @@ from ..viewer_core.viewmodel import LANE_NAMES, LANES, MODES, ViewModel
 FILTER_PRESETS = {"无": {}, "0.5–40 Hz": dict(highpass=0.5, lowpass=40.0), "1–70 Hz": dict(highpass=1.0, lowpass=70.0),
                   "0.5–40 Hz + 50 Hz 陷波": dict(highpass=0.5, lowpass=40.0, notch=50.0, harmonics=True), "仅 50 Hz 陷波": dict(notch=50.0, harmonics=True)}
 MONTAGES = {"原样": "as_recorded", "平均参考": "average", "双极（双香蕉）": "bipolar", "ICA 成分（回顾性）": "ica", "ICA 去除后（回顾性）": "ica_clean"}
+SEEG_SHORT_NAMES = {"S0": "原始", "S1": "标出", "S2": "主频带", "S3": "HFO"}  # (the stages of the sEEG branch: not the EEG branch's S1 = quality masks ... S7)
 SHORT_NAMES = {"S0": "原始", "S1": "质量掩码", "S2": "修复", "S3": "高通+陷波", "S4": "去伪迹", "S5": "重参考", "S6": "低通+降采样", "S7": "最终"}
 ROW_HEIGHTS = ["自适应", "24", "32", "40", "56", "80", "120"]
 BAD_DISPLAY = {"原样": "as_is", "置零": "zero", "隐藏": "hide"}
@@ -42,7 +43,7 @@ TAB_SCENES = {0: "bad", 1: "move", 2: "analysis", 3: "judge", 4: "move"}  # the 
 TAB_TOOLS = {0: "badbox", 1: "browse", 2: "analysis", 3: "annotate", 4: "browse"}  # the tool when the page's switch is on (or the page has none)
 ARMABLE = {"bad": ("box", "lines"), "judge": ("box", "lines"), "analysis": ("box", "lines")}
 LANE_H = 14  # px of one label lane (the same number as in Viewer.qml)
-REASON_NAMES = {"flat": "平直", "saturation": "饱和", "nonfinite": "无数据", "recovery_hold": "恢复保持", "manual": "人工标坏", "composite_outlier": "综合离群", "low_std": "幅度过低",
+REASON_NAMES = {"stim": "电刺激", "removed": "触点已去掉", "flat": "平直", "saturation": "饱和", "nonfinite": "无数据", "recovery_hold": "恢复保持", "manual": "人工标坏", "composite_outlier": "综合离群", "low_std": "幅度过低",
                 "line_noise": "工频", "quality_warmup": "预热"}
 DENSE_LABELS = 40  # more labels than this in view: drawn as rectangles in scene-graph items instead of one QML item each (and picked by position)
 
@@ -176,7 +177,8 @@ class ViewerBackend(QObject):
 
     @pyqtProperty("QVariantList", notify=stateChanged)
     def steps(self):
-        return [dict(key=k, label=f"{k} {lab}", short=f"{k} {SHORT_NAMES.get(k, lab)}") for k, lab in self._steps]
+        names = SEEG_SHORT_NAMES if self.seegMode else SHORT_NAMES
+        return [dict(key=k, label=f"{k} {lab}", short=f"{k} {names.get(k, lab)}") for k, lab in self._steps]
 
     @pyqtProperty("QVariantList", notify=badListChanged)
     def badList(self):
@@ -227,7 +229,7 @@ class ViewerBackend(QObject):
 
     @pyqtProperty(bool, notify=stateChanged)
     def seegMode(self):
-        """The viewer shows the sEEG branch: contacts are removed on the sEEG page (whole record), so the "bad stretches" tab is not offered."""
+        """The viewer shows the sEEG branch: contacts are removed on the sEEG page (whole record); the "bad stretches" tab is the list of the marked stretches (S1)."""
         return bool(getattr(self, "_seeg_mode", False))
 
     def set_seeg_mode(self, on: bool) -> None:
@@ -669,7 +671,7 @@ class ViewerBackend(QObject):
             a = float(min(1.0, d[i] * 3 + 0.15))
             k = f"d{int(a * 6)}"  # density in a few opacity steps: few nodes
             rects.setdefault(k, []).append((i / bins, 0.0, 1.0 / bins, 18.0, 1.0))
-            colors[k] = ("#d0364a", round(int(a * 6) / 6 + 0.08, 2))
+            colors[k] = ("#d0364a", min(1.0, round(int(a * 6) / 6 + 0.08, 2)))  # (all contacts masked at once: 1.0, not 1.08)
         for j, r in enumerate(ov.get("records", [])):
             k = "gap" if r["kind"] == "gap" else f"rec{j % 2}"
             rects.setdefault(k, []).append((r["x0"], 39.0, r["x1"] - r["x0"], 5.0, 1.0))
