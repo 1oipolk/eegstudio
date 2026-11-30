@@ -201,7 +201,7 @@ class _Writer:
 
 
 def process_record(record: SeegRecord, params: ProcessParams, left_out: set[str] | frozenset[str], out_dir: str | Path, *, chunk_s: float = 30.0,
-                   progress=None, cancelled=lambda: False, store_dtype=np.float32) -> dict:
+                   progress=None, cancelled=lambda: False, store_dtype=np.float32, extra: dict | None = None) -> dict:
     """Runs the chain over the whole record and writes ``main.npy`` (+ ``hfo.npy``) and ``result.json`` into ``out_dir`` (replaced atomically). Returns result.json's content."""
     t0 = time.time()
     fs = record.fs
@@ -271,7 +271,7 @@ def process_record(record: SeegRecord, params: ProcessParams, left_out: set[str]
                main=dict(fs=params.out_fs, samples=n_main, band=[params.highpass_hz, params.lowpass_hz], causal=True, filter="Butterworth IIR (causal)",
                          notch=None if not params.notch_hz else dict(hz=params.notch_hz, harmonics=params.notch_harmonics)),
                hfo=None if hfo is None else dict(hfo, causal=False, filter="linear-phase FIR (Remez), delay taken out: retrospective by the delay"),
-               signal_sha256=record.meta.get("extraction", {}).get("signal_sha256", ""), seconds=round(time.time() - t0, 2))
+               signal_sha256=record.meta.get("extraction", {}).get("signal_sha256", ""), seconds=round(time.time() - t0, 2), **(extra or {}))
     (part / "result.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
     (part / "done.json").write_text(json.dumps(dict(done=True)), encoding="utf-8")
     if out_dir.exists():
