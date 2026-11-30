@@ -140,3 +140,22 @@ def test_quality_is_stale_when_the_data_identity_changes(session, tmp_path):
     assert other.quality_state() == "stale" and other.record_identity() != session.record_identity()
     session.run()
     assert other.result_state() == "stale"  # the result depends on the identity too
+
+
+def test_segments_of_a_stimulation_are_not_a_contact_fault(tmp_path):
+    rng = np.random.default_rng(9)
+    n = int(FS * SECS)
+    sig = 30 * rng.standard_normal((len(NAMES), n)) + 50 * np.sin(2 * np.pi * 9 * np.arange(n) / FS)
+    big = 14000.0  # uV: at the 0.39 uV/count of the 198-contact files this is beyond the ADC range (12.8 mV), so the samples sit at the rail
+    sig[NAMES.index("A'3"), int(20 * FS):int(25 * FS)] = big  # during the stimulation (marked in the LOG)
+    sig[NAMES.index("A'4"), int(70 * FS):int(75 * FS)] = big  # the same without any stimulation mark: a fault
+    stim = [dict(start=20.0, end=25.0, contacts=["A'1", "A'2"], ma=1.0, text="Stim Start A'1-A'2 1.0 mA", reset_on=None)]
+    rec = SeegRecord(write_seeg_record(tmp_path, "STIM", fs=FS, seconds=SECS, signal_uv=sig, names=NAMES, stim=stim, gain=0.390625))
+    ql.compute_quality(rec, tmp_path / "qual")
+    q = ql.Quality(tmp_path / "qual")
+    assert q.skipped_segments.sum() >= 1 and q.skipped_segments[2] and not q.skipped_segments[7]  # segments 20-30 s; 70-80 s are not
+    assert q.rows["A'3"]["hard_faults"] == [] and q.rows["A'3"]["hard"]["rail"] == 0.0  # the rail samples are inside the stimulation segments
+    assert "rail" in q.rows["A'4"]["hard_faults"]
+    assert q.info["stim_segments"] == int(q.skipped_segments.sum())
+    # the per-segment numbers are still there for the picture
+    assert q.features["rail"][NAMES.index("A'3"), 2] > 0

@@ -378,6 +378,8 @@ def main(argv=None) -> int:
     sc2 = sub.add_parser("selfcheck", help="check the installation: runtime, graphics adapters, detector environment (torch, CUDA), models, and a real EventNet run")
     sc2.add_argument("--no-run", action="store_true", help="do not run EventNet (only check that the files are there)")
     sc2.set_defaults(fn=_cmd_selfcheck)
+    from .seeg.cli_cmds import add_parsers
+    add_parsers(sub)  # the sEEG branch's commands (seeg-*)
     args = p.parse_args(argv)
     return args.fn(args)
 

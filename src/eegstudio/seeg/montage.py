@@ -143,3 +143,24 @@ def set_group(spec: MontageSpec, contacts: list[str], group: str | None, all_con
         else:
             cur[c] = group
     return MontageSpec("average", spec.scope, spec.pairs, cur)
+
+
+# ---------------------------------------------------------------------------------------------------- masks of pair rows
+def split_pair(name: str) -> tuple[str, str] | None:
+    """``A'1-A'2`` -> (``A'1``, ``A'2``); None when the row is not a pair (contact names contain no hyphen)."""
+    parts = name.split("-")
+    return (parts[0], parts[1]) if len(parts) == 2 and parts[0] and parts[1] else None
+
+
+def pair_masks(masks: list[dict], rows: list[str]) -> list[dict]:
+    """The masks of contacts as the masks of the pair rows that use them (a pair is bad where either contact is); masks of rows that are not pairs are kept."""
+    by_contact: dict[str, list[str]] = {}
+    for r in rows:
+        for c in split_pair(r) or ():
+            by_contact.setdefault(c, []).append(r)
+    out = []
+    for m in masks:
+        out += [dict(m, channel=r, derived_from=m["channel"]) for r in by_contact.get(m.get("channel"), [])]
+        if m.get("channel") in rows and split_pair(m["channel"]) is None:
+            out.append(m)
+    return out

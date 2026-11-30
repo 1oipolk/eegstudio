@@ -40,7 +40,10 @@ WAVE_CATEGORIES = ("onset", "end")  # the doctor marks drawn on the waveform by 
 
 class LabelStore:
     def __init__(self, folder: str | Path, duration: float, doctor_log: list[dict] | None = None, coverage=None, rules: dict | None = None, grid: float = 0.0,
-                 doctor_comments: list[dict] | None = None):
+                 doctor_comments: list[dict] | None = None, modality: str = ""):
+        """``modality``: what the events of this store are about ("" = the scalp EEG, as before; "seeg"): every final event the person makes carries it, so
+        the events of the two branches can be told apart when they are put together (``PLAN_SEEG.md``: one label set, entries with their modality)."""
+        self.modality = modality
         self.dir = Path(folder)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.duration = float(duration)
@@ -501,7 +504,7 @@ class LabelStore:
                 return cid, {"drafts": [cid]}
             fid = self._new_final_id()
             self.state["finals"][fid] = dict(id=fid, start=s, end=e, kind="span", pairing="manual", decision_source="human", sources=[cid], note=text, by=self.operator.strip(),
-                                             at=_now(), provenance=dict(track="manual", text=text))
+                                             at=_now(), provenance=dict(track="manual", text=text), modality=self.modality)
             self.state["decisions"][cid] = dict(verdict="accepted", final=fid, by=self.operator.strip(), at=_now(), note=text, model_visible=not self.blind,
                                                 candidate=dict(self.state["drafts"][cid], channels=[]))
             return fid, {"drafts": [cid], "finals": [fid], "decisions": [cid]}
@@ -558,7 +561,7 @@ class LabelStore:
             who = self.operator.strip() if _source == "human" else _source
             self.state["finals"][fid] = dict(id=fid, start=s, end=e, kind="span" if s is not None and e is not None else "start" if s is not None else "end",
                                              pairing="unpaired" if s is None or e is None else "manual" if c.track == "manual" or c.end is None else "auto",
-                                             decision_source=_source, sources=[cid], note=note, by=who, at=_now(), provenance=prov)
+                                             decision_source=_source, sources=[cid], note=note, by=who, at=_now(), provenance=prov, modality=self.modality)
             self.state["decisions"][cid] = dict(verdict="accepted", final=fid, by=who, at=_now(), note=note, model_visible=not self.blind,
                                                 candidate=asdict(c) if c.track != "doctor" else None)
             return fid, {"finals": [fid]}
@@ -625,6 +628,17 @@ class LabelStore:
 
         self._do("edit_final", dict(final=fid, start=s, end=e), {"finals": [fid]}, fn, f"修改最终事件 {fid}")
 
+    def set_event_contacts(self, fid: str, contacts: list[str]) -> None:
+        """The contacts (or the electrode shaft) a final event is about: an event of the sEEG branch is modelled as modality + contacts. Undoable, in the audit trail."""
+        if fid not in self.state["finals"]:
+            raise LabelError("没有这个最终事件")
+        cs = [str(c) for c in contacts]
+
+        def fn():
+            self.state["finals"][fid]["contacts"] = cs
+
+        self._do("set_contacts", dict(final=fid, contacts=cs), {"finals": [fid]}, fn, f"最终事件 {fid} 的触点：{', '.join(cs) or '无'}")
+
     def pair(self, start_id: str, end_id: str, note: str = "") -> str:
         """Explicitly pair a start candidate with an end candidate (the doctor's own pairing rule did not)."""
         a, b = self.candidate(start_id), self.candidate(end_id)
@@ -642,7 +656,7 @@ class LabelStore:
         def fn():
             fid = self._new_final_id()
             self.state["finals"][fid] = dict(id=fid, start=s, end=e, kind="span", pairing="manual", decision_source="human", sources=[start_id, end_id], note=note,
-                                             by=self.operator.strip(), at=_now(), provenance=self._provenance(a))
+                                             by=self.operator.strip(), at=_now(), provenance=self._provenance(a), modality=self.modality)
             for cid, c in ((start_id, a), (end_id, b)):
                 self.state["decisions"][cid] = dict(verdict="accepted", final=fid, by=self.operator.strip(), at=_now(), note=note, model_visible=not self.blind,
                                                     candidate=asdict(c) if c.track != "doctor" else None)

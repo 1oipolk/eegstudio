@@ -75,11 +75,12 @@ def record_masks(record: SeegRecord, session: SeegSession | None) -> tuple[list[
         if q is not None:
             seg = q.info["seg_s"]
             f = q.features
+            skip = q.skipped_segments  # (stimulation segments are not faults of the contact; the stimulation has its own flags)
             for i, c in enumerate(q.contacts):
                 if c in session.removed:
                     continue
                 for key, reason, limit in (("rail", "saturation", 0.001), ("flat", "flat", 0.05)):
-                    for a, b in _runs(f[key][i] > limit):
+                    for a, b in _runs((f[key][i] > limit) & ~skip):
                         masks.append(dict(channel=c, start=a * seg, end=b * seg, status="invalid", reason=reason, source="aids"))
     for s in record.stim_events:
         a, b = s.get("start"), s.get("end")

@@ -79,7 +79,8 @@ def record_labels(record, store, cache_dir: Path, doctor: bool = True, model: bo
     the model's labels, and the review state."""
     finals = []
     for f in store.finals():
-        finals.append(dict(start=f["start"], end=f["end"], kind=f["kind"], source=f["decision_source"], by=f.get("by", ""), at=f.get("at", ""), note=f.get("note", "")))
+        finals.append(dict(start=f["start"], end=f["end"], kind=f["kind"], source=f["decision_source"], by=f.get("by", ""), at=f.get("at", ""), note=f.get("note", ""),
+                           modality=f.get("modality", ""), contacts=list(f.get("contacts") or [])))
     out = dict(finals=finals, review_complete=store.review_complete, seizure_status=store.seizure_status(), unfinished=len(store.unfinished()))
     if doctor:
         cols = {c["id"]: c for c in store.categories()}

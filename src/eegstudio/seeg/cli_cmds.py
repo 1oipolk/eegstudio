@@ -1,0 +1,155 @@
+"""Command-line commands of the sEEG branch (registered in ``eegstudio.cli``): list, quality, remove/restore, process, export."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+from .montage import MontageSpec
+from .process import ProcessParams
+from .record import SeegRecord, list_records
+from .session import DecisionError, SeegSession
+
+MONTAGES = {"monopolar": MontageSpec("monopolar"), "bipolar": MontageSpec("bipolar"), "average-shaft": MontageSpec("average", "shaft"),
+            "average-global": MontageSpec("average", "global")}
+
+
+def open_session(record_dir: str, work_root: str, operator: str = "") -> SeegSession:
+    rec = SeegRecord(record_dir)
+    return SeegSession(rec, Path(work_root) / "seeg" / rec.id, operator)
+
+
+def cmd_list(a) -> int:
+    dirs = list_records(a.records)
+    if not dirs:
+        print("no sEEG records here", file=sys.stderr)
+        return 1
+    print(f"{'id':12s} {'fs':>6s} {'h':>6s} {'contacts':>8s} {'shafts':>6s} {'stim':>5s}  quality   result    removed")
+    for d in dirs:
+        rec = SeegRecord(d)
+        ses = SeegSession(rec, Path(a.work) / "seeg" / rec.id) if a.work else None
+        print(f"{rec.id:12s} {rec.fs:6.0f} {rec.duration / 3600:6.2f} {len(rec.contacts):8d} {len(rec.shafts):6d} {rec.meta.get('stim', {}).get('total', 0):5d}  "
+              f"{ses.quality_state() if ses else '-':8s}  {ses.result_state() if ses else '-':8s}  {len(ses.removed) if ses else '-'}")
+    return 0
+
+
+def cmd_quality(a) -> int:
+    ses = open_session(a.record, a.work)
+    ses.compute_quality(progress=(lambda f: print(f"\r  {f * 100:5.1f}%", end="", flush=True)) if not a.quiet else None)
+    print()
+    q = ses.quality()
+    print(f"{'contact':9s} {'score':>5s} {'std':>8s} {'nbcorr':>7s} {'line50':>7s} {'slope':>6s} {'hf dB':>6s} {'rail%':>6s} {'flat%':>6s}  flagged")
+    for r in q.table()[: a.top]:
+        print(f"{r['contact']:9s} {r['score']:5d} {r['m_std']:8.1f} {r['m_nbcorr']:7.2f} {r['m_line50']:7.1f} {r['m_slope']:6.2f} {r['m_hf']:6.1f} "
+              f"{q.rows[r['contact']]['hard']['rail'] * 100:6.2f} {q.rows[r['contact']]['hard']['flat'] * 100:6.2f}  {','.join(r['persistent'] + r['hard'])}")
+    return 0
+
+
+def cmd_remove(a) -> int:
+    ses = open_session(a.record, a.work, a.operator)
+    try:
+        done = ses.restore(a.contacts, a.note) if a.restore else ses.remove(a.contacts, a.note)
+    except DecisionError as e:
+        print(f"refused: {e}", file=sys.stderr)
+        return 2
+    print(("restored " if a.restore else "removed ") + (", ".join(done) or "nothing (no change)") + f"; result is now {ses.result_state()}")
+    return 0
+
+
+def cmd_process(a) -> int:
+    ses = open_session(a.record, a.work, a.operator)
+    p = ProcessParams(highpass_hz=a.highpass, notch_hz=a.notch, notch_harmonics=a.notch_harmonics, lowpass_hz=a.lowpass, out_fs=a.out_fs, montage=MONTAGES[a.montage])
+    if a.hfo:
+        p.hfo_enabled = True
+        if a.hfo in ("ripple", "fast_ripple"):
+            p.hfo_preset = a.hfo
+        else:
+            lo, hi = (float(x) for x in a.hfo.split("-"))
+            p.hfo_preset, p.hfo_band = "custom", (lo, hi)
+    problems = ses.set_params(p)
+    if problems:
+        print("refused: " + "; ".join(problems), file=sys.stderr)
+        return 2
+    res = ses.run(progress=(lambda f: print(f"\r  {f * 100:5.1f}%", end="", flush=True)) if not a.quiet else None)
+    print()
+    print(f"{len(res['rows'])} rows, main {res['main']['fs']:g} Hz x {res['main']['samples']} samples" + (f", HFO {res['hfo']['out_fs']:g} Hz" if res["hfo"] else "")
+          + f", {res['seconds']} s; removed {res['left_out'] or 'none'}; reference: {res['montage']}")
+    if res["dropped"]:
+        print("no row for: " + "; ".join(res["dropped"][:6]) + (" ..." if len(res["dropped"]) > 6 else ""))
+    return 0
+
+
+def cmd_export(a) -> int:
+    import shutil
+
+    from .export import export_combined, export_records
+    dirs = list_records(a.records)
+    if a.ids:
+        dirs = [d for d in dirs if d.name in set(a.ids)]
+    if not dirs:
+        print("no sEEG records to export", file=sys.stderr)
+        return 1
+    entries = []
+    for d in dirs:
+        rec = SeegRecord(d)
+        entries.append((rec, SeegSession(rec, Path(a.work) / "seeg" / rec.id)))
+    out = Path(a.out)
+    target = out / "seeg" if a.eeg_export else out
+    summary = export_records(entries, target, a.format, signals=tuple(a.signals), doctor=not a.no_doctor, masks=not a.no_masks, stim=not a.no_stim, operator=a.operator,
+                             channels=a.channels)
+    print(f"exported {len(summary['records'])} record(s) to {target}; skipped {[(x['id'], x['reason']) for x in summary['skipped']] or 'none'}")
+    if a.eeg_export:
+        eeg_target = out / "eeg"
+        if eeg_target.exists():
+            shutil.rmtree(eeg_target)
+        shutil.copytree(a.eeg_export, eeg_target)
+        export_combined(out, eeg_summary_dir=eeg_target, seeg_summary_dir=target)
+        print(f"combined with the EEG export {a.eeg_export}: {out / 'export.json'}, {out / 'labels.csv'}")
+    return 0
+
+
+def add_parsers(sub) -> None:
+    ls = sub.add_parser("seeg-list", help="list the sEEG records of a folder (and their state in a work folder)")
+    ls.add_argument("records")
+    ls.add_argument("--work")
+    ls.set_defaults(fn=cmd_list)
+    q = sub.add_parser("seeg-quality", help="aids for judging contacts: per-contact numbers and the spectrogram wall of one record (evidence, not a verdict)")
+    q.add_argument("record")
+    q.add_argument("--work", required=True, help="work root (the session of the record is <work>/seeg/<id>)")
+    q.add_argument("--top", type=int, default=20)
+    q.add_argument("--quiet", action="store_true")
+    q.set_defaults(fn=cmd_quality)
+    r = sub.add_parser("seeg-remove", help="take contacts out of a record for the whole record (a person's decision: needs --operator), or put them back")
+    r.add_argument("record")
+    r.add_argument("--work", required=True)
+    r.add_argument("--operator", required=True)
+    r.add_argument("--contacts", nargs="+", required=True)
+    r.add_argument("--note", default="")
+    r.add_argument("--restore", action="store_true")
+    r.set_defaults(fn=cmd_remove)
+    pr = sub.add_parser("seeg-process", help="run the sEEG chain on a record: main band (+ HFO band) and the chosen reference")
+    pr.add_argument("record")
+    pr.add_argument("--work", required=True)
+    pr.add_argument("--operator", default="")
+    pr.add_argument("--montage", choices=sorted(MONTAGES), default="bipolar")
+    pr.add_argument("--highpass", type=float, default=0.5)
+    pr.add_argument("--lowpass", type=float, default=120.0)
+    pr.add_argument("--out-fs", type=float, default=500.0)
+    pr.add_argument("--notch", type=float, default=None, help="notch frequency (off by default; the contacts of the 5-6 data carry no line)")
+    pr.add_argument("--notch-harmonics", action="store_true")
+    pr.add_argument("--hfo", help="also the HFO band, stored: ripple | fast_ripple | LO-HI (Hz, custom)")
+    pr.add_argument("--quiet", action="store_true")
+    pr.set_defaults(fn=cmd_process)
+    ex = sub.add_parser("seeg-export", help="export processed sEEG records (EDF+ / NPZ) with labels, stimulation marks and masks; --eeg-export merges an EEG export folder")
+    ex.add_argument("records")
+    ex.add_argument("--work", required=True)
+    ex.add_argument("--out", required=True)
+    ex.add_argument("--format", choices=["edf", "npz"], default="edf")
+    ex.add_argument("--ids", nargs="*")
+    ex.add_argument("--signals", nargs="+", choices=["main", "hfo"], default=["main", "hfo"])
+    ex.add_argument("--channels", nargs="*", help="only these rows of the result (names as in the viewer)")
+    ex.add_argument("--no-doctor", action="store_true")
+    ex.add_argument("--no-masks", action="store_true")
+    ex.add_argument("--no-stim", action="store_true")
+    ex.add_argument("--operator", default="")
+    ex.add_argument("--eeg-export", help="folder of an EEG branch export (eegstudio export): copied to <out>/eeg and merged with this one in <out>")
+    ex.set_defaults(fn=cmd_export)

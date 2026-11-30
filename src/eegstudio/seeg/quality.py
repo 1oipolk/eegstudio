@@ -8,6 +8,10 @@ along). One streaming pass over the record, in segments of ``seg_s`` seconds; fo
 * ``nbcorr`` (correlation, 1-80 Hz, with the best-matching neighbour on its shaft: a contact that fits neither neighbour stands out);
 * the spectrogram: PSD in ``fbins`` log-spaced bins 0.5-500 Hz (dB re 1 uV^2/Hz), float16, ``(contacts, segments, bins)``.
 
+Segments that overlap an electrical stimulation (``stim.json`` of the record, with a margin) are **left out of every summary**: the stimulation saturates the amplifier of
+the stimulated contacts and their neighbours for seconds (in a 5-6 file all 11 rail segments of one contact were stimulation segments); that is a known event, not a
+fault of the contact. Their per-segment numbers and spectrograms are still stored.
+
 A contact is **flagged** for a feature when it is an outlier among the contacts in the same segment (robust z, with a floor on the spread so a record where all contacts
 look alike does not flag differences of nothing) for at least half of the segments (``persistent``); hard faults (rail, flat) are judged by absolute limits.
 Amplitude is not a reason by itself: in the 5-6 data a contact in a seizure window had 8x the usual standard deviation and the best neighbour correlation of all
@@ -34,7 +38,9 @@ PERSISTENT = 0.5  # fraction of segments
 RAIL_COUNT = 32600
 HARD = dict(rail=0.001, flat=0.05)  # fraction of the record at the rail / in flat runs: a hard fault
 FLOOR = dict(std=lambda m: 0.1 * abs(m), line50=lambda m: 0.1, slope=lambda m: 0.1, hf=lambda m: 1.0, nbcorr=lambda m: 0.01)
-QUALITY_VERSION = 1
+QUALITY_VERSION = 2  # 2: segments of a stimulation are left out of the summaries
+STIM_MARGIN = (1.0, 5.0)  # seconds before the start / after the end of a stimulation that count as the stimulation
+STIM_OPEN = 10.0  # a stimulation with only one of its two marks: this many seconds from (to) the mark
 
 
 def _flat_fraction(counts: np.ndarray, fs: float) -> np.ndarray:
@@ -64,6 +70,19 @@ def _neighbours(names: list[str]) -> list[list[int]]:
         p = parse_contact(n)
         out.append([at[(p[0], p[1] + d)] for d in (-1, 1) if p and (p[0], p[1] + d) in at])
     return out
+
+
+def stim_segments(record: SeegRecord, nseg: int, seg_s: float) -> np.ndarray:
+    """Boolean per segment: does it overlap a stimulation (with the margin)?"""
+    skip = np.zeros(nseg, bool)
+    for s in record.stim_events:
+        a, b = s.get("start"), s.get("end")
+        if a is None and b is None:
+            continue
+        lo = (a if a is not None else b - STIM_OPEN) - STIM_MARGIN[0]
+        hi = (b if b is not None else a + STIM_OPEN) + STIM_MARGIN[1]
+        skip[max(int(lo // seg_s), 0):min(int(hi // seg_s) + 1, nseg)] = True
+    return skip
 
 
 def bin_edges(fs: float, fbins: int, fmin: float = 0.5, fmax: float = 500.0) -> np.ndarray:
@@ -134,10 +153,12 @@ def compute_quality(record: SeegRecord, out_dir: str | Path, *, seg_s: float = 1
         shutil.rmtree(part, ignore_errors=True)
         raise
     del spec
-    np.savez(part / "features.npz", **feats)
+    skip = stim_segments(record, nseg, seg_s)
+    np.savez(part / "features.npz", skip=skip, **feats)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)  # (all-NaN slices: contacts without any usable segment)
-        res = _summarise(record, contacts, feats, nseg, seg_s, edges, fbins)
+        res = _summarise(record, contacts, {k: np.where(skip[None, :], np.nan, v) for k, v in feats.items()}, nseg, seg_s, edges, fbins)
+    res["stim_segments"] = int(skip.sum())
     res["seconds"] = round(time.time() - t0, 2)
     (part / "quality.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
     (part / "done.json").write_text(json.dumps(dict(done=True)), encoding="utf-8")
@@ -161,8 +182,9 @@ def _summarise(record: SeegRecord, contacts: list[str], feats: dict, nseg: int, 
     for f in ("std", "line50", "slope", "hf", "nbcorr"):
         z = _rz(f, feats[f])
         bad = {"nbcorr": -z, "slope": np.abs(z)}.get(f, z) > Z_LIMIT
-        bad &= np.isfinite(feats[f])
-        outlier[f] = bad.mean(axis=1)
+        valid = np.isfinite(feats[f]) & np.isfinite(z)
+        bad &= valid
+        outlier[f] = bad.sum(axis=1) / np.maximum(valid.sum(axis=1), 1)
     hard = dict(rail=np.nanmean(feats["rail"], axis=1), flat=np.nanmean(feats["flat"], axis=1))
     rows = []
     for i, c in enumerate(contacts):
@@ -191,6 +213,12 @@ class Quality:
         self._feats = None
 
     @property
+    def skipped_segments(self) -> np.ndarray:
+        """Boolean per segment: left out of the summaries because of a stimulation."""
+        with np.load(self.dir / "features.npz") as z:
+            return z["skip"]
+
+    @property
     def spectro(self) -> np.ndarray:
         if self._spec is None:
             self._spec = np.load(self.dir / "spectro.npy", mmap_mode="r")
@@ -200,7 +228,7 @@ class Quality:
     def features(self) -> dict:
         if self._feats is None:
             with np.load(self.dir / "features.npz") as z:
-                self._feats = {k: z[k] for k in z.files}
+                self._feats = {k: z[k] for k in z.files if k != "skip"}
         return self._feats
 
     def table(self, sort: str = "score") -> list[dict]:
