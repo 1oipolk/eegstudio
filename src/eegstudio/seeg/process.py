@@ -274,11 +274,15 @@ def process_record(record: SeegRecord, params: ProcessParams, left_out: set[str]
                signal_sha256=record.meta.get("extraction", {}).get("signal_sha256", ""), seconds=round(time.time() - t0, 2), **(extra or {}))
     (part / "result.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
     (part / "done.json").write_text(json.dumps(dict(done=True)), encoding="utf-8")
+    aside = out_dir.with_name(out_dir.name + ".old")
+    if aside.exists():
+        shutil.rmtree(aside, ignore_errors=True)
     if out_dir.exists():
         try:
-            shutil.rmtree(out_dir)
-        except PermissionError as e:  # (Windows: a viewer that still maps the old result)
+            os.replace(out_dir, aside)  # atomic: when a viewer still maps the old result (Windows) this fails and the old result is left whole
+        except PermissionError as e:
             shutil.rmtree(part, ignore_errors=True)
-            raise RuntimeError("旧的处理结果还被打开着（查看器占用），先放开它再重新处理") from e
+            raise RuntimeError("旧的处理结果还被打开着（查看器占用），先放开它再重新处理；旧结果没有动") from e
     os.replace(part, out_dir)
+    shutil.rmtree(aside, ignore_errors=True)
     return res

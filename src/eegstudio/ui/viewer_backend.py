@@ -191,6 +191,49 @@ class ViewerBackend(QObject):
     def channels(self):
         return [dict(name=n, hidden=n in self.vm.hidden, solo=n in self.vm.solo, gain=self.vm.channel_gain.get(n, 1.0)) for n in self.vm.display_rows()]
 
+    @pyqtProperty("QVariantList", notify=channelsChanged)
+    def channelGroups(self):
+        """Electrode shafts of the rows shown (sEEG: 13-14 shafts of 8-18 contacts; a pair row ``A'1-A'2`` belongs to shaft A). Empty when the rows are not on shafts
+        (the scalp EEG), so the EEG channel list is unchanged."""
+        from ..seeg.shafts import shaft_of
+        by: dict[str, list[str]] = {}
+        for n in self.vm.display_rows():
+            s = shaft_of(n.split("-")[0])
+            if s:
+                by.setdefault(s, []).append(n)
+        if len(by) < 2:
+            return []
+        return [dict(name=s, count=len(v), solo=bool(self.vm.solo) and set(v) == set(self.vm.solo), hidden=all(n in self.vm.hidden for n in v)) for s, v in by.items()]
+
+    @pyqtSlot(str)
+    def soloGroup(self, shaft):
+        """Show one electrode shaft only (an empty name: all rows again)."""
+        from ..seeg.shafts import shaft_of
+        rows = [n for n in self.vm.display_rows() if shaft and shaft_of(n.split("-")[0]) == shaft]
+        self.vm.solo = set(rows)
+        self.channelsChanged.emit()
+        self.refresh()
+
+    @pyqtSlot(str)
+    def toggleGroupHidden(self, shaft):
+        from ..seeg.shafts import shaft_of
+        rows = [n for n in self.vm.display_rows() if shaft_of(n.split("-")[0]) == shaft]
+        if rows and all(n in self.vm.hidden for n in rows):
+            self.vm.hidden -= set(rows)
+        else:
+            self.vm.hidden |= set(rows)
+        self.channelsChanged.emit()
+        self.refresh()
+
+    @pyqtProperty(bool, notify=stateChanged)
+    def seegMode(self):
+        """The viewer shows the sEEG branch: contacts are removed on the sEEG page (whole record), so the "bad stretches" tab is not offered."""
+        return bool(getattr(self, "_seeg_mode", False))
+
+    def set_seeg_mode(self, on: bool) -> None:
+        self._seeg_mode = bool(on)
+        self.stateChanged.emit()
+
     @pyqtProperty("QVariantList", notify=selectionChanged)
     def selection(self):
         s = self.vm.selection

@@ -244,6 +244,22 @@ def _cmd_app(a) -> int:  # pragma: no cover - needs a display
     return code
 
 
+def _cmd_seeg_app(a) -> int:  # pragma: no cover - needs a display
+    import os
+    from pathlib import Path as _P
+
+    from .ui.seeg_app import open_seeg_app
+    records = a.records or str(_P(a.work) / "records_seeg")
+    app, view, backend = open_seeg_app(records, a.work, size=a.size, operator=a.operator, gpu=a.gpu)
+    ms = os.environ.get("EEGSTUDIO_AUTOCLOSE_MS")  # for launcher self-tests: close the window by itself
+    if ms:
+        from PyQt6.QtCore import QTimer
+        QTimer.singleShot(int(ms), app.quit)
+    code = app.exec()
+    view._keep[0]["seeg"].wait_idle(5000)
+    return code
+
+
 def _cmd_export(a) -> int:
     from .export import export_records
     from .project import Project
@@ -358,6 +374,13 @@ def main(argv=None) -> int:
     ap.add_argument("--size", type=parse_size, default=(1280, 800), help="window size, e.g. 1280x800")
     ap.add_argument("--gpu", default=None, help="graphics adapter: 'auto' (the discrete GPU if any) or its number (see the records page); default: the saved choice")
     ap.set_defaults(fn=_cmd_app)
+    sa = sub.add_parser("seeg-app", help="open the sEEG branch's window (its own records, contacts and processing pages, the viewer, export)")
+    sa.add_argument("--work", required=True, help="the same work folder as the EEG window: the sEEG records are in <work>/records_seeg, parameters and results in <work>/seeg")
+    sa.add_argument("--records", help="folder of sEEG records (default: <work>/records_seeg)")
+    sa.add_argument("--operator", default="")
+    sa.add_argument("--size", type=parse_size, default=(1400, 860))
+    sa.add_argument("--gpu", default=None)
+    sa.set_defaults(fn=_cmd_seeg_app)
     ex = sub.add_parser("export", help="export the final signal of the records (EDF+ or NPZ) with their labels, a labels.csv and an export.json")
     ex.add_argument("records", help="the folder of extracted records")
     ex.add_argument("--work", required=True)

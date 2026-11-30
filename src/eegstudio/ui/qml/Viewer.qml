@@ -357,7 +357,7 @@ Rectangle {
             Rectangle { objectName: "drawer"; Layout.fillHeight: true; Layout.preferredWidth: 340; Layout.maximumWidth: 340; clip: true; color: "#f7f9fb"
                 ColumnLayout { anchors.fill: parent; spacing: 0
                     TabBar { id: tabs; objectName: "tabs"; Layout.fillWidth: true; currentIndex: 1; onCurrentIndexChanged: backend.setTabTool(currentIndex)
-                        TabButton { text: "坏道"; font.pixelSize: 12; implicitHeight: 26 }
+                        TabButton { objectName: "badTabButton"; text: "坏道"; font.pixelSize: 12; implicitHeight: 26; visible: !backend.seegMode; width: visible ? implicitWidth : 0 }
                         TabButton { text: "通道"; font.pixelSize: 12; implicitHeight: 26 }
                         TabButton { text: "分析"; font.pixelSize: 12; implicitHeight: 26 }
                         TabButton { objectName: "judgeTab"; text: "判读"; font.pixelSize: 12; implicitHeight: 26 }
@@ -452,6 +452,12 @@ Rectangle {
                         }
                         // channels
                         ColumnLayout { spacing: 2
+                            // electrode shafts (sEEG): one chip per shaft; a click shows that shaft only, the first chip shows all again
+                            Flow { objectName: "shaftChips"; Layout.fillWidth: true; Layout.margins: 4; spacing: 4; visible: backend.channelGroups.length > 0
+                                CB { text: "全部"; leftPadding: 6; rightPadding: 6; onClicked: backend.soloGroup("") }
+                                Repeater { model: backend.channelGroups
+                                    delegate: CB { objectName: "shaft_" + modelData.name; text: modelData.name + " " + modelData.count; leftPadding: 6; rightPadding: 6; checkable: true; checked: modelData.solo
+                                        font.bold: modelData.solo; onClicked: backend.soloGroup(modelData.solo ? "" : modelData.name) } } }
                             RowLayout { Layout.margins: 4
                                 CB { text: "全部显示"; leftPadding: 4; rightPadding: 4; onClicked: backend.showAllChannels() }
                                 CB { text: "临床顺序"; leftPadding: 4; rightPadding: 4; onClicked: backend.setOrder("clinical") }

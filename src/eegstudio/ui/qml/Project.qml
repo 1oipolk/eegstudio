@@ -31,6 +31,7 @@ Rectangle {
                         placeholderText: "NKT 文件夹，或包含它的上级文件夹（目前只支持 NKT；只读，不会修改）"; onTextEdited: importer.setFolder(text); onAccepted: importer.scan() }
                     CB { objectName: "browseButton"; text: "浏览…"; enabled: importer.busy === ""; onClicked: sourceDialog.open() }
                     CB { objectName: "scanButton"; text: importer.busy === "scan" ? "扫描中…" : "扫描并导入"; enabled: importer.busy === ""; onClicked: importer.scan() }
+                    CB { objectName: "openSeeg"; text: "打开 sEEG 窗口"; onClicked: project.openSeegWindow() }
                     CB { objectName: "panelToggle"; text: importer.panelOpen ? "收起导入设置" : "导入设置"; visible: importer.layouts.length > 0; onClicked: importer.setPanelOpen(!importer.panelOpen) }
                 }
                 // the graphics adapter that draws the waveforms (detected at the start; the choice is used from the next start)
