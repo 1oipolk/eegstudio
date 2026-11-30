@@ -271,15 +271,15 @@ def preview(read, samples: int, fitted: Fitted, t0: float, t1: float, keys=("S1"
 | `results/<run>/report.json` | 各步动作、秒数统计、滤波重置、稳定时间、步骤列表、顺序、ASR 状态 | `src/eegstudio/pipeline/runner.py:438`、`src/eegstudio/pipeline/runner.py:252-266` |
 | `results/<run>/quality.json` | 最终掩码与提示（第 3 章） | `src/eegstudio/pipeline/runner.py:439` |
 | `results/<run>/stages/S?.npz` | 每个已运行阶段的整段包络 | `src/eegstudio/pipeline/session.py:251-253` |
-| `results/<run>/checks_items.json` | 人工检查项（4.14） | `src/eegstudio/pipeline/session.py:513` |
+| `results/<run>/checks_items.json` | 人工检查项（4.14） | `src/eegstudio/pipeline/session.py:514` |
 | `results/<run>/overrides_sig.txt` | 运行时人工坏段决定的指纹 | `src/eegstudio/pipeline/session.py:254` |
 | `current.json` | 当前结果目录名，最后写入（`os.replace`） | `src/eegstudio/pipeline/session.py:259-261` |
 | `checks.json` | 检查项确认（谁、何时、对哪个结果） | `src/eegstudio/pipeline/checks.py:261-279` |
-| `work/qc.json`、`work/asr.json` | 质量检测、ASR 校准（带键） | `src/eegstudio/pipeline/session.py:411-412`、`src/eegstudio/pipeline/session.py:473` |
+| `work/qc.json`、`work/asr.json` | 质量检测、ASR 校准（带键） | `src/eegstudio/pipeline/session.py:412-413`、`src/eegstudio/pipeline/session.py:474` |
 | `work/stages/S?.npz`、`work/stages.json` | 运行到此步的阶段包络与指纹 | `src/eegstudio/pipeline/session.py:351-352` |
-| `work/steps.json` | 逐步确认 | `src/eegstudio/pipeline/session.py:486-496` |
+| `work/steps.json` | 逐步确认 | `src/eegstudio/pipeline/session.py:487-497` |
 
-新结果写完以后，旧的结果目录会被删除（尽力而为：仍被映射的目录留到下次，`src/eegstudio/pipeline/session.py:498-503`）。命令行入口有 `eegstudio process RECORD --out DIR [--reference …] [--asr] [--interpolate]`、`eegstudio batch RECORDS --work W [--jobs N] [--params FILE]`、`eegstudio ablate …`（`src/eegstudio/cli.py:281-323`，见附录）。
+新结果写完以后，旧的结果目录会被删除（尽力而为：仍被映射的目录留到下次，`src/eegstudio/pipeline/session.py:499-504`）。命令行入口有 `eegstudio process RECORD --out DIR [--reference …] [--asr] [--interpolate]`、`eegstudio batch RECORDS --work W [--jobs N] [--params FILE]`、`eegstudio ablate …`（`src/eegstudio/cli.py:298-340`，见附录）。
 
 ### 4.6 参数签名与“过期”
 
@@ -305,11 +305,11 @@ def signature(cfg: dict, upto: str) -> str:
 
 | 对象 | 何时有效 | 位置 |
 |---|---|---|
-| 逐步确认（`work/steps.json`） | 存下的签名 = `signature(当前表, 该步)`：只要改了这一步或卡片顺序上更早的步骤的参数，或者改了顺序，确认就失效 | `src/eegstudio/pipeline/session.py:481-484` |
+| 逐步确认（`work/steps.json`） | 存下的签名 = `signature(当前表, 该步)`：只要改了这一步或卡片顺序上更早的步骤的参数，或者改了顺序，确认就失效 | `src/eegstudio/pipeline/session.py:482-485` |
 | 已存阶段（`work/stages.json`） | 存下的指纹 = `sha1(signature(表, farthest) + qc_key + overrides_sig)`；`farthest` 是按配置顺序排在这一步及之前的各步中，在卡片顺序上最靠后的那一步（低通卡片覆盖所有步骤）；另外阶段文件必须存在 | `src/eegstudio/pipeline/session.py:289-302` |
 | 结果（`fresh / stale / none`） | `changed_keys(结果的表, 当前表)` 为空、通道列表相同、`overrides_sig.txt` 与当前人工决定一致 | `src/eegstudio/pipeline/session.py:165-175`、`src/eegstudio/pipeline/cards.py:379-381` |
-| 质量检测 `work/qc.json` | 键 = `sha1(quality 整节, 通道, 样本数, fs)` | `src/eegstudio/pipeline/session.py:371-375` |
-| ASR 校准 `work/asr.json` | 键 = `sha1(除 residual_enabled 外的整张表 + qc_key + overrides_sig)` | `src/eegstudio/pipeline/session.py:377-382` |
+| 质量检测 `work/qc.json` | 键 = `sha1(quality 整节, 通道, 样本数, fs)` | `src/eegstudio/pipeline/session.py:371-376` |
+| ASR 校准 `work/asr.json` | 键 = `sha1(除 residual_enabled 外的整张表 + qc_key + overrides_sig)` | `src/eegstudio/pipeline/session.py:378-383` |
 | 检查项确认 | 绑定到 `result_id = sha1(config, masks, asr)[:12]`，新结果不继承旧确认 | `src/eegstudio/pipeline/checks.py:35-38` |
 
 **审计提示**：`signature` 和 `changed_keys` 只覆盖卡片上声明的参数、开关和顺序。不在任何卡片上的键（如 `processing.settling_relative_tolerance`、`settling_probe_seconds`、`chunk_seconds`）改了以后，结果和阶段**不会**被判为过期。界面上改不了这些键，只有导入参数文件或手工编辑 `config.json` 才能改。其中 `chunk_seconds` 不影响输出；两个 settling 参数会改变稳定时间，进而影响 ASR 的 `valid_after`、`filter_resets` 和 S7 的保护时长。改了这两个参数，请强制重跑（`batch --force`）。ASR 校准的键覆盖整张表，不受这个问题影响。
@@ -768,7 +768,7 @@ class LpDecimate(Step):
 
 ### 4.14 运行后的检查项（S2–S6 部分）
 
-运行结束后，`PrepSession.compute_items` 根据 `report / quality / fitted` 算出每张卡片的检查项，存入 `checks_items.json`（`src/eegstudio/pipeline/session.py:505-514`）。状态为 `ok`、`info` 或 `review`；`review` 需要具名确认，确认绑定到结果 id（`src/eegstudio/pipeline/checks.py:261-288`）。
+运行结束后，`PrepSession.compute_items` 根据 `report / quality / fitted` 算出每张卡片的检查项，存入 `checks_items.json`（`src/eegstudio/pipeline/session.py:506-515`）。状态为 `ok`、`info` 或 `review`；`review` 需要具名确认，确认绑定到结果 id（`src/eegstudio/pipeline/checks.py:261-288`）。
 
 | 检查项 id | 标题 | 怎么算 | 判为 review 的条件 | 位置 |
 |---|---|---|---|---|
@@ -782,7 +782,7 @@ class LpDecimate(Step):
 | `reref.unavailable` | 参考不可用的时间 | `reference_unavailable` 区间的总长 | > 0 | `src/eegstudio/pipeline/checks.py:199-200` |
 | `reref.excluded` | 被稳健参考排除的通道 | `robust_reference_excluded_seconds` 最多的那个通道 | 占时长的比例 > 30 % | `src/eegstudio/pipeline/checks.py:201-206` |
 
-**ASR 能量保留比**（`src/eegstudio/pipeline/checks.py:79-90`）：事件窗取医生标出的每个发作起点之后 60 s，最多 5 个（`src/eegstudio/pipeline/session.py:35`、`:508-511`）。对照窗是 4 个 60 s 窗口，由 `pick_controls` 用固定种子 0 随机挑选，离所有标签窗和硬掩码至少一个窗长（`src/eegstudio/pipeline/checks.py:93-104`）。每个窗口用 `preview` 按需算出 S3 和 S4，先求各通道的 RMS，再在 RMS 大于 1e-6 的通道上求“RMS(S4) 的均方根 / RMS(S3) 的均方根”。1 表示这一段没被动过。**审计提示**：这个比值固定拿 S4 和 S3 比较。在“修复→高通→参考→ASR”或“参考→修复→高通→ASR”这两种顺序下，S4 和 S3 之间还隔着重参考（或 S3 不再紧挨在 ASR 前面），比值里会混进重参考的效果，不再是 ASR 单独的效果。
+**ASR 能量保留比**（`src/eegstudio/pipeline/checks.py:79-90`）：事件窗取医生标出的每个发作起点之后 60 s，最多 5 个（`src/eegstudio/pipeline/session.py:35`、`:509-512`）。对照窗是 4 个 60 s 窗口，由 `pick_controls` 用固定种子 0 随机挑选，离所有标签窗和硬掩码至少一个窗长（`src/eegstudio/pipeline/checks.py:93-104`）。每个窗口用 `preview` 按需算出 S3 和 S4，先求各通道的 RMS，再在 RMS 大于 1e-6 的通道上求“RMS(S4) 的均方根 / RMS(S3) 的均方根”。1 表示这一段没被动过。**审计提示**：这个比值固定拿 S4 和 S3 比较。在“修复→高通→参考→ASR”或“参考→修复→高通→ASR”这两种顺序下，S4 和 S3 之间还隔着重参考（或 S3 不再紧挨在 ASR 前面），比值里会混进重参考的效果，不再是 ASR 单独的效果。
 
 ### 4.15 消融台
 
@@ -820,7 +820,7 @@ P5 的数据：P1、P3 各两个已审核发作（每段 10 分钟），加上�
 - 高通 1 Hz 使事件和对照都降到约 94 %，整段差 0.65，所以保持 0.5 Hz。不陷波在这些记录里差别很小，但仍保留陷波。
 - 局限：只有 4 个事件，只能当线索，不能当结论；指标是 RMS，不是检测性能。
 
-命令行：`eegstudio ablate RECORD --out DIR [--start S] [--seconds 600] [--event a,b] [--variants …]`（`src/eegstudio/cli.py:291-298`）。
+命令行：`eegstudio ablate RECORD --out DIR [--start S] [--seconds 600] [--event a,b] [--variants …]`（`src/eegstudio/cli.py:308-315`）。
 
 ### 4.16 与旧引擎逐位一致
 

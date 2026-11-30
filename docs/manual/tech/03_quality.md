@@ -165,7 +165,7 @@
 | `numpy.ceil`、uint8 位或 | 样本级位域 | `channel_quality.py:140-143` |
 | `engine.repair.spatial_weights` | 近似 10-20 平面坐标的反距离加权插值矩阵（最多 `interpolation_max_bad` 个坏道） | `src/eegstudio/pipeline/engine/repair.py:19-33`，在 `channel_quality.py:219` 和 `steps.py:126` 调用 |
 | `engine.repair.add_interval` | 连续动作区间的追加或延长 | `repair.py:73-81`，在 `channel_quality.py:222` 调用 |
-| `hashlib.sha1` | 掩码 ID、质量检测缓存键、决定签名 | `quality_view.py:22-24`、`session.py:197-199`、`session.py:371-375` |
+| `hashlib.sha1` | 掩码 ID、质量检测缓存键、决定签名 | `quality_view.py:22-24`、`session.py:197-199`、`session.py:371-376` |
 
 ### 3.5 参数表
 
@@ -219,7 +219,7 @@
 使用时要注意：
 
 - 残余检测器在**输出采样率**下用同一组 `window_seconds`、`step_seconds`，两个采样率下都必须是整样本（`quality.py:67-68`）。例如输出 250 Hz 时步长 0.25 s 等于 62.5 个样本，引擎会报 “QC durations must use whole samples”。参数校验 `validate` 在输入和输出两个采样率下都检查这一条，不是整样本时报错（输入采样率记在 ① 卡，输出采样率记在 ⑦ 卡，`cards.py:280-284`，P19 补上），所以这样的参数表不能保存或运行。
-- 质量检测的缓存键覆盖整个 `[quality]` 节，再加上通道、样本数和采样率（`session.py:371-375`）。所以哪怕只改一个只影响第二轮的参数（例如 `line_ratio_max`），第一轮也会重跑（`session.py:405-409`）。
+- 质量检测的缓存键覆盖整个 `[quality]` 节，再加上通道、样本数和采样率（`session.py:371-376`）。所以哪怕只改一个只影响第二轮的参数（例如 `line_ratio_max`），第一轮也会重跑（`session.py:406-410`）。
 
 ### 3.6 关键代码摘录
 
@@ -597,9 +597,9 @@ def apply_overrides(masks: list[dict], overrides: list[QcOverride]) -> list[dict
 
 #### 3.7.3 决定怎样进入流水线（从 S2 起生效）
 
-- `PrepSession.effective_qc`（`session.py:201-207`）把同一组决定**分别**应用到存储的 `QcFit.masks` 和 `QcFit.calibration` 上。这里的 QcFit 是第一轮结果，以 `qc_key` 为键缓存在 `work/qc.json`（`session.py:405-412`）。逐步预览（`session.py:339`）、ASR 校准（`session.py:470`）和最终运行（`session.py:241`）用的都是它。所以被手工标坏的段会在 S2 置零或插值，ASR 不从中学习，滤波器在边界重置；被撤掉的段不再置零（`docs/p12_findings.md` §3 的实测：给 F3 标了 880–920 s，最终结果里该段 F3 全为 0，其他通道不变）。
+- `PrepSession.effective_qc`（`session.py:201-207`）把同一组决定**分别**应用到存储的 `QcFit.masks` 和 `QcFit.calibration` 上。这里的 QcFit 是第一轮结果，以 `qc_key` 为键缓存在 `work/qc.json`（`session.py:406-413`）。逐步预览（`session.py:339`）、ASR 校准（`session.py:471`）和最终运行（`session.py:241`）用的都是它。所以被手工标坏的段会在 S2 置零或插值，ASR 不从中学习，滤波器在边界重置；被撤掉的段不再置零（`docs/p12_findings.md` §3 的实测：给 F3 标了 880–920 s，最终结果里该段 F3 全为 0，其他通道不变）。
 - 一点不对称：`calibration` 里的 `suspect` 段撤不掉，所以撤掉一段之后，这段数据仍可能不被当作插值供体或 ASR 校准数据。这是按代码推出的行为，没有在真实数据上单独验证。
-- 人工决定不改变第一轮检测本身。`qc_key` 不含决定，所以不会重跑检测；但 `overrides_sig`（`session.py:197-199`，决定列表的 SHA-1）进入阶段签名和 ASR 键（`session.py:294`、`session.py:382`）。决定一改，旧结果就变成“已过期”（`session.py:165-175`；结果目录里保存了 `overrides_sig.txt`，`session.py:254`）。
+- 人工决定不改变第一轮检测本身。`qc_key` 不含决定，所以不会重跑检测；但 `overrides_sig`（`session.py:197-199`，决定列表的 SHA-1）进入阶段签名和 ASR 键（`session.py:294`、`session.py:383`）。决定一改，旧结果就变成“已过期”（`session.py:165-175`；结果目录里保存了 `overrides_sig.txt`，`session.py:254`）。
 - `run_record` 把收到的 `qc.masks`（即已应用决定的掩码）写进 `fitted.json`（`runner.py:390`），也写进最终 `quality.json` 的第一轮部分（`runner.py:390`）。
 - S7 残余段不受“不是坏段”影响：它们不进入预处理的输入，撤掉也不会改变结果（`docs/p16_findings.md` §2 与“没做 / 后续”）。
 

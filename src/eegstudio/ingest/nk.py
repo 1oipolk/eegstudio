@@ -4,10 +4,12 @@ Header parsing is ported from ``transferSoft/selected/survey_disk.py`` (read-onl
   * data layout is sample-major with ``n_channels + 1`` little-endian uint16 words per sample (the extra word is the
     event/marker word); the signed ADC value is ``word - 32768``;
   * for an EEG-type record all 31 x 14400 s x 500 Hz words equal the official converter's digital values (0 mismatches);
-  * every channel of the EEG-type file and of two sEEG files carries sensitivity code 0x0510 (1296), and the converter's
-    EDF calibration of the EEG-type file is exactly 100/1024 = 0.09765625 uV per count for every channel.
-The gain for sEEG files is therefore *assumed* from the identical sensitivity code, not independently verified
-(no converter output exists for them). Unknown codes raise instead of guessing.
+  * the gain is NOT fixed by the sensitivity code (0x0510 on every channel of every file). The official converter writes 0.09765625
+    uV per count for the EEG-type files and for the 162-contact sEEG files, but **0.390625** for the 198-contact sEEG files (6 files compared,
+    samples identical, see ``PLAN_SEEG.md`` section 0). What tells them apart is the u16 at header offset 0x1820 (EEG-1200A V01.00): 512 -> 50/512,
+    128 -> 50/128 uV per count (all 374 real files hold one of the two). Any other value, any other sensitivity code and the DC-type inputs
+    (``DC01``..., ``$A1``...: another scale in the converter) give no gain instead of a guess. Other header versions keep the legacy rule
+    (code 0x0510 -> 100/1024; never compared with a converter).
 """
 from __future__ import annotations
 
@@ -30,8 +32,18 @@ DEFAULT_CHANNELS = (
     + [f"X{i}" for i in range(16, 166)] + ["NA28", "Z"]
 )
 
-# sensitivity code (last u16 of the 10-byte channel entry) -> microvolts per ADC count
+# sensitivity code (last u16 of the 10-byte channel entry) -> microvolts per ADC count. LEGACY rule: valid as such only for header versions other than
+# EEG-1200A; for EEG-1200A the gain comes from GAIN_FROM_WORD (``NkHeader.uv_per_count``).
 UV_PER_COUNT = {0x0510: 100.0 / 1024.0}
+GAIN_WORD_OFFSET = 0x1820  # EEG-1200A V01.00: u16 whose value fixes the gain (empirical, matches the official converter on 6 files)
+GAIN_FROM_WORD = {512: 50.0 / 512.0, 128: 50.0 / 128.0}  # -> uV per count (0.09765625 and 0.390625)
+GAIN_RULE_VERSION = 2  # 1 = "code 0x0510 -> 100/1024 for everything" (wrong by 4x for the 198-contact sEEG files)
+
+
+def is_dc_input(name: str) -> bool:
+    """DC-type inputs (``DC01``..., ``$A1``...) are scaled differently by the converter (about 366 / 183 uV per count); not modelled."""
+    n = name.strip().upper()
+    return n.startswith("$") or (n.startswith("DC") and n[2:].isdigit())
 
 
 @dataclass(frozen=True)
@@ -44,6 +56,18 @@ class NkHeader:
     physical_channel_indices: tuple[int, ...]
     channel_names: tuple[str, ...]
     sensitivity_codes: tuple[int, ...]
+    gain_word: int | None = None  # EEG-1200A only: the u16 at GAIN_WORD_OFFSET
+
+    def uv_per_count(self, column: int) -> float | None:
+        """Microvolts per ADC count of a channel, or None when there is no verified rule (never a guess)."""
+        if is_dc_input(self.channel_names[column]):
+            return None
+        code = self.sensitivity_codes[column]
+        if code not in UV_PER_COUNT:
+            return None
+        if self.version == "EEG-1200A V01.00":
+            return GAIN_FROM_WORD.get(self.gain_word)
+        return UV_PER_COUNT[code]
 
     @property
     def words_per_sample(self) -> int:
@@ -135,7 +159,9 @@ def read_header(path: str | Path) -> NkHeader:
             raise ValueError("no control block in EEG header")
         ext_sfreq = ext_indices = None
         data_start = None
+        gain_word = None
         if version == "EEG-1200A V01.00":
+            gain_word = r.u16(GAIN_WORD_OFFSET) if size >= GAIN_WORD_OFFSET + 2 else None
             ext = r.u32(0x03EE)
             block2 = r.u32(ext + 18)
             block3 = r.u32(block2 + 20)
@@ -181,7 +207,7 @@ def read_header(path: str | Path) -> NkHeader:
     if first["fs"] <= 0 or first["samples"] <= 0:
         raise ValueError("invalid sampling rate or sample count")
     return NkHeader(version, len(first["names"]), sum(b["samples"] for b in blocks), first["fs"], first["start"],
-                    first["indices"], first["names"], first["codes"])
+                    first["indices"], first["names"], first["codes"], gain_word)
 
 
 class NkRecording:
@@ -217,10 +243,11 @@ class NkRecording:
         return (block.astype(np.int32) - 32768).astype(np.int16).T.copy()
 
     def uv_per_count(self, column: int) -> float:
-        code = self.header.sensitivity_codes[column]
-        if code not in UV_PER_COUNT:
-            raise ValueError(f"unknown sensitivity code 0x{code:04x} on channel {self.names[column]!r}; cannot scale to uV")
-        return UV_PER_COUNT[code]
+        g = self.header.uv_per_count(column)
+        if g is None:
+            raise ValueError(f"no verified gain for channel {self.names[column]!r} (sensitivity code 0x{self.header.sensitivity_codes[column]:04x}, "
+                             f"gain word {self.header.gain_word}); cannot scale to uV")
+        return g
 
     def read_uv(self, start: int, stop: int, columns=None) -> np.ndarray:
         cols = list(range(self.header.n_channels)) if columns is None else list(columns)

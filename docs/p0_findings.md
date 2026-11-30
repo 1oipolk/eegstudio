@@ -204,3 +204,8 @@ final with blocks, flag, text and a translucent tint across the channels.
   and a high-pass for display are needed in P3.
 
 P1 and P2 results: see `p1_p2_findings.md`.
+
+> **Correction 2026-11-30 (M0 of the sEEG branch, `prep/PLAN_SEEG.md` §0):** the statements in §2/§9 that the gain of every file is 100/1024 uV per count because the sensitivity code is
+> always 0x0510 hold for the EEG-type files and the 162-contact sEEG files only. The official converter writes **0.390625 uV/count** for the 198-contact sEEG files (177 of the 320
+> sEEG files). The header u16 at offset 0x1820 tells them apart (512 -> 50/512, 128 -> 50/128). Samples were identical to the converter's on all 6 files compared. Extraction before this
+> date stored 0.09765625 for those files; `eegstudio ingest-fix-gain` corrects the records.

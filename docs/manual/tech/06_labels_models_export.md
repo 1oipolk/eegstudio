@@ -501,7 +501,7 @@ def display_names() -> list[str]:
 - `worker.py` 把 `src/` 加到 `sys.path`（`src/eegstudio/detectors/worker.py:14`）。任务可以是单个记录，也可以是 `records: [...]` 列表；后者只载入一次模型，依次扫描（`:3-6`、`:52-78`）。一个记录失败不影响其余记录，失败项列在 `failed` 里（`:70-72`）。每个记录的 `source` 为 `"raw"`（`BranchReader`，默认）或 `"final"`（`ResultReader`，需要 `result` 目录），见 `scan_one`（`:29-49`）。默认分块长度为 1200 s（`:57`）。
 - `to_candidates`（`src/eegstudio/detectors/registry.py:79-85`）把某个阈值下的事件变成 `track="model"` 的候选。文字为 `"<模型名> <分数>"`，`meta` 中有 `detector`、`version`、`threshold`、`weights_hash`。
 
-界面里的扫描入口（`src/eegstudio/ui/label_backend.py:1061-1125`）：“全段判别”扫描所有记录，`chunk_s=1200`；“判别选区”扫描选区所在的记录，两侧各加 30 s，`chunk_s=3600`。拖动阈值时调用 `setThreshold`，阈值被限制在 0.2–0.99（`:1047-1050`），然后 `_apply_scan` 在已存检测上重新过滤（`:1196-1206`）。命令行入口是 `eegstudio scan`（`src/eegstudio/cli.py:145-160`）。
+界面里的扫描入口（`src/eegstudio/ui/label_backend.py:1061-1125`）：“全段判别”扫描所有记录，`chunk_s=1200`；“判别选区”扫描选区所在的记录，两侧各加 30 s，`chunk_s=3600`。拖动阈值时调用 `setThreshold`，阈值被限制在 0.2–0.99（`:1047-1050`），然后 `_apply_scan` 在已存检测上重新过滤（`:1196-1206`）。命令行入口是 `eegstudio scan`（`src/eegstudio/cli.py:157-172`）。
 
 #### 6.2.6 EventNet 适配器（`detectors/eventnet.py`）
 

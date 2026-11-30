@@ -17,7 +17,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from eegstudio.ingest.channels import classify_channels  # noqa: E402
-from eegstudio.ingest.nk import UV_PER_COUNT, NkRecording  # noqa: E402
+from eegstudio.ingest.nk import NkRecording  # noqa: E402
 from eegstudio.pipeline.config import defaults  # noqa: E402
 from eegstudio.pipeline.runner import adc_limits, diagnostic_detector  # noqa: E402
 
@@ -33,7 +33,7 @@ def load(a):
         s1 = min(rec.samples, s0 + int(a.dur_s * fs))
         x = rec.read_adc(s0, s1, list(range(rec.header.n_channels)))
         names = list(rec.header.channel_names)
-        gains = np.array([UV_PER_COUNT[c] for c in rec.header.sensitivity_codes])
+        gains = np.array([np.nan if (g := rec.header.uv_per_count(i)) is None else g for i in range(rec.header.n_channels)])  # header rule
     return path.stem, fs, x, names, gains
 
 

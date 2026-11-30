@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .nk import UV_PER_COUNT, NkRecording
+from .nk import GAIN_RULE_VERSION, NkRecording
 from .nk_meta import read_cmt, read_log
 from .plan import ChannelPlan, IngestPlan, RecordInfo, resolve_channels
 from .scalp_record import KIND
@@ -35,8 +35,8 @@ def _sha256_file(path: Path, block: int = 1 << 24) -> str:
 
 
 def _gain(rec: NkRecording, column: int):
-    code = rec.header.sensitivity_codes[column]
-    return UV_PER_COUNT.get(code)
+    """uV per count from the header rule (``NkHeader.uv_per_count``); None when there is no verified rule for the channel."""
+    return rec.header.uv_per_count(column)
 
 
 def extract_record(record: RecordInfo, plan: IngestPlan, out_dir: str | Path, *, chunk_samples: int = 1 << 20, verify: bool = True,
@@ -94,11 +94,12 @@ def extract_record(record: RecordInfo, plan: IngestPlan, out_dir: str | Path, *,
         finally:
             del mm
         gains = {c.index: _gain(rec, c.index) for c in cp.extract + cp.seeg}
+        gain_word = rec.header.gain_word
         seeg_rows = [dict(source_index=c.index, name=c.name, original=c.original, uv_per_count=gains[c.index]) for c in cp.seeg]
         channels = [dict(name=c.name, original=c.original, kind=c.kind, source_index=c.index, uv_per_count=gains[c.index]) for c in cp.extract]
     log = read_log(src.with_suffix(".LOG")) if src.with_suffix(".LOG").exists() else []
     cmt = read_cmt(src.with_suffix(".CMT")) if src.with_suffix(".CMT").exists() else None
-    meta = dict(schema=1, kind=KIND, id=record.id, fs=record.fs, samples=record.samples, start_local=record.start_local, model=record.model,
+    meta = dict(schema=1, gain_rule=GAIN_RULE_VERSION, gain_word=gain_word, kind=KIND, id=record.id, fs=record.fs, samples=record.samples, start_local=record.start_local, model=record.model,
                 patient_key=record.patient_key, record_type=record.record_type, channels=channels,
                 source=dict(name=src.name, root_id=hashlib.sha1(str(plan.root).encode("utf-8")).hexdigest()[:10], size=st.st_size, mtime_ns=st.st_mtime_ns,
                             layout=record.layout, source_channels=len(record.channels)),  # (no folder path: it may contain a patient's name; the import plan keeps the mapping locally)

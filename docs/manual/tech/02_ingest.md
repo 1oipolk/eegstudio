@@ -10,7 +10,7 @@
 |---|---|---|---|---|
 | 扫描 | 找出根目录下所有 `.EEG`，读文件头、`.21E` 通道名表、`.PNT`；提出通道分类建议，按通道表算“布局指纹” | `survey`（`src/eegstudio/ingest/plan.py:82`） | `ingest-survey` | 每个文件几 KB |
 | 确认 | 每种布局由一个**具名的人**确认（可以改类别、规范名，勾选要一并提取的辅助通道） | `confirm_layout`（`src/eegstudio/ingest/plan.py:104`） | `ingest-confirm` | 不读数据 |
-| 提取 | 只把头皮通道（和选中的辅助通道）的 int16 ADC 值原样复制出来，再读一遍源文件逐点核验；sEEG 触点只登记、不复制 | `extract_batch`（`src/eegstudio/ingest/extract.py:120`） | `ingest-extract` | 整个源文件读一到两遍 |
+| 提取 | 只把头皮通道（和选中的辅助通道）的 int16 ADC 值原样复制出来，再读一遍源文件逐点核验；sEEG 触点只登记、不复制 | `extract_batch`（`src/eegstudio/ingest/extract.py:121`） | `ingest-extract` | 整个源文件读一到两遍 |
 
 为什么不直接读 sEEG 原文件：5-6 盘的 sEEG 文件是 2000 Hz、260–274 导，4 小时一段约 15.8 GB，NAS 顺序读约 112 MB/s，整读一个文件约 2.4 分钟（`PLAN_REFACTOR.md` §0.1、`docs/p0_findings.md` §2）。所以查看器和流水线只读提取出来的头皮记录（24 导 × 2000 Hz × 4 h 约 1.4 GB），sEEG 信号留在原处。
 
@@ -18,8 +18,8 @@
 
 - **源文件只读**。所有读取都是 `open(..., "rb")`、`read_bytes()` 或 `np.memmap(mode="r")`，没有任何写回源目录的代码。
 - **先确认，后提取**。没确认的布局，`extract_record` 直接拒绝（`src/eegstudio/ingest/extract.py:51-53`）；确认必须带确认人姓名（`src/eegstudio/ingest/plan.py:108-109`）。
-- **隐私**：NKT 文件夹名常常就是患者姓名。提取出的记录只保存**文件名**和根目录哈希，完整路径只留在本机工作文件夹的 `import/plan.json`；`.PNT` 里的姓名、出生日期、病历号、性别、备注一律不返回、不保存，只用来算一个不可读的分组哈希 `patient_key`（`src/eegstudio/ingest/nk_meta.py:1-5`，`src/eegstudio/ingest/extract.py:103-104`）。
-- **增益不靠猜**。只认识一种灵敏度代码 `0x0510`，遇到别的代码就不给 µV（`src/eegstudio/ingest/nk.py:33-34`、`:219-223`）。
+- **隐私**：NKT 文件夹名常常就是患者姓名。提取出的记录只保存**文件名**和根目录哈希，完整路径只留在本机工作文件夹的 `import/plan.json`；`.PNT` 里的姓名、出生日期、病历号、性别、备注一律不返回、不保存，只用来算一个不可读的分组哈希 `patient_key`（`src/eegstudio/ingest/nk_meta.py:1-5`，`src/eegstudio/ingest/extract.py:104-105`）。
+- **增益不靠猜**。增益由文件头决定，不由灵敏度代码决定（代码 `0x0510` 在所有文件里都一样）：EEG-1200A 文件头偏移 `0x1820` 的 u16 为 512 时是 0.09765625 µV/count，为 128 时是 0.390625（= 50/该值）；其他值、其他灵敏度代码、`DC01…`/`$A1…` 这类 DC 输入，都不给 µV（`src/eegstudio/ingest/nk.py:37-47`、`:61-70`）。2026-11-30 以前的版本对所有文件用 100/1024，对 198 触点表的 sEEG 文件偏小 4 倍，见 §2.2.3。
 
 模块分工（`docs/p1_p2_findings.md` §1）：
 
@@ -46,69 +46,75 @@
 
 | 文件 | 用途 | 读取函数 | 缺失时 |
 |---|---|---|---|
-| `.EEG` | 文件头 + 波形数据 | `read_header` / `NkRecording`（`src/eegstudio/ingest/nk.py:122`、`:187`） | 不是记录 |
-| `.21E` | 电极编号 → 通道名表（文本） | `channel_labels`（`src/eegstudio/ingest/nk.py:74`） | 退回 NK 默认表 `DEFAULT_CHANNELS`，界面警告 |
+| `.EEG` | 文件头 + 波形数据 | `read_header` / `NkRecording`（`src/eegstudio/ingest/nk.py:146`、`:213`） | 不是记录 |
+| `.21E` | 电极编号 → 通道名表（文本） | `channel_labels`（`src/eegstudio/ingest/nk.py:98`） | 退回 NK 默认表 `DEFAULT_CHANNELS`，界面警告 |
 | `.PNT` | 开始时间、设备型号、患者字段 | `read_pnt`（`src/eegstudio/ingest/nk_meta.py:60`） | 扫描时开始时间、型号、`patient_key` 记为空串（`src/eegstudio/ingest/plan.py:90-93`） |
-| `.LOG` | 事件日志（医生和设备写的标记） | `read_log`（`src/eegstudio/ingest/nk_meta.py:108`） | `doctor_events.json` 里 `log` 为空表（`src/eegstudio/ingest/extract.py:99`） |
-| `.CMT` | 评论（临床描述） | `read_cmt`（`src/eegstudio/ingest/nk_meta.py:144`） | `cmt` 为 `null`（`src/eegstudio/ingest/extract.py:100`） |
+| `.LOG` | 事件日志（医生和设备写的标记） | `read_log`（`src/eegstudio/ingest/nk_meta.py:108`） | `doctor_events.json` 里 `log` 为空表（`src/eegstudio/ingest/extract.py:100`） |
+| `.CMT` | 评论（临床描述） | `read_cmt`（`src/eegstudio/ingest/nk_meta.py:144`） | `cmt` 为 `null`（`src/eegstudio/ingest/extract.py:101`） |
 
 缺 `.21E` 是真实踩过的坑：只拷了 `.EEG/.PNT/.LOG/.CMT` 做样本时，3 个 sEEG 文件按默认表推断通道名，整个被认成 EEG（`docs/p10_findings.md` §1）。现在导入页对每个缺 `.21E` 的文件计数并在布局行和提示条里警告（`src/eegstudio/ui/import_backend.py:23-25`、`:133`、`:305`）。
 
 #### 2.2.2 `.EEG` 文件头
 
-所有多字节整数都是小端（`struct.unpack("<H")`、`"<I"`，`src/eegstudio/ingest/nk.py:117-119`）。偏移量都是相对文件开头的字节数。
+所有多字节整数都是小端（`struct.unpack("<H")`、`"<I"`，`src/eegstudio/ingest/nk.py:141-143`）。偏移量都是相对文件开头的字节数。
 
 | 偏移 | 类型 | 内容 | 代码 |
 |---|---|---|---|
-| `0x0000` | 16 字节文本 | 版本串，必须在 `VALID_HEADERS` 里（10 种：`EEG-1100A/B/C V01.00`、`QI-403A V01.00/V02.00`、`EEG-2100 V01.00/V02.00`、`DAE-2100D V01.30/V02.00`、`EEG-1200A V01.00`） | `src/eegstudio/ingest/nk.py:20-23`、`:128-130` |
-| `0x17FE` | u8 | 波形块签名，必须为 1（`EEG-1200A V01.00` 不检查） | `src/eegstudio/ingest/nk.py:131-132` |
-| `0x0091` | u8 | 控制块个数 `n_control`（至少 1） | `src/eegstudio/ingest/nk.py:133-135` |
-| `0x0092 + ci×20` | u32 | 第 ci 个控制块的地址 `ca` | `src/eegstudio/ingest/nk.py:152` |
-| `ca + 17` | u8 | 该控制块里的数据块个数 `n_data` | `src/eegstudio/ingest/nk.py:153` |
-| `ca + 18 + di×20` | u32 | 第 di 个数据块的地址 `da` | `src/eegstudio/ingest/nk.py:157` |
-| `da + 0x1A` | u16 | 采样率，取低 14 位（`& 0x3FFF`；高 2 位的含义代码未说明） | `src/eegstudio/ingest/nk.py:158` |
-| `da + 0x1C` | u32 | 记录时长；样本数 = 该值 × fs // 10，即按 0.1 s 为单位（单位由公式推断） | `src/eegstudio/ingest/nk.py:172` |
-| `da + 0x26` | u8 | 通道数 `n_ch`（1–255） | `src/eegstudio/ingest/nk.py:167-169` |
-| `da + 0x27 + i×10` | 10 字节 × n_ch | 通道表：第 0 字节（u8）是电极编号，最后 2 字节（偏移 8–9，u16）是灵敏度代码 | `src/eegstudio/ingest/nk.py:170`、`:173-174` |
-| `da + 0x27 + n_ch×10` | — | 波形数据起点 `data_offset` | `src/eegstudio/ingest/nk.py:171` |
+| `0x0000` | 16 字节文本 | 版本串，必须在 `VALID_HEADERS` 里（10 种：`EEG-1100A/B/C V01.00`、`QI-403A V01.00/V02.00`、`EEG-2100 V01.00/V02.00`、`DAE-2100D V01.30/V02.00`、`EEG-1200A V01.00`） | `src/eegstudio/ingest/nk.py:22-25`、`:152-154` |
+| `0x17FE` | u8 | 波形块签名，必须为 1（`EEG-1200A V01.00` 不检查） | `src/eegstudio/ingest/nk.py:155-156` |
+| `0x0091` | u8 | 控制块个数 `n_control`（至少 1） | `src/eegstudio/ingest/nk.py:157-159` |
+| `0x0092 + ci×20` | u32 | 第 ci 个控制块的地址 `ca` | `src/eegstudio/ingest/nk.py:178` |
+| `ca + 17` | u8 | 该控制块里的数据块个数 `n_data` | `src/eegstudio/ingest/nk.py:179` |
+| `ca + 18 + di×20` | u32 | 第 di 个数据块的地址 `da` | `src/eegstudio/ingest/nk.py:183` |
+| `da + 0x1A` | u16 | 采样率，取低 14 位（`& 0x3FFF`；高 2 位的含义代码未说明） | `src/eegstudio/ingest/nk.py:184` |
+| `da + 0x1C` | u32 | 记录时长；样本数 = 该值 × fs // 10，即按 0.1 s 为单位（单位由公式推断） | `src/eegstudio/ingest/nk.py:198` |
+| `da + 0x26` | u8 | 通道数 `n_ch`（1–255） | `src/eegstudio/ingest/nk.py:193-195` |
+| `da + 0x27 + i×10` | 10 字节 × n_ch | 通道表：第 0 字节（u8）是电极编号，最后 2 字节（偏移 8–9，u16）是灵敏度代码 | `src/eegstudio/ingest/nk.py:196`、`:199-200` |
+| `da + 0x27 + n_ch×10` | — | 波形数据起点 `data_offset` | `src/eegstudio/ingest/nk.py:197` |
 
-`EEG-1200A V01.00` 的通道表在“扩展块”里（旧代码注释提到 JE-120A/225A 的一些导出属于这种情况；5-6 盘哪些文件走这条分支，文档里没有统计），读法不同（`src/eegstudio/ingest/nk.py:138-149`）：
+`EEG-1200A V01.00` 的通道表在“扩展块”里（旧代码注释提到 JE-120A/225A 的一些导出属于这种情况；5-6 盘哪些文件走这条分支，文档里没有统计），读法不同（`src/eegstudio/ingest/nk.py:163-175`）：
 
 | 偏移 | 类型 | 内容 |
 |---|---|---|
 | `0x03EE` | u32 | 扩展块地址 `ext` |
 | `ext + 18` | u32 | 第二扩展块地址 `block2` |
 | `block2 + 20` | u32 | 第三扩展块地址 `block3` |
-| `block3 + 40` | u16 | 采样率（`& 0x3FFF`）；在 1–100000 之间时取代数据块里的采样率字段（`src/eegstudio/ingest/nk.py:160-161`）。旧代码的注释说，这类导出里数据块的采样率字段可能是时间戳（`survey_disk.py:194-195`） |
+| `block3 + 40` | u16 | 采样率（`& 0x3FFF`）；在 1–100000 之间时取代数据块里的采样率字段（`src/eegstudio/ingest/nk.py:186-187`）。旧代码的注释说，这类导出里数据块的采样率字段可能是时间戳（`survey_disk.py:194-195`） |
 | `block3 + 68` | u16 | 通道数（1–4096） |
 | `block3 + 72 + i×10` | u16 × n_ch（每项 10 字节） | 电极编号（u16，比普通分支多一个字节，所以能超过 255 导） |
-| `block3 + 72 + n_ch×10` | — | 数据起点；样本数 = (文件大小 − 起点) // ((n_ch + 1) × 2)，必须整除（`src/eegstudio/ingest/nk.py:148-149`、`:165`） |
+| `block3 + 72 + n_ch×10` | — | 数据起点；样本数 = (文件大小 − 起点) // ((n_ch + 1) × 2)，必须整除（`src/eegstudio/ingest/nk.py:174-175`、`:191`） |
 
-这一分支只支持 1 个控制块、1 个数据块（`src/eegstudio/ingest/nk.py:162-163`）。灵敏度代码在两个分支里都按“数据起点前 n_ch × 10 字节的通道表，每项偏移 8 的 u16”取（`src/eegstudio/ingest/nk.py:173-174`）。
+这一分支只支持 1 个控制块、1 个数据块（`src/eegstudio/ingest/nk.py:188-189`）。灵敏度代码在两个分支里都按“数据起点前 n_ch × 10 字节的通道表，每项偏移 8 的 u16”取（`src/eegstudio/ingest/nk.py:199-200`）。
 
-多个数据块时，代码要求各块的通道名和采样率完全一致，否则报错；样本数取各块之和，数据起点取**第一块**的（`src/eegstudio/ingest/nk.py:177-184`）。解析结果是不可变的 `NkHeader`（版本、通道数、样本数、采样率、数据偏移、电极编号、通道名、灵敏度代码，`src/eegstudio/ingest/nk.py:37-54`）。
+多个数据块时，代码要求各块的通道名和采样率完全一致，否则报错；样本数取各块之和，数据起点取**第一块**的（`src/eegstudio/ingest/nk.py:203-210`）。解析结果是不可变的 `NkHeader`（版本、通道数、样本数、采样率、数据偏移、电极编号、通道名、灵敏度代码，`src/eegstudio/ingest/nk.py:49-78`）。
 
 实测：374/374 个真实文件 6.8 s 解析完，通道数、样本数、采样率、数据偏移与旧目录逐个一致（`docs/p0_findings.md` §9）。
 
 #### 2.2.3 数据区、ADC 值与增益
 
-数据区是**按样本排列**的：每个样本有 `n_channels + 1` 个小端 uint16 字，多出来的最后一个是事件/标记字，提取时不复制（`src/eegstudio/ingest/nk.py:4-5`、`:49-50`）。有符号 ADC 值 = 字 − 32768（`src/eegstudio/ingest/nk.py:217`）。
+数据区是**按样本排列**的：每个样本有 `n_channels + 1` 个小端 uint16 字，多出来的最后一个是事件/标记字，提取时不复制（`src/eegstudio/ingest/nk.py:4-5`、`:73-74`）。有符号 ADC 值 = 字 − 32768（`src/eegstudio/ingest/nk.py:243`）。
 
-`NkRecording` 用 `np.memmap(dtype="<u2", mode="r", offset=data_offset, shape=(n_samples, n_channels + 1))` 把整个数据区映射成二维数组（`src/eegstudio/ingest/nk.py:194`）。`read_adc(start, stop, columns)` 取一段样本、挑几列，换成 int16，并转置成“通道 × 样本”（`src/eegstudio/ingest/nk.py:208-217`）。因为是按样本排列，只取 24 列也要把整段文件读过一遍，所以 sEEG 文件的提取耗时由读盘速度决定。
+`NkRecording` 用 `np.memmap(dtype="<u2", mode="r", offset=data_offset, shape=(n_samples, n_channels + 1))` 把整个数据区映射成二维数组（`src/eegstudio/ingest/nk.py:220`）。`read_adc(start, stop, columns)` 取一段样本、挑几列，换成 int16，并转置成“通道 × 样本”（`src/eegstudio/ingest/nk.py:234-243`）。因为是按样本排列，只取 24 列也要把整段文件读过一遍，所以 sEEG 文件的提取耗时由读盘速度决定。
 
-增益只有一张表：灵敏度代码 `0x0510`（十进制 1296）→ 100/1024 = 0.09765625 µV/count（`src/eegstudio/ingest/nk.py:33-34`）。依据：
+**增益由文件头决定，不是由灵敏度代码**（2026-11-30 起；M0 增益核对，`PLAN_SEEG.md` §0）。灵敏度代码在全部 374 个文件的 88 768 个通道里都是 `0x0510`（十进制 1296），但官方转换器写进 EDF 的标定并不相同：
 
-- 一条 EEG 类型记录（4 h、500 Hz、31 导，2.23 亿个字）和官方转换器输出逐字比较，0 个不一致（`docs/p0_findings.md` §2）；
-- 官方转换器给这条记录写的 EDF 标定正好是每通道 100/1024 µV/count（`src/eegstudio/ingest/nk.py:7-8`）；
-- 374 个文件的 88 768 个通道，灵敏度代码全是 `0x0510`（`docs/p0_findings.md` §9）。
+| 文件 | 转换器的 µV/count | EEG-1200A 头偏移 `0x1820` 的 u16 |
+|---|---|---|
+| EEG 类型（JE-921A）、162 触点表的 sEEG 文件 | 0.09765625（= 100/1024 = 50/512） | 512 |
+| 198 触点表的 sEEG 文件（177 个） | **0.390625**（= 50/128） | 128 |
 
-**sEEG 文件的增益是假设的**：代码相同，但没有它们的官方转换结果可比（`src/eegstudio/ingest/nk.py:9-10`；`docs/p9_findings.md` §3 也提醒了这一点）。int16 满量程 ±32768 count，对应约 ±3200 µV。遇到未知代码，`uv_per_count` 抛 `ValueError`（`src/eegstudio/ingest/nk.py:219-223`）；提取时这个通道的 `uv_per_count` 写成 `null`，读记录时 `read_uv` 拒绝换算（`src/eegstudio/ingest/extract.py:37-39`、`src/eegstudio/ingest/scalp_record.py:63-71`）。
+- 读取本身没有问题：6 个文件、273 个通道、最长 974 s，样本值与转换器逐点一致（0 个不一致）；
+- 换算规则是经验规律，在这 6 个文件上与转换器吻合（`DP0345GP`、`DP0345HU`、`DP0345EO` 为 128；`DT0306BX`、`DT03068V`、`DR0462MD` 为 512），全部 374 个文件的该字段只有 512 和 128 两种；字段含义没有厂商文档；
+- `NkHeader.uv_per_count(列)` 实现这条规则：DC 类输入（`DCnn`、`$A1…`，转换器里另有换算，约 366 / 183 µV/count）、`0x0510` 以外的代码、512 和 128 以外的字，都返回 `None`，`read_uv` 拒绝；EEG-1200A 以外的头版本沿用旧规则（代码 `0x0510` → 100/1024），从未与转换器比过；
+- **旧版本的错误**：2026-11-30 以前对所有文件用 100/1024，对 198 触点表的 126 个“含头皮”文件，提取出的头皮导联 µV 偏小 4 倍（int16 计数没错，错的是 `meta.json` 里的 `uv_per_count` 以及据此算出的东西）。修正：`eegstudio ingest-fix-gain <records> --source-root <源文件夹>` 按源文件头改 `meta.json` 和 `seeg_registry.json`（读源文件头，记录里不存源路径），`QC_VERSION` 升到 4，第一轮质量检测的键里带上各通道增益，所以旧的质量、ASR、阶段结果自动过期。
+
+int16 满量程 ±32768 count：512 类约 ±3200 µV，128 类约 ±12.8 mV。遇到没有规则的通道，提取时 `uv_per_count` 写成 `null`，读记录时 `read_uv` 拒绝换算（`src/eegstudio/ingest/extract.py:37-39`、`src/eegstudio/ingest/scalp_record.py:63-71`）。
 
 #### 2.2.4 `.21E` 电极名文件
 
-`.21E` 是文本文件。代码依次尝试 UTF-8、GB18030、Shift-JIS、Latin-1 解码，逐行读：以 `[` 开头的行是节名，节名含 `ELECTRODE` 或 `REFERENCE` 时进入该节；节内 `编号=名字` 的行把默认表的第“编号”项换成该名字（编号超出默认表长度时用 `UNK` 补齐）（`src/eegstudio/ingest/nk.py:74-103`）。数据块通道表里的电极编号就是这张表的下标（`src/eegstudio/ingest/nk.py:175`）。
+`.21E` 是文本文件。代码依次尝试 UTF-8、GB18030、Shift-JIS、Latin-1 解码，逐行读：以 `[` 开头的行是节名，节名含 `ELECTRODE` 或 `REFERENCE` 时进入该节；节内 `编号=名字` 的行把默认表的第“编号”项换成该名字（编号超出默认表长度时用 `UNK` 补齐）（`src/eegstudio/ingest/nk.py:98-127`）。数据块通道表里的电极编号就是这张表的下标（`src/eegstudio/ingest/nk.py:201`）。
 
-没有 `.21E` 时用 `DEFAULT_CHANNELS`（`src/eegstudio/ingest/nk.py:25-31`）：`FP1 … PZ, E, PG1, PG2, A1, A2, T1, T2, X1–X11, NA1–NA5, DC01–DC32, BN1, BN2, Mark1, Mark2, NA6–NA27, X12/BP1–X15/BP4, X16–X165, NA28, Z`。
+没有 `.21E` 时用 `DEFAULT_CHANNELS`（`src/eegstudio/ingest/nk.py:27-33`）：`FP1 … PZ, E, PG1, PG2, A1, A2, T1, T2, X1–X11, NA1–NA5, DC01–DC32, BN1, BN2, Mark1, Mark2, NA6–NA27, X12/BP1–X15/BP4, X16–X165, NA28, Z`。
 
 与旧目录相比，通道名只有一处不同：每个 EEG 类型文件里有 2 个通道新解析器读到的是 `.21E` 里的 `$A1`/`$A2`（和官方转换器写进 EDF 的 `POL $A1`/`POL $A2` 一致），旧目录用的是自己的后备名 `CH76`/`CH77`（`docs/p0_findings.md` §9）。
 
@@ -116,7 +122,7 @@
 
 NK 文件里的定长文本字段可能是单字节/多字节编码，也可能是 UTF-16。两个解码函数：
 
-- `nk._decode`（`src/eegstudio/ingest/nk.py:57-71`）：先在偶数位置找连续两个 0 字节作为结束符；有 BOM，或者奇数位上至少 4/5 的字节是 0，就按 UTF-16（`utf-16`、`utf-16le`、`utf-16be`）解；否则依次试 UTF-8、GB18030、Shift-JIS、Latin-1。用于 `.EEG` 版本串。
+- `nk._decode`（`src/eegstudio/ingest/nk.py:81-95`）：先在偶数位置找连续两个 0 字节作为结束符；有 BOM，或者奇数位上至少 4/5 的字节是 0，就按 UTF-16（`utf-16`、`utf-16le`、`utf-16be`）解；否则依次试 UTF-8、GB18030、Shift-JIS、Latin-1。用于 `.EEG` 版本串。
 - `nk_meta._decode`（`src/eegstudio/ingest/nk_meta.py:20-33`）：UTF-16 判断相同，但**先试 GB18030，再试 UTF-8**。原因：GBK 双字节如 `0xC7 0xB0`（“前”）同时也是合法 UTF-8，先试 UTF-8 会把 “RF1前” 解成 “RF1ǰ”，旧目录里有 4 个文件因此出错（`docs/p1_p2_findings.md` §1）。用于 `.PNT/.LOG/.CMT`。
 
 #### 2.2.6 `.PNT`：开始时间、设备、患者分组键
@@ -244,7 +250,7 @@ CMT 时间是钟面时刻，不是记录内秒数；换算在显示时做：`lab
 
 ### 2.5 提取
 
-`extract_record(record, plan, out_dir, chunk_samples=1<<20, verify=True, …)`（`src/eegstudio/ingest/extract.py:42-117`）的步骤：
+`extract_record(record, plan, out_dir, chunk_samples=1<<20, verify=True, …)`（`src/eegstudio/ingest/extract.py:42-118`）的步骤：
 
 1. `out_dir/<id>/done.json` 已存在：直接返回，什么都不做（幂等，`:47-48`）。
 2. 拒绝 `seeg_only`（`:49-50`）；拒绝未确认的布局（`PermissionError`，`:51-53`）；确认后没有任何头皮通道也拒绝（`:55-56`）。
@@ -255,7 +261,7 @@ CMT 时间是钟面时刻，不是记录内秒数；换算在显示时做：`lab
 7. **元数据**：每个提取通道和 sEEG 触点的增益（未知代码为 `None`），读 `.LOG`/`.CMT`，写 `meta.json`、`seeg_registry.json`、`doctor_events.json`；计算 `signal.npy` 的 SHA-256（`:96-113`）。
 8. **完成**：删 `progress.json`，写 `done.json`，最后 `os.replace(<id>.partial, <id>)` 把文件夹改名（`:114-116`）。只有改名后的文件夹才算记录；`ScalpRecord` 和 `Project.entries` 都要求 `done.json`（`src/eegstudio/ingest/scalp_record.py:19-20`、`src/eegstudio/project.py:98`）。
 
-`extract_batch`（`src/eegstudio/ingest/extract.py:120-145`）：对计划里（或 `only` 指定的）每条记录，`seeg_only` 记为 `skipped: seeg_only (registered only)`，未确认记为 `skipped: layout not confirmed`，成功记 `done`，取消记 `cancelled` 并停下；其他异常记 `failed: 类型: 信息` 后**继续下一条**——几百个文件的批次不能因为一个坏文件停下。最后在输出目录写 `ingest_manifest.json`（`root`、每条结果、计划摘要）。
+`extract_batch`（`src/eegstudio/ingest/extract.py:121-146`）：对计划里（或 `only` 指定的）每条记录，`seeg_only` 记为 `skipped: seeg_only (registered only)`，未确认记为 `skipped: layout not confirmed`，成功记 `done`，取消记 `cancelled` 并停下；其他异常记 `failed: 类型: 信息` 后**继续下一条**——几百个文件的批次不能因为一个坏文件停下。最后在输出目录写 `ingest_manifest.json`（`root`、每条结果、计划摘要）。
 
 实测（`docs/p1_p2_findings.md` §1）：
 
@@ -279,7 +285,7 @@ CMT 时间是钟面时刻，不是记录内秒数；换算在显示时做：`lab
 | `done.json` | `{"done": true}`；完成标志，最后写 |
 | `progress.json` | 只在 `.partial` 文件夹里出现，完成时删掉 |
 
-`meta.json` 字段（`src/eegstudio/ingest/extract.py:101-108`）：
+`meta.json` 字段（`src/eegstudio/ingest/extract.py:102-109`）：
 
 | 字段 | 含义 |
 |---|---|
@@ -301,7 +307,7 @@ CMT 时间是钟面时刻，不是记录内秒数；换算在显示时做：`lab
 | `extraction.signal_sha256` | `signal.npy` 整个文件的 SHA-256 |
 | `extraction.skipped` | 没有提取的通道规范名（未勾选的辅助通道、未识别通道） |
 
-`seeg_registry.json`（`src/eegstudio/ingest/extract.py:110-112`）：`source`（源文件名）、`fs`、`samples`、`contacts[]`（每个触点的 `source_index`、`name`、`original`、`uv_per_count`）、`note`（说明 sEEG 信号要从源文件读，源文件位置由导入计划把文件名映射回去）。`eeg_only` 记录的 `contacts` 是空表。
+`seeg_registry.json`（`src/eegstudio/ingest/extract.py:111-113`）：`source`（源文件名）、`fs`、`samples`、`contacts[]`（每个触点的 `source_index`、`name`、`original`、`uv_per_count`）、`note`（说明 sEEG 信号要从源文件读，源文件位置由导入计划把文件名映射回去）。`eeg_only` 记录的 `contacts` 是空表。
 
 隐私：早期版本在记录里存了源文件完整路径，P10 改为只存文件名和根目录哈希；测试用名为 “Some Patient Name” 的合成目录检查 `meta.json` 和 `seeg_registry.json` 里不出现目录（`docs/p10_findings.md` §1，`tests/test_extract.py:186-197`）。
 
@@ -325,7 +331,7 @@ CMT 时间是钟面时刻，不是记录内秒数；换算在显示时做：`lab
 
 ### 2.8 工作文件夹
 
-一个工作文件夹（`--work`）就是一个项目。`Project(records_dir, work_root)`（`src/eegstudio/project.py:61-73`）；窗口切换工作文件夹时用 `Project.for_workspace(work)`：记录文件夹取 `project.json` 里的 `records`，没有就是 `<work>/records`（`src/eegstudio/project.py:75-87`；命令 `app` 不给记录目录时也一样，`src/eegstudio/cli.py:221`）。典型布局：
+一个工作文件夹（`--work`）就是一个项目。`Project(records_dir, work_root)`（`src/eegstudio/project.py:61-73`）；窗口切换工作文件夹时用 `Project.for_workspace(work)`：记录文件夹取 `project.json` 里的 `records`，没有就是 `<work>/records`（`src/eegstudio/project.py:75-87`；命令 `app` 不给记录目录时也一样，`src/eegstudio/cli.py:233`）。典型布局：
 
 ```
 <work>/
@@ -355,7 +361,7 @@ CMT 时间是钟面时刻，不是记录内秒数；换算在显示时做：`lab
 
 ### 2.9 命令行
 
-入口是 `eegstudio = eegstudio.cli:main`（`pyproject.toml`）。与接入相关的子命令（`src/eegstudio/cli.py:261-280`、`:310-323`）：
+入口是 `eegstudio = eegstudio.cli:main`（`pyproject.toml`）。与接入相关的子命令（`src/eegstudio/cli.py:273-297`、`:327-340`）：
 
 ```
 eegstudio ingest-survey <NKT文件夹> --out plan.json
@@ -373,9 +379,9 @@ eegstudio batch <work>/records --work <work> --jobs 3
 | `ingest-survey` | 扫描并写计划；打印记录数、布局数、类型计数，以及每种布局的指纹、文件数、类型、采样率、通道数和一个例子 | `src/eegstudio/cli.py:12-21` |
 | `ingest-confirm` | `--by` 必填；`--layout` 可重复，确认指定布局（可带 `--include-aux`，可重复）；或 `--all-defaults` 显式接受所有未确认布局的自动建议；两者都不给时退出码 2 | `src/eegstudio/cli.py:24-38` |
 | `ingest-extract` | 调用 `extract_batch`；`--only` 限定 id；`--no-verify` 跳过逐点核验；有失败时退出码 1 | `src/eegstudio/cli.py:41-57` |
-| `ingest-legacy` | 打印旧原始包的记录数、时长、起点和已审核事件数 | `src/eegstudio/cli.py:60-65` |
-| `project` | 列出记录及处理状态；`--type` 过滤 | `src/eegstudio/cli.py:163-174` |
-| `batch` | 批量处理；`--type`、`--ids`、`--force`、`--jobs`、`--params`（所有记录用同一份参数文件）；有失败时退出码 1 | `src/eegstudio/cli.py:177-190` |
+| `ingest-legacy` | 打印旧原始包的记录数、时长、起点和已审核事件数 | `src/eegstudio/cli.py:72-77` |
+| `project` | 列出记录及处理状态；`--type` 过滤 | `src/eegstudio/cli.py:175-186` |
+| `batch` | 批量处理；`--type`、`--ids`、`--force`、`--jobs`、`--params`（所有记录用同一份参数文件）；有失败时退出码 1 | `src/eegstudio/cli.py:189-202` |
 
 命令行写计划的位置由 `--out` 决定；要让窗口看到同一个计划，就放在 `<work>/import/plan.json`。
 
@@ -385,8 +391,8 @@ eegstudio batch <work>/records --work <work> --jobs 3
 
 | 库 / 函数 | 用在哪里 | 代码 |
 |---|---|---|
-| `struct.unpack("<H")` / `("<I")` | 读 `.EEG`/`.LOG` 头里的小端 u16/u32 | `src/eegstudio/ingest/nk.py:118-119`、`:174`；`src/eegstudio/ingest/nk_meta.py:45` |
-| `numpy.memmap(dtype="<u2", mode="r")` | 只读映射 `.EEG` 数据区（样本 × (通道+1)） | `src/eegstudio/ingest/nk.py:194` |
+| `struct.unpack("<H")` / `("<I")` | 读 `.EEG`/`.LOG` 头里的小端 u16/u32 | `src/eegstudio/ingest/nk.py:142-143`、`:200`；`src/eegstudio/ingest/nk_meta.py:45` |
+| `numpy.memmap(dtype="<u2", mode="r")` | 只读映射 `.EEG` 数据区（样本 × (通道+1)） | `src/eegstudio/ingest/nk.py:220` |
 | `numpy.memmap(dtype="<i2", mode="r")` | 原地映射旧 NPZ 里不压缩的 `digital.npy` | `src/eegstudio/ingest/raw_npz.py:91` |
 | `numpy.lib.format.open_memmap` | 新建（`w+`）或续写（`r+`）`signal.npy` | `src/eegstudio/ingest/extract.py:72`、`:74` |
 | `numpy.load(mmap_mode="r")` | 读 `signal.npy` | `src/eegstudio/ingest/scalp_record.py:24` |
@@ -394,12 +400,12 @@ eegstudio batch <work>/records --work <work> --jobs 3
 | `numpy.lib.format.read_magic` / `read_array_header_1_0` / `_2_0` | 解析 ZIP 内 `.npy` 头 | `src/eegstudio/ingest/raw_npz.py:37-41` |
 | `zipfile.ZipFile.getinfo` | 取 NPZ 成员的本地头偏移、确认不压缩 | `src/eegstudio/ingest/raw_npz.py:24-28` |
 | `hashlib.sha256` | `signal.npy` 校验和；`patient_key` | `src/eegstudio/ingest/extract.py:29-34`；`src/eegstudio/ingest/nk_meta.py:87` |
-| `hashlib.sha1` | 布局指纹；`source.root_id` | `src/eegstudio/ingest/channels.py:95`；`src/eegstudio/ingest/extract.py:103` |
-| `os.replace` | `.partial` 原子改名为正式记录 | `src/eegstudio/ingest/extract.py:116` |
+| `hashlib.sha1` | 布局指纹；`source.root_id` | `src/eegstudio/ingest/channels.py:95`；`src/eegstudio/ingest/extract.py:104` |
+| `os.replace` | `.partial` 原子改名为正式记录 | `src/eegstudio/ingest/extract.py:117` |
 | `re` | sEEG/辅助通道名规则；PNT 时间、CMT 20 位时间串 | `src/eegstudio/ingest/channels.py:25-33`；`src/eegstudio/ingest/nk_meta.py:69`、`:163` |
 | `datetime.strptime` | PNT 开始时间转 ISO | `src/eegstudio/ingest/nk_meta.py:71` |
 | `pathlib.Path.rglob` | 递归找 `.EEG` | `src/eegstudio/ingest/plan.py:85` |
-| `dataclasses.asdict` + `json` | 计划、记录元数据序列化 | `src/eegstudio/ingest/plan.py:70-73`；`src/eegstudio/ingest/extract.py:109-113` |
+| `dataclasses.asdict` + `json` | 计划、记录元数据序列化 | `src/eegstudio/ingest/plan.py:70-73`；`src/eegstudio/ingest/extract.py:110-114` |
 | `QThreadPool` / `QRunnable` / `pyqtSignal` | 导入页后台扫描和提取，结果用信号回到界面线程 | `src/eegstudio/ui/import_backend.py:28-44`、`:59-65` |
 | `concurrent.futures.ProcessPoolExecutor` | 批处理多进程 | `src/eegstudio/project.py:234-238` |
 
@@ -407,7 +413,7 @@ eegstudio batch <work>/records --work <work> --jobs 3
 
 **数据块解析**（普通分支和 EEG-1200A 分支共用一个循环；灵敏度代码取每个 10 字节通道项的最后一个 u16）：
 
-src/eegstudio/ingest/nk.py:150-176
+src/eegstudio/ingest/nk.py:176-202
 
 ```
         blocks = []
@@ -439,9 +445,9 @@ src/eegstudio/ingest/nk.py:150-176
                 blocks.append(dict(fs=fs, samples=samples, indices=tuple(indices), names=names, start=start, codes=codes))
 ```
 
-**ADC 值与 µV**（字 − 32768；只认识的灵敏度代码才换算）：
+**ADC 值与 µV**（字 − 32768；增益来自文件头的规则，没有规则的通道拒绝换算）：
 
-src/eegstudio/ingest/nk.py:208-228
+src/eegstudio/ingest/nk.py:234-255
 
 ```
     def read_adc(self, start: int, stop: int, columns=None) -> np.ndarray:
@@ -456,10 +462,11 @@ src/eegstudio/ingest/nk.py:208-228
         return (block.astype(np.int32) - 32768).astype(np.int16).T.copy()
 
     def uv_per_count(self, column: int) -> float:
-        code = self.header.sensitivity_codes[column]
-        if code not in UV_PER_COUNT:
-            raise ValueError(f"unknown sensitivity code 0x{code:04x} on channel {self.names[column]!r}; cannot scale to uV")
-        return UV_PER_COUNT[code]
+        g = self.header.uv_per_count(column)
+        if g is None:
+            raise ValueError(f"no verified gain for channel {self.names[column]!r} (sensitivity code 0x{self.header.sensitivity_codes[column]:04x}, "
+                             f"gain word {self.header.gain_word}); cannot scale to uV")
+        return g
 
     def read_uv(self, start: int, stop: int, columns=None) -> np.ndarray:
         cols = list(range(self.header.n_channels)) if columns is None else list(columns)
@@ -565,10 +572,10 @@ src/eegstudio/ingest/extract.py:65-84
 
 **元数据只存文件名；`done.json` 最后写，然后原子改名**：
 
-src/eegstudio/ingest/extract.py:101-117
+src/eegstudio/ingest/extract.py:102-119
 
 ```
-    meta = dict(schema=1, kind=KIND, id=record.id, fs=record.fs, samples=record.samples, start_local=record.start_local, model=record.model,
+    meta = dict(schema=1, gain_rule=GAIN_RULE_VERSION, gain_word=gain_word, kind=KIND, id=record.id, fs=record.fs, samples=record.samples, start_local=record.start_local, model=record.model,
                 patient_key=record.patient_key, record_type=record.record_type, channels=channels,
                 source=dict(name=src.name, root_id=hashlib.sha1(str(plan.root).encode("utf-8")).hexdigest()[:10], size=st.st_size, mtime_ns=st.st_mtime_ns,
                             layout=record.layout, source_channels=len(record.channels)),  # (no folder path: it may contain a patient's name; the import plan keeps the mapping locally)
@@ -585,6 +592,7 @@ src/eegstudio/ingest/extract.py:101-117
     (part / "done.json").write_text(json.dumps(dict(done=True)), encoding="utf-8")
     os.replace(part, final)
     return final
+
 ```
 
 **重新扫描时沿用相同布局的确认**：
@@ -610,11 +618,11 @@ src/eegstudio/ui/import_backend.py:290-303
 
 ### 2.12 已知限制与需要注意的地方
 
-- **sEEG 文件的增益是假设的**：灵敏度代码相同（`0x0510`），但没有官方转换结果可比；逐位一致只在 EEG 类型文件上验证过（`docs/p0_findings.md` §9）。
-- **多数据块**：普通分支里有多个控制块或数据块时，样本数取各块之和，内存映射却从第一块的数据起点开始连续映射（`src/eegstudio/ingest/nk.py:183-184`、`:194`）。只有当数据确实首尾相连时才对；代码没有检查这一点。真实文件里是否出现过多块，文档里没有记录（未核实）。
+- **增益规则只在 6 个文件上与转换器核对过**：`0x1820` 处的字与增益的对应来自 6 个文件的转换器输出，该字段没有厂商文档；其余 7 种布局的核对（M0c）见 `PLAN_SEEG.md`。
+- **多数据块**：普通分支里有多个控制块或数据块时，样本数取各块之和，内存映射却从第一块的数据起点开始连续映射（`src/eegstudio/ingest/nk.py:209-210`、`:220`）。只有当数据确实首尾相连时才对；代码没有检查这一点。真实文件里是否出现过多块，文档里没有记录（未核实）。
 - **扫描遇到坏文件会整体失败**：`survey` 里 `read_header` 的异常没有被捕获（`src/eegstudio/ingest/plan.py:88`），一个不认识的 `.EEG` 会让整个扫描报错；`.PNT` 出错则被容忍（`:90-93`）。提取阶段则是单条失败、继续下一条。
 - **`$A1`/`$A2` 等名字归为 `unknown`**（`docs/p1_p2_findings.md` §1），需要的话要在确认时手工改类别。
-- **（P19 已修正）`ingest_manifest.json` 曾含扫描根目录的完整路径**：现在这个文件只写 `results` 和 `summary`，扫描根目录只留在工作文件夹的导入计划里（提取需要它），`tests/test_extract.py` 检查清单里没有源路径；`d-example\eegstudio` 下两个测试工作区里已有的清单也删掉了这一项。修正前的情况：`extract_batch` 把 `plan.root` 写进记录文件夹里的这个文件（`src/eegstudio/ingest/extract.py:143-143`）。如果扫描的根目录是某个患者的文件夹，路径里就有姓名。隐私测试只检查了 `meta.json` 和 `seeg_registry.json`（`tests/test_extract.py:194`）。默认记录文件夹在本机工作文件夹里，但把整个 `records/` 拷给别人之前应删掉这个文件。
+- **（P19 已修正）`ingest_manifest.json` 曾含扫描根目录的完整路径**：现在这个文件只写 `results` 和 `summary`，扫描根目录只留在工作文件夹的导入计划里（提取需要它），`tests/test_extract.py` 检查清单里没有源路径；`d-example\eegstudio` 下两个测试工作区里已有的清单也删掉了这一项。修正前的情况：`extract_batch` 把 `plan.root` 写进记录文件夹里的这个文件（`src/eegstudio/ingest/extract.py:144-144`）。如果扫描的根目录是某个患者的文件夹，路径里就有姓名。隐私测试只检查了 `meta.json` 和 `seeg_registry.json`（`tests/test_extract.py:194`）。默认记录文件夹在本机工作文件夹里，但把整个 `records/` 拷给别人之前应删掉这个文件。
 - **`doctor_events.json` 原样保存 LOG/CMT 文字**，代码不过滤；评论里是否可能写有能识别身份的信息，取决于临床书写习惯（未核实）。
 - **确认人姓名**（操作者，不是患者）会写进 `meta.json` 的 `decision.confirmed_by`。
 - 命令行不能改通道类别和规范名，只有窗口可以（`src/eegstudio/cli.py:24-38`）。

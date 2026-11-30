@@ -57,6 +57,18 @@ def _cmd_extract(a) -> int:
     return 1 if any(v.startswith("failed") for v in res.values()) else 0
 
 
+def _cmd_fix_gain(a) -> int:
+    from .ingest.gain_fix import fix_gain
+    res = fix_gain(a.records, a.source_root, dry_run=a.dry_run)
+    counts: dict[str, int] = {}
+    for v in res.values():
+        counts[v.split(":")[0]] = counts.get(v.split(":")[0], 0) + 1
+    for k, v in res.items():
+        print(f"  {k}: {v}")
+    print(f"{counts}{' (dry run: nothing written)' if a.dry_run else ''}")
+    return 0
+
+
 def _cmd_legacy(a) -> int:
     from .compat.legacy_package import LegacyPackage
     pk = LegacyPackage(a.package)
@@ -275,6 +287,11 @@ def main(argv=None) -> int:
     e.add_argument("--only", nargs="*")
     e.add_argument("--no-verify", action="store_true")
     e.set_defaults(fn=_cmd_extract)
+    fg = sub.add_parser("ingest-fix-gain", help="correct uv_per_count of records extracted with the old gain rule (needs the folder with the source .EEG files)")
+    fg.add_argument("records", help="the folder of extracted records")
+    fg.add_argument("--source-root", required=True, help="a folder below which the source .EEG files of these records can be found")
+    fg.add_argument("--dry-run", action="store_true")
+    fg.set_defaults(fn=_cmd_fix_gain)
     g = sub.add_parser("ingest-legacy", help="summarise a legacy raw package (read-only)")
     g.add_argument("package")
     g.set_defaults(fn=_cmd_legacy)

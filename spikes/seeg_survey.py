@@ -1,4 +1,4 @@
-"""sEEG survey (read only): what the sEEG part of an NK file looks like before any design is made.
+"""sEEG survey (read only; gains from the header rule since 2026-11-30, earlier numbers of the 198-contact files were 4x too small): what the sEEG part of an NK file looks like before any design is made.
 
     headers  : parse the headers of every sEEG record listed in out/ingest/plan_5-6.json (a few KB each) -> sensitivity codes, rates, layouts
     signal   : per file, whole file (local sample) or one window (NAS): ADC range / clipping / flat channels, amplitude, spectrum bands per
@@ -23,7 +23,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from eegstudio.ingest.channels import classify_channels  # noqa: E402
-from eegstudio.ingest.nk import UV_PER_COUNT, NkRecording, read_header  # noqa: E402
+from eegstudio.ingest.nk import NkRecording, read_header  # noqa: E402
 
 OUT = ROOT / "out" / "seeg_survey"
 BANDS = [("0.5-4", 0.5, 4), ("4-30", 4, 30), ("30-80", 30, 80), ("80-250", 80, 250), ("250-500", 250, 500), ("500-800", 500, 800), ("800-990", 800, 990)]
@@ -91,7 +91,7 @@ def cmd_signal(a):
         x = rec.read_adc(s0, s1, list(range(h.n_channels)))
         read_s = time.time() - t0
         mb = (s1 - s0) * h.words_per_sample * 2 / 1e6
-        gains = np.array([UV_PER_COUNT.get(c, np.nan) for c in h.sensitivity_codes], np.float64)
+        gains = np.array([np.nan if (g := h.uv_per_count(i)) is None else g for i in range(h.n_channels)], np.float64)  # header rule (PLAN_SEEG.md section 0)
     kinds = np.array([c.kind for c in infos])
     res = dict(file=path.stem, fs=fs, samples_total=n, window_s=[s0 / fs, s1 / fs], channels=h.n_channels, read_seconds=read_s,
                read_MB_per_s=mb / max(read_s, 1e-9), sens_codes=sorted({hex(c) for c in h.sensitivity_codes}))

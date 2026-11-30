@@ -371,7 +371,8 @@ class PrepSession:
     def qc_key(self, cfg: dict | None = None) -> str:
         """What the first quality round depends on: the quality parameters, the channels and the record."""
         cfg = cfg or self.cfg
-        blob = json.dumps([cfg["quality"], self.names, self.record.samples, self.fs, QC_VERSION], sort_keys=True)
+        gains = [next((c.get("uv_per_count") for c in getattr(self.record, "channels", []) if isinstance(c, dict) and c.get("name") == n), None) for n in self.names]
+        blob = json.dumps([cfg["quality"], self.names, self.record.samples, self.fs, QC_VERSION, gains], sort_keys=True)  # (the gains are part of the data's identity: every uV value depends on them)
         return hashlib.sha1(blob.encode()).hexdigest()[:16]
 
     def asr_key(self, cfg: dict | None = None) -> str:

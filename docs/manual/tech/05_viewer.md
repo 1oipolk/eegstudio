@@ -340,7 +340,7 @@
 - `adapters()` 用 ctypes 调 `dxgi.dll` 的 `CreateDXGIFactory1`，按虚表槽位调用 `IDXGIFactory1::EnumAdapters1`（槽 12）和 `IDXGIAdapter1::GetDesc1`（槽 10），用完 `Release`（槽 2）（`src/eegstudio/ui/gpu.py:35`、`45-69`）。枚举顺序与 Qt 的 D3D11 适配器编号相同，所以编号可以直接用作 `QT_D3D_ADAPTER_INDEX`。
 - 分类：`DXGI_ADAPTER_FLAG_SOFTWARE`（Flags 位 2）或厂商 0x1414（Microsoft）为软件渲染；厂商 0x10DE（NVIDIA），或专用显存 ≥ 2048 MB 且为最大者，为独显；其余为核显（`src/eegstudio/ui/gpu.py:63`、`70-73`）。`unique()` 去掉 DXGI 重复列出的同一块卡和软件渲染器（`src/eegstudio/ui/gpu.py:77-85`）。
 - `pick(choice)`：“auto”＝第一个独显，没有则第一个硬件适配器；数字＝该编号（`src/eegstudio/ui/gpu.py:105-112`）。
-- `apply()` 在建第一个窗口之前调用（`src/eegstudio/ui/app.py:211-212`）：用户在环境里设了 `QT_D3D_ADAPTER_INDEX` 时以它为准；否则把 `QSG_RHI_BACKEND` 缺省设为 `d3d11`，并把选中的编号写进 `QT_D3D_ADAPTER_INDEX`（`src/eegstudio/ui/gpu.py:115-129`）。选择保存在 `~/.eegstudio/settings.json`，在“① 记录”页选，**下次启动生效**；命令行 `eegstudio app --gpu auto|编号`（`src/eegstudio/cli.py:336`）。
+- `apply()` 在建第一个窗口之前调用（`src/eegstudio/ui/app.py:211-212`）：用户在环境里设了 `QT_D3D_ADAPTER_INDEX` 时以它为准；否则把 `QSG_RHI_BACKEND` 缺省设为 `d3d11`，并把选中的编号写进 `QT_D3D_ADAPTER_INDEX`（`src/eegstudio/ui/gpu.py:115-129`）。选择保存在 `~/.eegstudio/settings.json`，在“① 记录”页选，**下次启动生效**；命令行 `eegstudio app --gpu auto|编号`（`src/eegstudio/cli.py:353`）。
 
 实测（`docs/p17_findings.md` 第 1 节，88.7 小时整段、1600×900、左右两窗、每 16 ms 一次拖动，`QSG_RENDER_TIMING`）：独显每秒呈现 20 帧，核显 14 帧；渲染线程每帧都只用 1–2 ms，差别在呈现上；主线程每次输入的处理两者相同（单窗整段 8.3 ms，两窗 17–19 ms）。默认选独显。呈现帧率仍受这台机器 D3D 呈现的限制，原因（是否与虚拟显示驱动有关）尚未确定（`docs/p0_findings.md` 第 3 节）。
 

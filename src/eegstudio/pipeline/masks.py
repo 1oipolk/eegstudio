@@ -8,7 +8,7 @@ the final quality masks, the export and the detectors' NaN-ing use) should cover
 """
 from __future__ import annotations
 
-QC_VERSION = 3  # the rules of the first quality round (1: flat / saturation at the digital rails; 2: + clip level from the data, common-mode flag, lead; 3: clipping sample by sample)
+QC_VERSION = 4  # the rules of the first quality round (1: flat / saturation at the digital rails; 2: + clip level from the data, common-mode flag, lead; 3: clipping sample by sample; 4: uV gains corrected for the 198-contact sEEG files, results of the old gain are stale)
 
 
 def annotated(masks: list[dict]) -> list[dict]:
