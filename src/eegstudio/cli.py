@@ -26,10 +26,13 @@ def _cmd_confirm(a) -> int:
     plan = IngestPlan.load(a.plan)
     if a.layout:
         for fp in a.layout:
-            confirm_layout(plan, fp, by=a.by, include_aux=a.include_aux)
+            confirm_layout(plan, fp, by=a.by, include_aux=a.include_aux, branches=a.branches, include_aux_seeg=a.include_aux_seeg)
         n = len(a.layout)
     elif a.all_defaults:
         n = confirm_all_defaults(plan, by=a.by)
+        if a.branches:  # the explicit bulk confirmation can also say which branches take the layouts
+            for fp in plan.layouts():
+                confirm_layout(plan, fp, by=a.by, branches=a.branches, include_aux_seeg=a.include_aux_seeg)
     else:
         print("nothing to do: pass --layout FINGERPRINT (repeatable) or --all-defaults", file=sys.stderr)
         return 2
@@ -43,7 +46,7 @@ def _cmd_extract(a) -> int:
     from .ingest.plan import IngestPlan
     plan = IngestPlan.load(a.plan)
     t = time.time()
-    res = extract_batch(plan, a.out, only=a.only, verify=not a.no_verify,
+    res = extract_batch(plan, a.out, only=a.only, verify=not a.no_verify, out_seeg=a.out_seeg,
                         progress=lambda f, name: print(f"\r  {f*100:5.1f}%  {name}", end="", flush=True))
     print()
     counts: dict[str, int] = {}
@@ -280,10 +283,13 @@ def main(argv=None) -> int:
     c.add_argument("--layout", action="append", help="layout fingerprint (repeatable)")
     c.add_argument("--all-defaults", action="store_true", help="explicitly accept the automatic proposal for every unconfirmed layout")
     c.add_argument("--include-aux", action="append", help="aux channel to copy with the scalp signal, e.g. EKG (with --layout)")
+    c.add_argument("--branches", nargs="+", choices=["eeg", "seeg"], help="which branches take the layout(s): eeg (scalp leads), seeg (contacts), or both")
+    c.add_argument("--include-aux-seeg", action="append", help="aux channel to copy with the contacts, e.g. EKG (the sEEG branch's own choice)")
     c.set_defaults(fn=_cmd_confirm)
     e = sub.add_parser("ingest-extract", help="copy the scalp channels of confirmed layouts (sEEG is registered, not copied)")
     e.add_argument("plan")
-    e.add_argument("--out", required=True)
+    e.add_argument("--out", required=True, help="folder of the EEG branch's records")
+    e.add_argument("--out-seeg", help="folder of the sEEG branch's records (layouts confirmed with --branches seeg are extracted there)")
     e.add_argument("--only", nargs="*")
     e.add_argument("--no-verify", action="store_true")
     e.set_defaults(fn=_cmd_extract)

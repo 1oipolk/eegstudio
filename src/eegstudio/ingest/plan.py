@@ -37,6 +37,8 @@ class RecordInfo:
 class LayoutDecision:
     overrides: dict = field(default_factory=dict)  # str(index) -> {"kind": ..., "name": ...}
     include_aux: list[str] = field(default_factory=list)  # canonical aux names to copy with the scalp signal (e.g. ["EKG"])
+    branches: list[str] = field(default_factory=lambda: ["eeg"])  # which branches take this layout: "eeg" (scalp leads), "seeg" (contacts); both when both are listed
+    include_aux_seeg: list[str] = field(default_factory=list)  # aux names to copy with the contacts (the sEEG branch's own choice)
     confirmed: bool = False
     confirmed_by: str = ""
     confirmed_at: str = ""
@@ -101,8 +103,10 @@ def survey(root: str | Path, progress=None) -> IngestPlan:
     return IngestPlan(str(root), datetime.now(timezone.utc).isoformat(timespec="seconds"), records)
 
 
-def confirm_layout(plan: IngestPlan, layout: str, *, by: str, overrides: dict | None = None, include_aux: list[str] | None = None) -> LayoutDecision:
-    """Record a person's decision for one layout. ``overrides`` maps a source channel index to {"kind": ..., "name": ...}."""
+def confirm_layout(plan: IngestPlan, layout: str, *, by: str, overrides: dict | None = None, include_aux: list[str] | None = None,
+                   branches: list[str] | None = None, include_aux_seeg: list[str] | None = None) -> LayoutDecision:
+    """Record a person's decision for one layout. ``overrides`` maps a source channel index to {"kind": ..., "name": ...}.
+    ``branches``: which branches take the layout (``["eeg"]``, ``["seeg"]`` or both; unchanged when None)."""
     if layout not in plan.layouts():
         raise KeyError(f"unknown layout {layout}")
     if not by.strip():
@@ -113,6 +117,12 @@ def confirm_layout(plan: IngestPlan, layout: str, *, by: str, overrides: dict | 
             raise ValueError(f"bad kind {o.get('kind')!r}")
     d.overrides = {str(k): dict(v) for k, v in (overrides or d.overrides).items()}
     d.include_aux = list(include_aux if include_aux is not None else d.include_aux)
+    d.include_aux_seeg = list(include_aux_seeg if include_aux_seeg is not None else d.include_aux_seeg)
+    if branches is not None:
+        bad = [b for b in branches if b not in ("eeg", "seeg")]
+        if bad or not branches:
+            raise ValueError(f"branches must be a non-empty subset of eeg, seeg (got {branches!r})")
+        d.branches = [b for b in ("eeg", "seeg") if b in branches]
     d.confirmed, d.confirmed_by = True, by.strip()
     d.confirmed_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     return d
@@ -132,8 +142,13 @@ def confirm_all_defaults(plan: IngestPlan, *, by: str) -> int:
 class ChannelPlan:
     scalp: list[ChannelInfo]  # to extract, in file order
     aux: list[ChannelInfo]  # optional extras that were chosen (EKG...)
-    seeg: list[ChannelInfo]  # registered only, never copied
+    seeg: list[ChannelInfo]  # the contacts: registered (EEG branch) or copied (sEEG branch)
     skipped: list[ChannelInfo]
+    seeg_aux: list[ChannelInfo] = field(default_factory=list)  # aux channels chosen for the sEEG branch
+
+    @property
+    def extract_seeg(self) -> list[ChannelInfo]:
+        return self.seeg + self.seeg_aux
 
     @property
     def extract(self) -> list[ChannelInfo]:
@@ -153,4 +168,5 @@ def resolve_channels(record: RecordInfo, decision: LayoutDecision) -> ChannelPla
     aux = [c for c in infos if c.kind == AUX and c.name in set(decision.include_aux)]
     seeg = [c for c in infos if c.kind == SEEG]
     chosen = {c.index for c in scalp + aux + seeg}
-    return ChannelPlan(scalp, aux, seeg, [c for c in infos if c.index not in chosen])
+    seeg_aux = [c for c in infos if c.kind == AUX and c.name in set(decision.include_aux_seeg)]
+    return ChannelPlan(scalp, aux, seeg, [c for c in infos if c.index not in chosen], seeg_aux)
