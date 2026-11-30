@@ -7,6 +7,8 @@ Rectangle {
     id: panel
     color: "#eef2f5"
     property var kindNames: ["头皮", "sEEG 触点", "辅助（EKG 等）", "未识别"]
+    // the layout being inspected (its branch choice is shown and changed here)
+    readonly property var sel: importer.layouts.find(l => l.selected) || ({ canEeg: false, canSeeg: false, branchEeg: false, branchSeeg: false })
     component CB: Button { font.pixelSize: 12; implicitHeight: 26; implicitWidth: Math.max(implicitContentWidth + leftPadding + rightPadding, 28); topPadding: 2; bottomPadding: 2; leftPadding: 10; rightPadding: 10 }
 
     ColumnLayout { anchors.fill: parent; anchors.margins: 8; spacing: 5
@@ -20,6 +22,7 @@ Rectangle {
                         Text { width: 70; font.pixelSize: 11; font.family: "Consolas"; text: modelData.short }
                         Text { width: 60; font.pixelSize: 11; text: modelData.files + " 个文件" }
                         Text { width: 130; font.pixelSize: 11; color: "#41546a"; text: modelData.typeName }
+                        Text { width: 80; font.pixelSize: 11; font.bold: true; color: "#243746"; text: modelData.branchText }
                         Text { width: 70; font.pixelSize: 11; text: modelData.fs }
                         Text { width: 270; font.pixelSize: 11; text: "头皮 " + modelData.counts.scalp + " · sEEG " + modelData.counts.seeg + " · 辅助选中 " + modelData.counts.aux + " · 不提取 " + modelData.counts.skipped }
                         Text { width: 200; font.pixelSize: 11; color: modelData.confirmed ? "#2e9b5b" : "#a06a00"; elide: Text.ElideRight
@@ -28,6 +31,13 @@ Rectangle {
                     }
                     MouseArea { anchors.fill: parent; onClicked: importer.selectLayout(modelData.fp) } } } }
 
+        // which branch takes the layout: EEG (the scalp leads), sEEG (the contacts, into their own records folder), or both (the file is read once for both)
+        RowLayout { Layout.fillWidth: true; spacing: 12; visible: importer.selectedLayout !== ""
+            Text { font.pixelSize: 12; font.bold: true; color: "#243746"; text: "这种布局交给" }
+            CheckBox { objectName: "branchEeg"; text: "EEG 支线（头皮导联）"; font.pixelSize: 12; enabled: panel.sel.canEeg; checked: panel.sel.branchEeg; onToggled: importer.setBranch("eeg", checked) }
+            CheckBox { objectName: "branchSeeg"; text: "sEEG 支线（触点）"; font.pixelSize: 12; enabled: panel.sel.canSeeg; checked: panel.sel.branchSeeg; onToggled: importer.setBranch("seeg", checked) }
+            Text { font.pixelSize: 10; color: "#6b7a89"; elide: Text.ElideMiddle; Layout.fillWidth: true; visible: panel.sel.branchSeeg; text: "sEEG 记录提取到 " + importer.seegFolder }
+        }
         RowLayout { Layout.fillWidth: true; visible: importer.channels.length > 0 || importer.layouts.length > 0
             Text { font.pixelSize: 11; color: "#41546a"; text: importer.selectedLayout !== "" ? "布局 " + importer.selectedLayout.substring(0, 8) + " 的通道（类别和规范名可以改；辅助通道可勾选一并提取，如 EKG）" : "" }
             Item { Layout.fillWidth: true }
@@ -40,7 +50,7 @@ Rectangle {
             Column { anchors.fill: parent
                 Rectangle { width: parent.width; height: 22; color: "#e9eef2"
                     Item { anchors.fill: parent
-                        Repeater { model: [["#", 8], ["原名", 48], ["规范名", 158], ["类别", 278], ["提取辅助", 428], ["依据", 508]]
+                        Repeater { model: [["#", 8], ["原名", 48], ["规范名", 158], ["类别", 278], ["辅助→EEG", 424], ["→sEEG", 492], ["依据", 548]]
                             Text { x: modelData[1]; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 11; font.bold: true; color: "#41546a"; text: modelData[0] } } } }
                 ListView { id: chView; objectName: "importChannels"; width: parent.width; height: parent.height - 22; clip: true; model: importer.channels
                     ScrollBar.vertical: ScrollBar { }
@@ -54,7 +64,9 @@ Rectangle {
                             onActivated: importer.setChannelKind(modelData.index, currentIndex) }
                         CheckBox { objectName: "chaux_" + modelData.index; x: 440; y: 3; width: 30; height: 24; implicitHeight: 24; padding: 0; topPadding: 0; bottomPadding: 0; visible: modelData.aux; checked: modelData.auxOn
                             onToggled: importer.setAuxOn(modelData.index, checked) }
-                        Text { x: 508; width: parent.width - 514; height: 30; verticalAlignment: Text.AlignVCenter; font.pixelSize: 10; color: "#6b7a89"; elide: Text.ElideRight; text: modelData.evidence }
+                        CheckBox { objectName: "chauxseeg_" + modelData.index; x: 500; y: 3; width: 30; height: 24; implicitHeight: 24; padding: 0; topPadding: 0; bottomPadding: 0; visible: modelData.aux && panel.sel.branchSeeg; checked: modelData.auxSeegOn
+                            onToggled: importer.setSeegAuxOn(modelData.index, checked) }
+                        Text { x: 548; width: parent.width - 554; height: 30; verticalAlignment: Text.AlignVCenter; font.pixelSize: 10; color: "#6b7a89"; elide: Text.ElideRight; text: modelData.evidence }
                     } } } }
 
         RowLayout { Layout.fillWidth: true; spacing: 8; visible: importer.layouts.length > 0
@@ -65,6 +77,6 @@ Rectangle {
             CB { text: "取消"; visible: importer.busy !== ""; onClicked: importer.cancel() }
         }
         Text { Layout.fillWidth: true; font.pixelSize: 10; color: "#8a5a00"; wrapMode: Text.WordWrap
-            text: "确认需要操作者姓名（窗口右上角的“操作者”框，或启动脚本的参数）。未确认的布局不会被提取；仅含 sEEG 触点的文件只登记，不提取。提取可以随时取消，下次从断点继续。" }
+            text: "确认需要操作者姓名（窗口右上角的“操作者”框，或启动脚本的参数）。未确认的布局不会被提取；布局默认只交给 EEG 支线，仅含 sEEG 触点的文件要勾选 sEEG 支线才会提取（到工作文件夹里的 records_seeg）。提取可以随时取消，下次从断点继续。" }
     }
 }

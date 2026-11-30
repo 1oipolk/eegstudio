@@ -154,3 +154,46 @@ def test_channel_filter_hides_the_shaft_contacts_by_default(imp, nkt):
     assert {c["kind"] for c in imp.channels} == {"seeg"} and len(imp.channels) == 10
     imp.setChannelFilter("nonsense")
     assert imp.channelFilter == "只看 sEEG 触点"
+
+
+def test_the_import_gives_each_layout_to_the_branches_the_person_chooses(imp, nkt):
+    scanned(imp, nkt)
+    imp.operatorName = "tester"
+    sc = next(l for l in imp.layouts if l["type"] == "seeg_with_scalp")
+    only = next(l for l in imp.layouts if l["type"] == "seeg_only")
+    eeg = next(l for l in imp.layouts if l["type"] == "eeg_only")
+    assert (sc["branchEeg"], sc["branchSeeg"], sc["canEeg"], sc["canSeeg"]) == (True, False, True, True)  # the default is the EEG branch: nothing changes for the EEG workflow
+    assert (only["canEeg"], only["canSeeg"], eeg["canEeg"], eeg["canSeeg"]) == (False, True, True, False)
+    imp.confirmAll()
+    assert imp.todo == 2  # EEG + scalp-with-seeg go to the EEG branch only; the sEEG-only file waits for a choice
+    imp.selectLayout(sc["fp"])
+    imp.setBranch("seeg", True)
+    row = next(l for l in imp.layouts if l["fp"] == sc["fp"])
+    assert row["branchEeg"] and row["branchSeeg"] and row["branchText"] == "EEG + sEEG" and row["status"] == "已修改，需重新确认" and not row["confirmed"]
+    imp.setBranch("eeg", False)
+    imp.setBranch("seeg", False)
+    assert "至少要选一个支线" in imp.message and next(l for l in imp.layouts if l["fp"] == sc["fp"])["branchText"] == "sEEG"  # (the last branch cannot be taken away)
+    imp.setBranch("seeg", True)
+    imp.setBranch("eeg", True)
+    aux = next(c for c in imp.channels if c["kind"] == "aux" and c["name"].upper().startswith("EKG"))
+    imp.setSeegAuxOn(aux["index"], True)
+    imp.confirmSelected()
+    imp.selectLayout(only["fp"])
+    imp.setBranch("seeg", True)
+    imp.setBranch("eeg", False)
+    imp.confirmSelected()
+    assert next(l for l in imp.layouts if l["fp"] == only["fp"])["branchText"] == "sEEG"
+    assert imp.todo == 3  # the EEG file, the scalp-with-seeg file (both branches), the sEEG-only file
+    imp.extract()
+    assert wait(lambda: imp.busy == "")
+    assert "sEEG 支线 2 个" in imp.message and imp.todo == 0
+    recs, seeg = imp.project.records_dir, imp.seeg_dir
+    assert sorted(p.name for p in recs.iterdir() if (p / "done.json").exists()) == ["EEGREC", "SCALPSEEG"]
+    assert sorted(p.name for p in seeg.iterdir() if (p / "done.json").exists()) == ["SCALPSEEG", "SEEGONLY"]
+    from eegstudio.seeg.record import SeegRecord
+    with SeegRecord(seeg / "SCALPSEEG") as r:
+        assert r.contacts == [f"A'{i}" for i in range(1, 11)] and "EKG" in r.names  # the aux channel ticked for the sEEG branch came along
+        assert "Some Patient Name" not in json.dumps(r.meta)
+    assert imp.seegFolder == str(seeg)
+    imp.extract()
+    assert "没有可提取" in imp.message

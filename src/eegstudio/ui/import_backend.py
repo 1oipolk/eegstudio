@@ -1,7 +1,7 @@
 """Qt side of "import an NKT folder" (page ①): survey the folder, show and edit the channel classification per layout, confirm it by name, extract the scalp channels.
 
 Every step is the one the command line has (``ingest-survey`` / ``ingest-confirm`` / ``ingest-extract``): nothing is extracted before a named person confirmed the layout;
-sEEG-only files are listed but only registered; the source folder is only read. The plan (which contains the source paths, so it stays local) is saved in the work folder
+**which branch takes a layout is chosen here** (EEG: the scalp leads; sEEG: the contacts into ``records_seeg``; both: one pass over the file for both); the source folder is only read. The plan (which contains the source paths, so it stays local) is saved in the work folder
 and survives a restart; confirmations made for an identical channel table are carried over to a new scan.
 """
 from __future__ import annotations
@@ -102,10 +102,31 @@ class ImportBackend(QObject):
         e = self._edits.get(fp)
         if not e:
             return d
-        return LayoutDecision(overrides={**d.overrides, **e["overrides"]}, include_aux=list(e["aux"]) if "aux" in e else list(d.include_aux), confirmed=False)
+        return LayoutDecision(overrides={**d.overrides, **e["overrides"]}, include_aux=list(e["aux"]) if "aux" in e else list(d.include_aux), confirmed=False,
+                              branches=list(e["branches"]) if "branches" in e else list(d.branches), include_aux_seeg=list(e["aux_seeg"]) if "aux_seeg" in e else list(d.include_aux_seeg))
 
     def _extracted(self, rid: str) -> bool:
         return (self.project.records_dir / rid / "done.json").exists()
+
+    @property
+    def seeg_dir(self) -> Path:
+        """Where the sEEG branch's records go (next to the EEG records folder, inside the work folder)."""
+        return self.project.work_root / "records_seeg"
+
+    def _extracted_seeg(self, rid: str) -> bool:
+        return (self.seeg_dir / rid / "done.json").exists()
+
+    def _wanted(self, r, decision=None) -> list[str]:
+        """The branches that still have something to extract for a record whose layout is confirmed (and not being edited): "eeg" / "seeg"."""
+        d = decision or self.plan.decision(r.layout)
+        if not d.confirmed or r.layout in self._edits:
+            return []
+        out = []
+        if "eeg" in d.branches and r.record_type != "seeg_only" and not self._extracted(r.id):
+            out.append("eeg")
+        if "seeg" in d.branches and r.record_type.startswith("seeg") and not self._extracted_seeg(r.id):
+            out.append("seeg")
+        return out
 
     def _refresh(self) -> None:
         try:
@@ -122,14 +143,18 @@ class ImportBackend(QObject):
                 try:
                     cp = resolve_channels(rep, dec)
                     counts = dict(scalp=len(cp.scalp), seeg=len(cp.seeg), aux=len(cp.aux), skipped=len(cp.skipped))
+                    can_eeg, can_seeg = bool(cp.scalp) and rep.record_type != "seeg_only", bool(cp.seeg)
                 except ValueError as e:
                     counts, err = dict(scalp=0, seeg=0, aux=0, skipped=0), str(e)
+                    can_eeg = can_seeg = False
                 edited = fp in self._edits
                 status = "已修改，需重新确认" if edited and stored.confirmed else "已确认" if stored.confirmed else "待确认"
                 layouts.append(dict(fp=fp, short=fp[:8], files=len(recs), type=rep.record_type, typeName=TYPE_NAMES.get(rep.record_type, rep.record_type), fs=f"{rep.fs:g} Hz",
                                     channels=len(rep.channels), counts=counts, status=status, confirmed=stored.confirmed and not edited, by=stored.confirmed_by if stored.confirmed else "",
                                     at=stored.confirmed_at[:16].replace("T", " ") if stored.confirmed else "", error=err, selected=fp == self._selected,
-                                    example=rep.id, extractable=rep.record_type != "seeg_only",
+                                    example=rep.id, extractable=rep.record_type != "seeg_only" or "seeg" in dec.branches,
+                                    branchEeg="eeg" in dec.branches, branchSeeg="seeg" in dec.branches, canEeg=can_eeg, canSeeg=can_seeg,
+                                    branchText=" + ".join(n for b, n in (("eeg", "EEG"), ("seeg", "sEEG")) if b in dec.branches),
                                     warn=(f"{sum(1 for x in recs if x.id in self._no21e)} 个文件缺少 .21E（电极名文件）：通道名来自默认表，可能不对" if any(x.id in self._no21e for x in recs) else "")))
             channels = []
             if self._selected in plan.layouts():
@@ -142,9 +167,9 @@ class ImportBackend(QObject):
                     if not self._shown(kind):
                         continue
                     channels.append(dict(index=c["index"], original=c["original"], name=name, kind=kind, kindIndex=KINDS.index(kind), kindName=KIND_NAMES[kind], evidence=c["evidence"],
-                                         edited=bool(o), aux=kind == AUX, auxOn=name in aux_on))
-            ready = [r for r in plan.records if plan.decision(r.layout).confirmed and r.layout not in self._edits and r.record_type != "seeg_only"]
-            todo = [r for r in ready if not self._extracted(r.id)]
+                                         edited=bool(o), aux=kind == AUX, auxOn=name in aux_on, auxSeegOn=name in set(dec.include_aux_seeg)))
+            ready = [r for r in plan.records if plan.decision(r.layout).confirmed and r.layout not in self._edits and (r.record_type != "seeg_only" or "seeg" in plan.decision(r.layout).branches)]
+            todo = [r for r in ready if self._wanted(r)]
             types: dict[str, int] = {}
             for r in plan.records:
                 types[TYPE_NAMES.get(r.record_type, r.record_type)] = types.get(TYPE_NAMES.get(r.record_type, r.record_type), 0) + 1
@@ -216,6 +241,10 @@ class ImportBackend(QObject):
         return self._selected
 
     @pyqtProperty(str, notify=changed)
+    def seegFolder(self):
+        return str(self.seeg_dir)
+
+    @pyqtProperty(str, notify=changed)
     def recordsFolder(self):
         return str(self.project.records_dir)
 
@@ -258,6 +287,34 @@ class ImportBackend(QObject):
         if name in self.CHANNEL_FILTERS:
             self._chan_filter = name
             self._changed()
+
+    @pyqtSlot(str, bool)
+    def setBranch(self, branch, on):
+        """Give the selected layout to a branch ("eeg" / "seeg") or take it away; needs a new confirmation (the person decides, by name)."""
+        if self.plan is None or self._selected not in self.plan.layouts() or branch not in ("eeg", "seeg"):
+            return
+        e = self._edit(self._selected)
+        cur = set(e["branches"])
+        (cur.add if on else cur.discard)(branch)
+        if not cur:
+            self._changed("至少要选一个支线（EEG 或 sEEG）")
+            return
+        e["branches"] = [b for b in ("eeg", "seeg") if b in cur]
+        self._changed()
+
+    @pyqtSlot(int, bool)
+    def setSeegAuxOn(self, index, on):
+        """An aux channel (EKG ...) copied together with the contacts into the sEEG record."""
+        if self.plan is None or self._selected not in self.plan.layouts():
+            return
+        row = next((c for c in self._g("channels", []) if c["index"] == index), None)
+        if row is None:
+            return
+        e = self._edit(self._selected)
+        aux = set(e["aux_seeg"])
+        (aux.add if on else aux.discard)(row["name"])
+        e["aux_seeg"] = sorted(aux)
+        self._changed()
 
     @pyqtSlot(bool)
     def setVerify(self, on):
@@ -313,7 +370,7 @@ class ImportBackend(QObject):
 
     def _edit(self, fp: str) -> dict:
         d = self.plan.decision(fp)
-        return self._edits.setdefault(fp, dict(overrides=dict(d.overrides), aux=list(d.include_aux)))
+        return self._edits.setdefault(fp, dict(overrides=dict(d.overrides), aux=list(d.include_aux), branches=list(d.branches), aux_seeg=list(d.include_aux_seeg)))
 
     @pyqtSlot(int, int)
     def setChannelKind(self, index, kind_index):
@@ -355,7 +412,8 @@ class ImportBackend(QObject):
     def _confirm(self, fp: str) -> None:
         e = self._edits.get(fp)
         resolve_channels(self.plan.layouts()[fp][0], self._decision(fp))  # raises for duplicate names
-        confirm_layout(self.plan, fp, by=self.operator, overrides=(e or {}).get("overrides") or None, include_aux=(e or {}).get("aux"))
+        confirm_layout(self.plan, fp, by=self.operator, overrides=(e or {}).get("overrides") or None, include_aux=(e or {}).get("aux"), branches=(e or {}).get("branches"),
+                       include_aux_seeg=(e or {}).get("aux_seeg"))
         self._edits.pop(fp, None)
 
     @pyqtSlot()
@@ -392,17 +450,17 @@ class ImportBackend(QObject):
     def extract(self):
         if self._busy or self.plan is None:
             return
-        todo = [r.id for r in self.plan.records if self.plan.decision(r.layout).confirmed and r.layout not in self._edits and r.record_type != "seeg_only" and not self._extracted(r.id)]
+        todo = [r.id for r in self.plan.records if self._wanted(r)]
         if not todo:
             self._changed("没有可提取的文件：先确认布局（已提取过的文件不会重复提取）")
             return
         self._busy, self._progress, self._label, self._message = "extract", 0.0, "开始提取…", ""
         self._flag["cancel"] = False
         self.changed.emit()
-        plan, out, verify = self.plan, self.project.records_dir, self._verify
+        plan, out, verify, out_seeg = self.plan, self.project.records_dir, self._verify, self.seeg_dir
 
         def work():
-            res = extract_batch(plan, out, only=todo, verify=verify, progress=lambda f, name: self._sig.progress.emit(float(f), f"{name}（{int(f * 100)} %）"), cancelled=lambda: self._flag["cancel"])
+            res = extract_batch(plan, out, only=todo, verify=verify, out_seeg=out_seeg, progress=lambda f, name: self._sig.progress.emit(float(f), f"{name}（{int(f * 100)} %）"), cancelled=lambda: self._flag["cancel"])
             self._sig.extracted.emit(res)
 
         self._pool.start(_Job(work, self._sig))
@@ -415,12 +473,13 @@ class ImportBackend(QObject):
 
     def _on_extracted(self, res: dict):
         self._busy = ""
-        done = sum(1 for v in res.values() if v == "done")
+        done = sum(1 for v in res.values() if v == "done")  # (a record that goes to both branches counts for both)
+        done_seeg = sum(1 for k, v in res.items() if k.endswith(":seeg") and v == "done")
         failed = {k: v for k, v in res.items() if v.startswith("failed")}
         cancelled = any(v == "cancelled" for v in res.values())
         self.project.entries(refresh=True)
         self._panel_open = bool(failed) or cancelled  # everything went well: fold the import settings away, the records are below
-        msg = f"提取完成：{done} 个成功" + (f"，{len(failed)} 个失败（{next(iter(failed.values()))[:80]}）" if failed else "") + ("；已取消" if cancelled else "") + "。到“记录列表”里处理和打开。"
+        msg = f"提取完成：{done} 个成功" + (f"（其中 sEEG 支线 {done_seeg} 个，在 {self.seeg_dir.name}）" if done_seeg else "") + (f"，{len(failed)} 个失败（{next(iter(failed.values()))[:80]}）" if failed else "") + ("；已取消" if cancelled else "") + "。到“记录列表”里处理和打开。"
         self._changed(msg)
         self.imported.emit()
 
