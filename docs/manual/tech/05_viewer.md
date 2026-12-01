@@ -30,13 +30,13 @@
 `MinMaxPyramid`（`src/eegstudio/viewer_core/envelope.py:15-121`）对 `(通道, 采样)` 数据逐块求最小值和最大值，每一层比上一层粗 `factor` 倍：
 
 - 第 0 层就是数据本身，块长 1。整数数组或内存映射（原始记录的 int16 计数）**不复制**，就地读取；浮点数据转成 float32（`src/eegstudio/viewer_core/envelope.py:33-38`）。
-- `first_block > 1` 时，第一个派生层直接按 `first_block` 分块，从（可能是内存映射的）源数据按 `chunk = 1<<22` 个采样一段一段地算，避免把整条记录读进内存（`src/eegstudio/viewer_core/envelope.py:43-57`）。原始记录（`ReaderSource`）和最终结果（S7 的 `ArraySource`）都用 `first_block=16`（`src/eegstudio/viewer_core/source.py:144`、`src/eegstudio/ui/app.py:79`）。
+- `first_block > 1` 时，第一个派生层直接按 `first_block` 分块，从（可能是内存映射的）源数据按 `chunk = 1<<22` 个采样一段一段地算，避免把整条记录读进内存（`src/eegstudio/viewer_core/envelope.py:43-57`）。原始记录（`ReaderSource`）和最终结果（S7 的 `ArraySource`）都用 `first_block=16`（`src/eegstudio/viewer_core/source.py:184`、`src/eegstudio/ui/app.py:79`）。
 - 之后每层块长乘 `factor=4`，直到列数不超过 `min_len=2048`（`src/eegstudio/viewer_core/envelope.py:58-66`）。最后不足一块的部分用边缘值补齐（`np.pad(..., mode="edge")`），重复最后一个值不会改变最小/最大值。
 - `scale`（每通道 µV/计数）在读出最小/最大值之后才乘，所以金字塔可以留在 int16 上（`src/eegstudio/viewer_core/envelope.py:118-119`）。
 
 例（按代码推算）：4 小时、500 Hz 的记录有 720 万个采样；块长依次为 1、16、64、256、1024、4096，最粗一层约 1758 列。19 个通道的 16 块长层（int16 的最小和最大）约 34 MB。
 
-派生层会缓存到磁盘：原始记录的金字塔存在 `viewer_cache/pyramid_<哈希>.npz`，哈希包含路径、采样数、通道、`first_block` 以及提取时记下的信号 SHA-256（`src/eegstudio/viewer_core/source.py:157-169`）；最终结果的金字塔存在结果目录的 `pyramid.npz`（`src/eegstudio/viewer_core/source.py:115-118`、`src/eegstudio/ui/app.py:79`）。`docs/p13_findings.md` 测得把结果金字塔存盘后，23 个记录的时间线首次构建从 9.3 s 降到 3.6 s（热缓存 2 s）。
+派生层会缓存到磁盘：原始记录的金字塔存在 `viewer_cache/pyramid_<哈希>.npz`，哈希包含路径、采样数、通道、`first_block` 以及提取时记下的信号 SHA-256（`src/eegstudio/viewer_core/source.py:197-209`）；最终结果的金字塔存在结果目录的 `pyramid.npz`（`src/eegstudio/viewer_core/source.py:155-158`、`src/eegstudio/ui/app.py:79`）。`docs/p13_findings.md` 测得把结果金字塔存盘后，23 个记录的时间线首次构建从 9.3 s 降到 3.6 s（热缓存 2 s）。
 
 #### 5.2.2 选层规则
 
@@ -92,30 +92,30 @@
 
 | 类 | 用于 | 特点 |
 |---|---|---|
-| `ArraySource`（`src/eegstudio/viewer_core/source.py:105-138`） | S7 最终结果（`processed.npy` 内存映射）、测试 | 自带金字塔，派生层缓存为 `pyramid.npz` |
-| `ReaderSource`（`src/eegstudio/viewer_core/source.py:141-207`） | S0 原始、S1（信号同 S0，掩码是 S1 的产物） | 金字塔建在 int16 计数上（全部通道时直接用记录的内存映射，不复制，`src/eegstudio/viewer_core/source.py:172-187`），每通道乘增益 |
-| `StepSource`（`src/eegstudio/viewer_core/source.py:210-276`） | S2–S6 按需计算的步骤快照 | 没有金字塔；只算短窗口 |
-| `StagedSource`（`src/eegstudio/viewer_core/source.py:282-312`） | 已经“运行到此步”或整段运行过的步骤 | 存了整段输出的金字塔，任意跨度可画 |
+| `ArraySource`（`src/eegstudio/viewer_core/source.py:145-178`） | S7 最终结果（`processed.npy` 内存映射）、测试 | 自带金字塔，派生层缓存为 `pyramid.npz` |
+| `ReaderSource`（`src/eegstudio/viewer_core/source.py:181-247`） | S0 原始、S1（信号同 S0，掩码是 S1 的产物） | 金字塔建在 int16 计数上（全部通道时直接用记录的内存映射，不复制，`src/eegstudio/viewer_core/source.py:212-227`），每通道乘增益 |
+| `StepSource`（`src/eegstudio/viewer_core/source.py:250-316`） | S2–S6 按需计算的步骤快照 | 没有金字塔；只算短窗口 |
+| `StagedSource`（`src/eegstudio/viewer_core/source.py:322-352`） | 已经“运行到此步”或整段运行过的步骤 | 存了整段输出的金字塔，任意跨度可画 |
 | `TimelineSource`（`src/eegstudio/viewer_core/timeline.py:284-383`） | 时间线上同一阶段的所有记录 | 见 5.4 |
 
 #### 5.3.3 按需计算的步骤快照（带预热）
 
-`StepSource.prepare(t0, t1)`（`src/eegstudio/viewer_core/source.py:246-257`）调用流水线的 `preview(read, samples, fitted, a, b, keys=(key,), warmup=20.0)`，用保存好的拟合状态（质量掩码、ASR 校准）从 `a` 之前 20 s 开始因果地算到 `b`，只保留请求的那个快照：
+`StepSource.prepare(t0, t1)`（`src/eegstudio/viewer_core/source.py:286-297`）调用流水线的 `preview(read, samples, fitted, a, b, keys=(key,), warmup=20.0)`，用保存好的拟合状态（质量掩码、ASR 校准）从 `a` 之前 20 s 开始因果地算到 `b`，只保留请求的那个快照：
 
 - **5 分钟限制**：跨度超过 `max_window_s = MAX_STEP_WINDOW_S = 330 s` 时抛 `NotAvailable`，消息是“放大到 5 分钟以内才能按需计算”（`src/eegstudio/viewer_core/source.py:22`、`222-224`）。330 s＝视图上限 300 s 加上显示滤波两侧各 10 s 边距的余量。
-- **缓存边距**：实际计算 `[t0 − 跨度, t1 + 跨度]`，即两侧各多算一个视窗宽度，在这个范围内平移不需要再算（`src/eegstudio/viewer_core/source.py:252`）；拖出边界时窗格会短暂显示“正在计算…”（`docs/p13_findings.md` “没做 / 后续”）。
+- **缓存边距**：实际计算 `[t0 − 跨度, t1 + 跨度]`，即两侧各多算一个视窗宽度，在这个范围内平移不需要再算（`src/eegstudio/viewer_core/source.py:292`）；拖出边界时窗格会短暂显示“正在计算…”（`docs/p13_findings.md` “没做 / 后续”）。
 - **预热为什么够**：`docs/p0_findings.md` 第 8 节测得线性滤波链预热 10 s 时相对误差 1e-9、20 s 以上约 1e-11（机器精度）；第 15 节测得掩码与平均参考预热 10–20 s 即可，但 ASR 的状态是首次校准得到的，窗口内重新校准会差 1.3–1.6 倍信号 RMS，所以必须应用存储的校准（`Fitted`），不能现场重算。
 - 高通之前的步骤（S2）仍带直流偏移，显示时用原始记录的基线居中（`src/eegstudio/ui/app.py:61-66`）。
 
 #### 5.3.4 运行到此步：存储的阶段包络
 
-`PrepSession.run_step(card)`（`src/eegstudio/pipeline/session.py:317-356`）把整条记录跑到这一步，途中每个阶段的输出都喂给一个 `StreamingEnvelope`（`src/eegstudio/viewer_core/envelope.py:196-240`）：它只保留每 `block` 个采样的最小/最大值（输入采样率阶段 128，S6 输出采样率阶段 64，`src/eegstudio/pipeline/session.py:34`），信号本身不保存；结束时按同样的 4 倍规则生成各层，`save_stage` 原子地写成 `stages/S?.npz`（`src/eegstudio/viewer_core/source.py:315-321`）。整段运行（`run`）也会把所有阶段的包络随结果保存（`src/eegstudio/pipeline/session.py:251-253`）。
+`PrepSession.run_step(card)`（`src/eegstudio/pipeline/session.py:317-356`）把整条记录跑到这一步，途中每个阶段的输出都喂给一个 `StreamingEnvelope`（`src/eegstudio/viewer_core/envelope.py:196-240`）：它只保留每 `block` 个采样的最小/最大值（输入采样率阶段 128，S6 输出采样率阶段 64，`src/eegstudio/pipeline/session.py:34`），信号本身不保存；结束时按同样的 4 倍规则生成各层，`save_stage` 原子地写成 `stages/S?.npz`（`src/eegstudio/viewer_core/source.py:355-361`）。整段运行（`run`）也会把所有阶段的包络随结果保存（`src/eegstudio/pipeline/session.py:251-253`）。
 
 只要存储的阶段与当前参数、质量掩码、人工决定的签名一致（`stage_files`，`src/eegstudio/pipeline/session.py:304-310`），组装状态时就用 `StagedSource` 代替 `StepSource`（`src/eegstudio/ui/app.py:65-66`）：
 
-- 跨度大于 `STAGE_SHORT_SPAN = 200 s` 时从存储的金字塔画，没有 5 分钟限制、不用等（`src/eegstudio/viewer_core/source.py:279`、`278-284`）；
+- 跨度大于 `STAGE_SHORT_SPAN = 200 s` 时从存储的金字塔画，没有 5 分钟限制、不用等（`src/eegstudio/viewer_core/source.py:319`、`278-284`）；
 - 200 s 以内仍走按需计算，给出真实采样（数值与存储那次运行相同）；
-- 第 0 层（原始采样）不存在，用第一层顶替：列永远不会比一个块更细（`src/eegstudio/viewer_core/source.py:291-293`）。
+- 第 0 层（原始采样）不存在，用第一层顶替：列永远不会比一个块更细（`src/eegstudio/viewer_core/source.py:331-333`）。
 
 “运行到此步”会重做前面的步骤（因果流式处理，只存了画图用的包络，不能从中间接着算），质量检测除外（`docs/p15_findings.md` 第 6 节）。
 
@@ -190,7 +190,7 @@
 
 | 做法 | 位置 |
 |---|---|
-| 每个信号源的基线/幅值参考只算一次（原来每帧对 23 个记录的金字塔取中位数，约 114 ms/帧） | `_stats_cache`（`src/eegstudio/viewer_core/source.py:127-132`、`186-190`），`TimelineSource` 的 `_amp_cache` / `_base_cache`（`src/eegstudio/viewer_core/timeline.py:358-383`），视图模型的 `_amp_cache`（`src/eegstudio/viewer_core/viewmodel.py:432-456`） |
+| 每个信号源的基线/幅值参考只算一次（原来每帧对 23 个记录的金字塔取中位数，约 114 ms/帧） | `_stats_cache`（`src/eegstudio/viewer_core/source.py:167-172`、`186-190`），`TimelineSource` 的 `_amp_cache` / `_base_cache`（`src/eegstudio/viewer_core/timeline.py:358-383`），视图模型的 `_amp_cache`（`src/eegstudio/viewer_core/viewmodel.py:432-456`） |
 | 掩码一次转成数组表，帧里只比较数字；同一行同一状态、相距 ≤ 0.5 像素的矩形合并，最窄 1 像素 | `MaskTable`（`src/eegstudio/viewer_core/quality_view.py:49-76`），`merge_pixel_rects`（`src/eegstudio/viewer_core/quality_view.py:104-121`），表按掩码列表对象缓存（`src/eegstudio/viewer_core/viewmodel.py:529-533`） |
 | 掩码画成少量几何节点：一个 `MaskItem`，每种状态一个节点，只画滚动后可见的行 | `MaskItem`（`src/eegstudio/ui/wave_item.py:89-144`），`_draw_masks`（`src/eegstudio/ui/viewer_backend.py:735-758`） |
 | 视野内标签多于 `DENSE_LABELS = 40` 时画成两个 `MaskItem` 里的矩形（泳道小块、穿过波形的线），点击按位置找最近的（4 像素内）；选中的标签仍是 QML 元素，便于拖边界 | `src/eegstudio/ui/viewer_backend.py:48`、`636-685` |
@@ -266,7 +266,7 @@
 
 #### 5.9.3 自动增益与基线
 
-幅值参考按通道计算，来自最粗一层金字塔（`coarse_stats`，`src/eegstudio/viewer_core/source.py:88-93`）：
+幅值参考按通道计算，来自最粗一层金字塔（`coarse_stats`，`src/eegstudio/viewer_core/source.py:128-133`）：
 
 - 基线 `b = median((lo + hi) / 2)`（各块中点的中位数）；
 - 偏离 `e = max(|lo − b|, |hi − b|)`（每块）；
@@ -340,7 +340,7 @@
 - `adapters()` 用 ctypes 调 `dxgi.dll` 的 `CreateDXGIFactory1`，按虚表槽位调用 `IDXGIFactory1::EnumAdapters1`（槽 12）和 `IDXGIAdapter1::GetDesc1`（槽 10），用完 `Release`（槽 2）（`src/eegstudio/ui/gpu.py:35`、`45-69`）。枚举顺序与 Qt 的 D3D11 适配器编号相同，所以编号可以直接用作 `QT_D3D_ADAPTER_INDEX`。
 - 分类：`DXGI_ADAPTER_FLAG_SOFTWARE`（Flags 位 2）或厂商 0x1414（Microsoft）为软件渲染；厂商 0x10DE（NVIDIA），或专用显存 ≥ 2048 MB 且为最大者，为独显；其余为核显（`src/eegstudio/ui/gpu.py:63`、`70-73`）。`unique()` 去掉 DXGI 重复列出的同一块卡和软件渲染器（`src/eegstudio/ui/gpu.py:77-85`）。
 - `pick(choice)`：“auto”＝第一个独显，没有则第一个硬件适配器；数字＝该编号（`src/eegstudio/ui/gpu.py:105-112`）。
-- `apply()` 在建第一个窗口之前调用（`src/eegstudio/ui/app.py:202-202`）：用户在环境里设了 `QT_D3D_ADAPTER_INDEX` 时以它为准；否则把 `QSG_RHI_BACKEND` 缺省设为 `d3d11`，并把选中的编号写进 `QT_D3D_ADAPTER_INDEX`（`src/eegstudio/ui/gpu.py:115-129`）。选择保存在 `~/.eegstudio/settings.json`，在“① 记录”页选，**下次启动生效**；命令行 `eegstudio app --gpu auto|编号`（`src/eegstudio/cli.py:376`）。
+- `apply()` 在建第一个窗口之前调用（`src/eegstudio/ui/app.py:202-202`）：用户在环境里设了 `QT_D3D_ADAPTER_INDEX` 时以它为准；否则把 `QSG_RHI_BACKEND` 缺省设为 `d3d11`，并把选中的编号写进 `QT_D3D_ADAPTER_INDEX`（`src/eegstudio/ui/gpu.py:115-129`）。选择保存在 `~/.eegstudio/settings.json`，在“① 记录”页选，**下次启动生效**；命令行 `eegstudio app --gpu auto|编号`（`src/eegstudio/cli.py:405`）。
 
 实测（`docs/p17_findings.md` 第 1 节，88.7 小时整段、1600×900、左右两窗、每 16 ms 一次拖动，`QSG_RENDER_TIMING`）：独显每秒呈现 20 帧，核显 14 帧；渲染线程每帧都只用 1–2 ms，差别在呈现上；主线程每次输入的处理两者相同（单窗整段 8.3 ms，两窗 17–19 ms）。默认选独显。呈现帧率仍受这台机器 D3D 呈现的限制，原因（是否与虚拟显示驱动有关）尚未确定（`docs/p0_findings.md` 第 3 节）。
 
@@ -351,7 +351,7 @@
 | numpy | `reshape(...).min/max(axis=2)`、`np.pad(mode="edge")` | 金字塔逐块极值 | `src/eegstudio/viewer_core/envelope.py:53-55`、`59-64` |
 | numpy | `np.minimum.reduceat` / `np.maximum.reduceat` | 每像素列的块极值 | `src/eegstudio/viewer_core/envelope.py:116-117` |
 | numpy | `np.maximum.accumulate`、`np.maximum.reduceat`、`np.lexsort` | 掩码矩形的向量化合并 | `src/eegstudio/viewer_core/quality_view.py:110-119` |
-| numpy | `np.lib.format.open_memmap`、`np.load(mmap_mode="r")` | 通道子集的计数缓存、内存映射读取 | `src/eegstudio/viewer_core/source.py:181-187` |
+| numpy | `np.lib.format.open_memmap`、`np.load(mmap_mode="r")` | 通道子集的计数缓存、内存映射读取 | `src/eegstudio/viewer_core/source.py:221-227` |
 | numpy | `np.savez` / `np.load` | 金字塔与阶段包络的磁盘缓存 | `src/eegstudio/viewer_core/source.py:29-43`、`298-304` |
 | numpy | `np.fmin` / `np.fmax` | 多记录包络合并（忽略 NaN） | `src/eegstudio/viewer_core/timeline.py:341-342` |
 | numpy | `np.linalg.eigh`、`np.linalg.svd`、`np.linalg.qr` | ICA 白化、对称去相关、初值 | `src/eegstudio/viewer_core/ica.py:77`、`87`、`93` |
@@ -361,7 +361,7 @@
 | scipy.signal | `spectrogram` | 时频图 | `src/eegstudio/viewer_core/analysis.py:69` |
 | scipy.signal | `butter`、`sosfiltfilt` | ICA 拟合前 1–40 Hz 带通 | `src/eegstudio/viewer_core/ica.py:121-122` |
 | scipy.stats | `kurtosis` | ICA 成分峭度 | `src/eegstudio/viewer_core/ica.py:17`、`137` |
-| hashlib | `sha1` | 金字塔缓存键、概览指纹 | `src/eegstudio/viewer_core/source.py:160`、`src/eegstudio/viewer_core/analysis_view.py:119-122` |
+| hashlib | `sha1` | 金字塔缓存键、概览指纹 | `src/eegstudio/viewer_core/source.py:200`、`src/eegstudio/viewer_core/analysis_view.py:119-122` |
 | PyQt6.QtQuick | `QQuickItem`、`QSGGeometryNode`、`QSGGeometry`、`QSGFlatColorMaterial`、`QSGNode` | 自绘几何节点 | `src/eegstudio/ui/wave_item.py:11` |
 | PyQt6.QtQuick | `QSGGeometry.defaultAttributes_Point2D`、`DrawingMode.DrawTriangleStrip` / `DrawTriangles`、`vertexDataAsPoint2D`、`allocate`、`markVertexDataDirty` | 顶点缓冲 | `src/eegstudio/ui/wave_item.py:35-36`、`71-79`、`126-142` |
 | PyQt6.QtQml | `qmlRegisterType` | 注册 `WaveItem` / `MaskItem` | `src/eegstudio/ui/wave_item.py:147-148` |
@@ -472,7 +472,7 @@ src/eegstudio/viewer_core/envelope.py:169-193
 
 **摘录 4：自动增益的稳健幅值与基线。**
 
-src/eegstudio/viewer_core/source.py:88-93
+src/eegstudio/viewer_core/source.py:128-133
 ```
 def coarse_stats(lo: np.ndarray, hi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """(baseline, robust amplitude) per channel from coarse min/max blocks (uV, float)."""

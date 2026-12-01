@@ -85,6 +85,46 @@ class SignalSource:
         return np.zeros(len(self.names), np.float32)
 
 
+class PrefixedSource(SignalSource):
+    """Another source's rows under a branch prefix (``EEG·F3``, ``sEEG·F'3``): so the rows of the two branches can be in one view without meeting by name. Everything else is the
+    inner source's. ``left_out``: the rows of the other branch (the view's channel list has both; this source has only its own)."""
+
+    def __init__(self, inner: SignalSource, prefix: str, key: str, label: str, other_names=()):
+        from .reference import OWN
+        self.inner, self.prefix = inner, prefix
+        self.key, self.label = key, label
+        self.names = [prefix + n for n in inner.names]
+        self.fs, self.duration = inner.fs, inner.duration
+        self.max_window_s, self.uses_pyramid = inner.max_window_s, inner.uses_pyramid
+        self.reference = OWN
+        self.inner_reference = inner.reference
+        self.left_out = frozenset(other_names) | frozenset(prefix + n for n in inner.left_out)
+
+    def envelope(self, t0, t1, px):
+        return self.inner.envelope(t0, t1, px)
+
+    def window(self, t0, t1):
+        return self.inner.window(t0, t1)
+
+    def ready(self, t0, t1, need_samples=False):
+        return self.inner.ready(t0, t1, need_samples)
+
+    def prepare(self, t0, t1):
+        return self.inner.prepare(t0, t1)
+
+    def has_data(self, t0, t1):
+        return self.inner.has_data(t0, t1)
+
+    def pyramid_for(self, t0, t1):
+        return self.inner.pyramid_for(t0, t1)
+
+    def robust_amplitude(self):
+        return self.inner.robust_amplitude()
+
+    def baseline(self):
+        return self.inner.baseline()
+
+
 def coarse_stats(lo: np.ndarray, hi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """(baseline, robust amplitude) per channel from coarse min/max blocks (uV, float)."""
     lo, hi = lo.astype(np.float32), hi.astype(np.float32)

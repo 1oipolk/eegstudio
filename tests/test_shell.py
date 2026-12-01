@@ -198,3 +198,108 @@ def test_start_on_the_seeg_branch(tmp_path):
         assert parts["shell"].branch == "seeg" and parts["backend"].seegMode and parts["backend"].vm.names[0] == "A'1"
     finally:
         parts["seeg"].wait_idle(20000)
+
+
+# ------------------------------------------------------------------------------------------------------------ the aligned view
+def test_the_aligned_view_has_both_branches_of_one_recording_on_one_clock_and_is_released(app):
+    sh, be, labels = app["shell"], app["backend"], app["labels"]
+    sh.openRecording("S1")
+    settle(app)
+    sh.setAligned(True)
+    settle(app)
+    assert sh.aligned and not be.seegMode and labels.branchName == "aligned" and be.scope == "record"
+    names = list(be.vm.names)
+    assert "EEG·Fp1" in names and "sEEG·A'1" in names and len(names) == len(set(names))  # the two sets never meet by name
+    assert be.vm.mode == "split" and be.vm.pane_keys[0].startswith("EEG·") and be.vm.pane_keys[1].startswith("sEEG·")
+    assert [c["active"] for c in sh.chips] == [False, False]  # neither branch chip is on while the aligned view is
+    # each pane has its own rows (the EEG pane the scalp rows, the sEEG pane the contacts)
+    assert be.vm.display_rows(0)[0] == "EEG·Fp1" and be.vm.display_rows(1)[0] == "sEEG·A'1"
+    assert be.vm.duration == pytest.approx(60.0)
+    # the same moment in both panes: a window of each source at the same time has the same length in seconds
+    a, b = be.vm.sources[be.vm.pane_keys[0]], be.vm.sources[be.vm.pane_keys[1]]
+    assert a.window(10.0, 12.0).shape[1] / a.fs == pytest.approx(2.0) and b.window(10.0, 12.0).shape[1] / b.fs == pytest.approx(2.0)
+    # what is drawn: two panes, each with the rows of its own branch and real traces (not empty, not NaN) at the same moment
+    import numpy as np
+    be.vm.jump_to(30.0, span=10.0)
+    pk = be.vm.render(700, 500)
+    assert len(pk.panes) == 2 and pk.panes[0].rows[0] == "EEG·Fp1" and pk.panes[1].rows[0] == "sEEG·A'1" and len(pk.panes[0].rows) == 19 and len(pk.panes[1].rows) == 15
+    for pane in pk.panes:
+        assert pane.notice == "" and pane.layers and np.isfinite(pane.layers[0]["vertices"]).all() and pane.layers[0]["vertices"].shape[0] == len(pane.rows)
+        assert (pane.t0, pane.t1) == (25.0, 35.0)  # the same ten seconds in both
+    # the viewer's channel list groups the contacts by shaft whatever the prefix
+    assert be.channelGroups == []  # (the EEG pane is the active one: its rows are not on shafts)
+    be.vm.active_pane = 1  # the person clicked the sEEG pane
+    assert [g["name"] for g in be.channelGroups] == ["A", "B", "H"]
+    be.vm.active_pane = 0
+    # an event made here is for both, there is no detector here
+    labels.store.add_manual(10.0, 14.0, "both")
+    labels._changed()
+    assert [f["modality"] for f in labels.finals] == ["both"]
+    labels.startScan("all")
+    assert "没有可用的自动检测模型" in labels.message and not labels.scanning
+    # a branch chip releases it and shows that branch again
+    sh.setBranch("seeg")
+    settle(app)
+    assert not sh.aligned and be.seegMode and be.vm.names[0] == "A'1" and labels.branchName == "seeg"
+    sh.setAligned(True)
+    settle(app)
+    sh.setBranch("eeg")
+    settle(app)
+    assert not sh.aligned and not be.seegMode and "Fp1" in be.vm.names and labels.branchName == "eeg"
+    assert [f["modality"] for f in labels.finals if f["record"] == "S1"] == ["both"]  # the event is the recording's, in every view
+
+
+def test_the_aligned_view_is_only_for_a_recording_with_both_branches_in_use(app):
+    sh = app["shell"]
+    sh.openRecording("E0")
+    settle(app)
+    sh.setAligned(True)
+    assert not sh.aligned and "植入前" in sh.message
+    sh.openRecording("S1")
+    settle(app)
+    sh.setUse("S1", "seeg", False)
+    sh.setAligned(True)
+    assert not sh.aligned and "sEEG 没开" in sh.message
+    sh.setUse("S1", "seeg", True)
+    sh.setAligned(True)
+    settle(app)
+    assert sh.aligned
+    sh.openRecording("E0")  # another recording: the aligned view is of the one it was built for
+    settle(app)
+    assert not sh.aligned and sh.current == "E0"
+
+
+def test_decisions_in_the_aligned_view_go_to_the_branch_each_row_belongs_to(app):
+    from eegstudio.viewer_core.quality_view import QcOverride
+    sh, be = app["shell"], app["backend"]
+    sh.openRecording("S1")
+    settle(app)
+    sh.setAligned(True)
+    settle(app)
+    be.overrides.append(QcOverride("add", "sEEG·A'2", 5.0, 6.0, by="tester"))
+    be.overrides.append(QcOverride("add", "EEG·Fp1", 8.0, 9.0, by="tester"))
+    be._overrides_changed()
+    assert [o.channel for o in app["seeg"].session.overrides()] == ["A'2"]
+    eeg_session = app["get_project"]().open_session("S1")
+    assert [o.channel for o in eeg_session.overrides()] == ["Fp1"]
+    assert any(m["channel"] == "sEEG·A'2" and m["reason"] == "manual" for m in be.vm.masks_raw) and any(m["channel"] == "EEG·Fp1" for m in be.vm.masks_raw)
+
+
+def test_a_seeg_run_releases_the_aligned_view_first(app):
+    sh, be, seeg = app["shell"], app["backend"], app["seeg"]
+    sh.openRecording("S1")
+    settle(app)
+    sh.setBranch("seeg")
+    settle(app)
+    sh.setAligned(True)
+    settle(app)
+    seeg.setParam("outFs", 250.0)
+    seeg.setParam("lowpass", 100.0)
+    seeg.run()  # the aligned view maps nothing of the result any more when the run begins
+    assert not sh.aligned and sh.branch == "seeg" and be.seegMode
+    assert wait(lambda: seeg.busy == "", 120) and seeg.resultName == "最新" and "失败" not in seeg.message, seeg.message
+    settle(app)
+    assert "S2" in [s["key"] for s in be.steps]  # the new result is in the viewer
+    sh.setAligned(True)
+    settle(app)
+    assert any(k.endswith("S2") for k in be.vm.sources if k.startswith("sEEG·")), (list(be.vm.sources), app["timeline"].message, sh.message)  # and in the aligned view

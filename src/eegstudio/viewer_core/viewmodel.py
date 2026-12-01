@@ -100,7 +100,7 @@ class ViewModel:
         if not sources:
             raise ValueError("need at least one source")
         for k, s in sources.items():
-            missing = [] if s.reference == "bipolar" else [n for n in names if n not in s.names and n not in s.left_out]  # (a stage of electrode pairs has rows of its own; a stage may lack what the person left out)
+            missing = [] if s.reference in ("bipolar", "own") else [n for n in names if n not in s.names and n not in s.left_out]  # (a stage of electrode pairs has rows of its own; a stage may lack what the person left out)
             if missing:
                 raise ValueError(f"source {k} lacks channels {missing}")
         self.sources, self.names, self.duration = sources, list(names), float(duration)

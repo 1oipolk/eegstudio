@@ -179,4 +179,35 @@ Windows 上结果文件被查看器映射时不能替换：处理前窗口先让
 
 **命令行**：`eegstudio app <记录文件夹> --work W [--branch seeg]`；`seeg-app --work W` 是别名（= `app` + `--branch seeg`，EEG 记录在 `W/records`）。开发用 `start_seeg_dev.cmd`。
 
-**测试**：`tests/test_shell.py`（10 个，无窗口：表、开关、切换、只有一边的录制、去掉一条支线、标签共享和“两者”、sEEG 没有检测、EEG 在看时 sEEG 处理不碰查看器、标出的决定跨切换保留）；`tests/test_app_ui.py` 跑 `tools/seeg_ui_check.py --unified`（39 步：sEEG 的全部界面步骤在一个窗口里重做一遍，另外：记录表和各支线的勾、分支开关和灰掉的原因、两条支线用同一个查看器、事件在两条支线里是同一份并改成“两者”再改回、一个录制去掉 sEEG 又加回）；`tools/app_real_check.py`（真实记录，无窗口）。这一轮界面测试还发现：重复的 `objectName`（两条支线的页面都有 `runButton`，工具要找看得见的那个）、`onClicked` 里在后端改了模型之后再读 `shell` 会因为委托已被销毁而报 `ReferenceError`。
+**测试**：`tests/test_shell.py`（14 个，无窗口：表、开关、切换、只有一边的录制、去掉一条支线、标签共享和“两者”、sEEG 没有检测、EEG 在看时 sEEG 处理不碰查看器、标出的决定跨切换保留）；`tests/test_app_ui.py` 跑 `tools/seeg_ui_check.py --unified`（41 步：sEEG 的全部界面步骤在一个窗口里重做一遍，另外：记录表和各支线的勾、分支开关和灰掉的原因、两条支线用同一个查看器、事件在两条支线里是同一份并改成“两者”再改回、一个录制去掉 sEEG 又加回）；`tools/app_real_check.py`（真实记录，无窗口）。这一轮界面测试还发现：重复的 `objectName`（两条支线的页面都有 `runButton`，工具要找看得见的那个）、`onClicked` 里在后端改了模型之后再读 `shell` 会因为委托已被销毁而报 `ReferenceError`。
+
+
+### 10.15 对齐视图（`ui/aligned_binding.py`、`viewer_core/source.py` 的 `PrefixedSource`；单窗口的第三步）
+
+**什么时候有**：③ 页的“对齐（EEG＋sEEG）”开关，只在当前录制 `Recording.pairable`（两条支线都在用，且同一个采样时钟）时可点，否则灰掉并写原因。**平时不开**：点了才在工作线程里建（`TimelineBackend` 的进度和取消），离开 ③ 页、换录制、或要重新处理 sEEG（`SeegBackend.aboutToProcess`：Windows 上映射着的文件不能被替换）就释放。
+
+**怎么建**：`AlignedBinding.build` 分别载入 EEG 一侧（`build_state` / `build_raw_state`：有结果就是最终信号，没有就是原始）和 sEEG 一侧（`build_record_state`），核对两边时长相同（不同就拒绝，说明不是同一个时钟），再把两边的行放进一个 `ViewModel`：每个源包在 `PrefixedSource` 里，行名带分支前缀（`EEG·F3`、`sEEG·F'3`），所以两套名字永远不会按名字撞上；每行保留自己支线给它的参考（`reference.OWN`：显示不再重新参考）。两个窗格：A 是 EEG 的阶段，B 是 sEEG 的阶段（两边每个阶段两个窗格都能选）；位置和缩放从原来的视图继承（`inherit_view`），**模式一定设成分屏**。
+
+**标出和你的决定**：标出的段带前缀进同一张表；你对 `EEG·` 行的决定存到 EEG 支线的会话，对 `sEEG·` 行的存到 sEEG 支线的（`save_overrides` 按前缀拆开，各自用自己的名字）。**标签是录制的一份**：这里新做的事件默认模态是“两者”（`labels.branch="aligned"`）；自动检测在这里不可用（模型只在 EEG 支线，对齐视图里提示去 EEG 支线扫描）。
+
+**测试**：`tests/test_shell.py`（14 个，其中对齐：不可用时拒绝、建和释放、决定按前缀存回各自的会话、重新处理 sEEG 前先释放）；`tools/seeg_ui_check.py --unified` 的“对齐视图”一步（开关只在 ③ 页、两个窗格各一条支线、窗格可以选另一条支线的阶段、离开 ③ 页即释放）。**未验证**：真实屏幕上的样子（离屏渲染不画波形，用 `vm.render` 的绘制包检查）。
+
+
+### 10.16 合并导出（`export_merged.py`、`ui/merged_export_backend.py`、`qml/ExportMerged.qml`；单窗口的第四步）
+
+**入口**：④ 页的“合并导出（EEG＋sEEG）”开关，有任何一个录制两条支线都在用时默认开（没有就灰掉，各支线用自己的导出页）；点一个支线开关回到那条支线自己的导出页。页上的表给每个录制列出：EEG、sEEG 各有没有结果、**两边是不是同一个时钟**（`Recording.alignment`：采样率、采样点数、开始时间都核对）、这次会导出什么（`export_merged.check`）；“看对齐”打开这个录制的对齐视图（③ 页），导出之前亲眼看一下。
+
+**做法**：不重写两条支线的导出——`export_merged` 在目标文件夹里的隐藏暂存夹 `.merged_stage` 里分别调用 `export.export_records`（EEG）和 `seeg.export.export_records`（sEEG），再按**形式**拼起来，最后删掉暂存夹（取消或出错也删）：
+
+| 形式（`form`） | 写出什么 |
+|---|---|
+| `files`（默认） | `<id>_eeg.edf`、`<id>_seeg.edf`（`_seeg_hfo`、`_masks`、`_stim` 跟在后面；也可以选 NPZ），一个合并的 `labels.csv`，`export.json` |
+| `folders` | `eeg/`、`seeg/` 各放原来各支线的导出，上面一层是合并的 `labels.csv` 和 `export.json` |
+| `npz_single` | 每个录制一个 NPZ：两个支线的 NPZ 成员按前缀并排（`eeg_signal`、`seeg_main`、`seeg_hfo`……，不把数组读进内存，逐块复制 zip 成员），共用的 `record_id`/`start_local`/`unit` 一份，加 `merged_labels`（JSON）和 `alignment`（JSON） |
+| `edf_single` | 每个录制一个多采样率 EDF+（`io_edf.write_edf_groups`：EDF 每个信号有自己的每记录采样数；记录长度取各采样率所需整秒数的最小公倍数；短的一组补零到末尾），行名前缀 `EEG `、`sEEG `、`HFO `，事件写进注释（最终段带模态和触点、医生标记、模型、刺激），`<id>_masks.tsv` 多一列 `branch`，`<id>_stim.tsv` |
+
+**标签**：只有一份 `labels.csv`（`merge_label_rows`：两边文件里完全相同的事件只写一次，医生的标记两边都有，所以是 `both`；`modality` 列写 eeg / seeg / both）。**对齐清单**写在 `export.json` 的每个录制里：`shared_clock`、`offset_s`（同一时钟＝0）、开始时间、每个集合的采样率/时长/通道数、各集合时长之差、没有共同时钟时的原因（`why_not`）和一句说明。只导出了一条支线的录制（另一条没开或还没有结果）也写清单，`shared_clock=false`，原因“只导出了一条支线”。
+
+**命令行**：`eegstudio export-merged <记录文件夹> --work W --out O [--form files|folders|npz_single|edf_single] [--format edf|npz] [--ids …] [--signals main hfo] [--no-doctor] [--no-model] [--no-masks] [--no-stim] [--by 姓名]`。
+
+**测试**：`tests/test_export_merged.py`（10 个：多采样率 EDF 读回、检查表、四种形式、一条支线关掉、不同时钟、取消不留暂存夹、命令行）；`tools/seeg_ui_check.py --unified` 的“合并导出”一步（默认页、表、默认形式导出、多采样率 EDF、NPZ、没选信号集被拒绝、看对齐、回到支线自己的导出页）。**测试发现并修了**：事件和医生标记同一时刻、一个有时长一个没有时，注释排序比较 `None`，多采样率 EDF 导出失败（只有界面的数据碰上了，单元测试补了回归）。**未验证**：4 小时的真实文件导出耗时和内存（多采样率 EDF 要把一个录制的两侧数组读进内存，4 小时 162 个触点的主频带 float32 约 1.2 GB）。

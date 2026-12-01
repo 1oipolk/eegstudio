@@ -249,13 +249,13 @@ def preview(read, samples: int, fitted: Fitted, t0: float, t1: float, keys=("S1"
     return out
 ```
 
-窗口起点对齐到 `lcm(round(fs), 降采样因子)` 个样本，这样整秒更新的网格和抽取相位都与全程运行一致。P1/P2 的验证结果：用 20 s 预热，S1–S6 窗口在合成数据上与全程运行相差不超过 1e-9（含 ASR，前提是使用存下的校准；不用存下的校准时结果是错的，`tests/test_pipeline_golden.py:116`），在 20 分钟真实片段上约为 1e-12；15–60 s 的窗口要 0.03–0.06 s（`docs/p1_p2_findings.md` §2）。查看器里按需计算的步骤源 `StepSource` 也用 20 s 预热，单个窗口最长 330 s（`src/eegstudio/viewer_core/source.py:22`、`src/eegstudio/viewer_core/source.py:215`）。
+窗口起点对齐到 `lcm(round(fs), 降采样因子)` 个样本，这样整秒更新的网格和抽取相位都与全程运行一致。P1/P2 的验证结果：用 20 s 预热，S1–S6 窗口在合成数据上与全程运行相差不超过 1e-9（含 ASR，前提是使用存下的校准；不用存下的校准时结果是错的，`tests/test_pipeline_golden.py:116`），在 20 分钟真实片段上约为 1e-12；15–60 s 的窗口要 0.03–0.06 s（`docs/p1_p2_findings.md` §2）。查看器里按需计算的步骤源 `StepSource` 也用 20 s 预热，单个窗口最长 330 s（`src/eegstudio/viewer_core/source.py:22`、`src/eegstudio/viewer_core/source.py:255`）。
 
 `fit_asr` 构造一个不带 ASR 状态的 `Pipeline`，从记录开头每次读 10 s，读到 `asr.fitted_state()` 不为 None（已校准）就停，返回 `reference / threshold / calibrated_at`。整段都找不到足够的干净数据时返回 None（`src/eegstudio/pipeline/runner.py:125-141`）。它走的步骤和掩码与全程运行相同，所以得到的校准也和全程运行相同。
 
 #### 4.5.2 运行到此步
 
-`PrepSession.run_step(card)` 先确保工作状态是当前的（质量检测、ASR 校准），然后用 `run_to_step` 让整段记录流过各步，直到该步对应的快照为止（`src/eegstudio/pipeline/session.py:317-356`、`src/eegstudio/pipeline/runner.py:335-347`）。途经的每一个启用步骤都有一个 `StreamingEnvelope` 接收器：信号块不保留，只保留每 128 个输入采样（S6 为每 64 个输出采样）的最小值/最大值，再逐级合并成金字塔（`src/eegstudio/pipeline/session.py:34`、`src/eegstudio/pipeline/session.py:279-287`、`src/eegstudio/viewer_core/envelope.py:196-226`）。结果原子地写入 `work/stages/S?.npz`（`save_stage`，`src/eegstudio/viewer_core/source.py:315-321`），各步的指纹写入 `work/stages.json`（`src/eegstudio/pipeline/session.py:312-315`）。P14 记录的规模：88 小时数据每一步约 190 MB（`docs/p14_findings.md` §1）。查看器里，跨度超过 200 s 时直接用存好的金字塔绘图，短跨度仍按需计算真实采样（`src/eegstudio/viewer_core/source.py:279`）。
+`PrepSession.run_step(card)` 先确保工作状态是当前的（质量检测、ASR 校准），然后用 `run_to_step` 让整段记录流过各步，直到该步对应的快照为止（`src/eegstudio/pipeline/session.py:317-356`、`src/eegstudio/pipeline/runner.py:335-347`）。途经的每一个启用步骤都有一个 `StreamingEnvelope` 接收器：信号块不保留，只保留每 128 个输入采样（S6 为每 64 个输出采样）的最小值/最大值，再逐级合并成金字塔（`src/eegstudio/pipeline/session.py:34`、`src/eegstudio/pipeline/session.py:279-287`、`src/eegstudio/viewer_core/envelope.py:196-226`）。结果原子地写入 `work/stages/S?.npz`（`save_stage`，`src/eegstudio/viewer_core/source.py:355-361`），各步的指纹写入 `work/stages.json`（`src/eegstudio/pipeline/session.py:312-315`）。P14 记录的规模：88 小时数据每一步约 190 MB（`docs/p14_findings.md` §1）。查看器里，跨度超过 200 s 时直接用存好的金字塔绘图，短跨度仍按需计算真实采样（`src/eegstudio/viewer_core/source.py:319`）。
 
 第一步（`qc_mask`）只做质量检测，最后一步（`residual`）等于全部运行（`src/eegstudio/pipeline/session.py:327-334`）。被关闭的步骤不运行，只记一次“已处理”（`src/eegstudio/pipeline/session.py:335-337`）。
 
@@ -279,7 +279,7 @@ def preview(read, samples: int, fitted: Fitted, t0: float, t1: float, keys=("S1"
 | `work/stages/S?.npz`、`work/stages.json` | 运行到此步的阶段包络与指纹 | `src/eegstudio/pipeline/session.py:351-352` |
 | `work/steps.json` | 逐步确认 | `src/eegstudio/pipeline/session.py:487-497` |
 
-新结果写完以后，旧的结果目录会被删除（尽力而为：仍被映射的目录留到下次，`src/eegstudio/pipeline/session.py:499-504`）。命令行入口有 `eegstudio process RECORD --out DIR [--reference …] [--asr] [--interpolate]`、`eegstudio batch RECORDS --work W [--jobs N] [--params FILE]`、`eegstudio ablate …`（`src/eegstudio/cli.py:321-363`，见附录）。
+新结果写完以后，旧的结果目录会被删除（尽力而为：仍被映射的目录留到下次，`src/eegstudio/pipeline/session.py:499-504`）。命令行入口有 `eegstudio process RECORD --out DIR [--reference …] [--asr] [--interpolate]`、`eegstudio batch RECORDS --work W [--jobs N] [--params FILE]`、`eegstudio ablate …`（`src/eegstudio/cli.py:350-392`，见附录）。
 
 ### 4.6 参数签名与“过期”
 
@@ -820,7 +820,7 @@ P5 的数据：P1、P3 各两个已审核发作（每段 10 分钟），加上�
 - 高通 1 Hz 使事件和对照都降到约 94 %，整段差 0.65，所以保持 0.5 Hz。不陷波在这些记录里差别很小，但仍保留陷波。
 - 局限：只有 4 个事件，只能当线索，不能当结论；指标是 RMS，不是检测性能。
 
-命令行：`eegstudio ablate RECORD --out DIR [--start S] [--seconds 600] [--event a,b] [--variants …]`（`src/eegstudio/cli.py:331-338`）。
+命令行：`eegstudio ablate RECORD --out DIR [--start S] [--seconds 600] [--event a,b] [--variants …]`（`src/eegstudio/cli.py:360-367`）。
 
 ### 4.16 与旧引擎逐位一致
 

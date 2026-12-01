@@ -277,6 +277,35 @@ def _cmd_export(a) -> int:
     return 0
 
 
+def _cmd_export_merged(a) -> int:
+    from .export_merged import FILE_FORMATS, FORMS, export_merged  # noqa: F401
+    from .project import Project
+    from .recordings import list_recordings
+    from .seeg.record import SeegRecord
+    from .seeg.session import SeegSession
+    from .ui.app import make_store
+    work = Path(a.work)
+    project = Project(a.records, work)
+    recs = {r.id: r for r in list_recordings(work, records_dir=a.records, seeg_dir=work / "records_seeg")}
+    entries = {}
+    for rid, r in recs.items():
+        if r.on("seeg") and r.seeg_dir is not None:
+            rec = SeegRecord(r.seeg_dir)
+            entries[rid] = (rec, SeegSession(rec, work / "seeg" / rid, a.by))
+    ids = a.ids or [rid for rid, r in recs.items()
+                    if (r.on("eeg") and project.open_session(rid).has_result()) or (rid in entries and entries[rid][1].result_info() is not None)]
+    s = export_merged(a.out, ids, project=project, make_store=make_store, recordings=recs, seeg_entries=entries, form=a.form, file_format=a.format, doctor=not a.no_doctor,
+                      model=not a.no_model, masks=not a.no_masks, stim=not a.no_stim, signals=tuple(a.signals), operator=a.by,
+                      progress=lambda f, m: print(f"\r{f * 100:5.1f} %  {m}", end="", flush=True))
+    print()
+    for r in s["records"]:
+        print(f"{r['id']}  {'+'.join(r['branches'])}  {'same clock' if r['shared_clock'] else 'NOT declared aligned'}  " + "; ".join(f"{k}: {', '.join(v)}" for k, v in r["files"].items()))
+    for r in s["skipped"]:
+        print(f"{r['id']}  skipped ({r['branch']}): {r['reason']}")
+    print(f"labels.csv and export.json in {a.out}")
+    return 0
+
+
 def _cmd_start(a) -> int:  # pragma: no cover - opens a window
     from .launch import start
     return start(a.work, operator=a.operator, size=a.size, gpu=a.gpu)
@@ -394,6 +423,21 @@ def main(argv=None) -> int:
     ex.add_argument("--no-masks", action="store_true", help="leave out the quality masks")
     ex.add_argument("--by", default="", help="name written into export.json")
     ex.set_defaults(fn=_cmd_export)
+    em = sub.add_parser("export-merged", help="export the EEG and the sEEG branch of the same recordings together (one label set, an alignment manifest in export.json)")
+    em.add_argument("records", help="the folder of extracted records (EEG branch)")
+    em.add_argument("--work", required=True, help="the work folder (also holds records_seeg and seeg)")
+    em.add_argument("--out", required=True, help="folder to write into")
+    em.add_argument("--form", choices=("files", "folders", "npz_single", "edf_single"), default="files",
+                    help="files: <id>_eeg / <id>_seeg files (default); folders: eeg/ and seeg/; npz_single: one NPZ per recording; edf_single: one multi-rate EDF+ per recording")
+    em.add_argument("--format", choices=("edf", "npz"), default="edf", help="file format of the files / folders forms")
+    em.add_argument("--ids", nargs="*", help="only these recordings (default: every recording that has a result in a branch)")
+    em.add_argument("--signals", nargs="+", choices=("main", "hfo"), default=["main", "hfo"], help="the sEEG signal sets")
+    em.add_argument("--no-doctor", action="store_true")
+    em.add_argument("--no-model", action="store_true")
+    em.add_argument("--no-masks", action="store_true")
+    em.add_argument("--no-stim", action="store_true")
+    em.add_argument("--by", default="", help="name written into export.json")
+    em.set_defaults(fn=_cmd_export_merged)
     st = sub.add_parser("start", help="open the application on the last work folder used (or a default one in the user folder); what the packaged EEGStudio.cmd runs")
     st.add_argument("--work", default=None, help="this work folder instead (created if missing)")
     st.add_argument("--operator", default="", help="name recorded with every decision (can also be typed in the window)")

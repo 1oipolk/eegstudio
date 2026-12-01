@@ -669,8 +669,8 @@ Rectangle {
                                 Text { visible: labels.selected.id !== undefined && labels.selected.editable !== true; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#5a6b7c"
                                     text: (labels.selected.trackName ? labels.selected.trackName + "：" : "") + (labels.selected.text ? labels.selected.text : "") + "（参考，不用处理；要记为发作就在这里加一个人工段）" }
                                 // the model (collapsed)
-                                CB { objectName: "autoToggle"; visible: labels.branchName !== "seeg"; height: visible ? implicitHeight : 0; width: parent.width; text: (judgeCol.showAuto ? "▾ " : "▸ ") + "自动判别（模型）" + (labels.scanning ? " · " + Math.round(labels.scanProgress * 100) + " %" : ""); onClicked: judgeCol.showAuto = !judgeCol.showAuto }
-                                Column { visible: judgeCol.showAuto && labels.branchName !== "seeg"; width: parent.width; spacing: 4
+                                CB { objectName: "autoToggle"; visible: labels.branchName === "eeg"; height: visible ? implicitHeight : 0; width: parent.width; text: (judgeCol.showAuto ? "▾ " : "▸ ") + "自动判别（模型）" + (labels.scanning ? " · " + Math.round(labels.scanProgress * 100) + " %" : ""); onClicked: judgeCol.showAuto = !judgeCol.showAuto }
+                                Column { visible: judgeCol.showAuto && labels.branchName === "eeg"; width: parent.width; spacing: 4
                                     // which models are run (several can be ticked; the same setting as on the preprocessing page) and which one is SHOWN (one at a time)
                                     Flow { width: parent.width; spacing: 4
                                         CL { text: "运行"; height: 26; verticalAlignment: Text.AlignVCenter }

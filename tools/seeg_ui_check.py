@@ -704,6 +704,8 @@ def main(argv: list[str]) -> int:
     @step("the export page: type the folder, choose EDF+, click export: the files are there and say what was done")
     def _():
         out = scratch / "exported"
+        if unified:
+            shell.setExportMerged(False)  # (the branch's own export page; the merged one has its own step below)
         ui.item("pages").setProperty("currentIndex", 3)
         pump(app, 100)
         ui.click("seegExportFolder")
@@ -821,8 +823,48 @@ def main(argv: list[str]) -> int:
             assert [f["modality"] for f in labels.finals if f["record"] == "P1A"] == ["eeg"]  # and in the sEEG branch it is the same set
             assert not ui.has("autoToggle") or not ui.visible_on_screen(ui.item("autoToggle"))  # no model section in the sEEG branch
 
+        @step("the aligned view: a chip on page 3 only, for a recording with both branches on one clock; two panes, one per branch; leaving page 3 releases it")
+        def _():
+            shell.openRecording("P1A")
+            pump(app, 200)
+            assert wait(app, lambda: not parts["timeline"].busy, 120)
+            ui.item("pages").setProperty("currentIndex", 1)
+            pump(app, 100)
+            assert not ui.visible_on_screen(ui.item("branch_aligned"))  # (not on the preprocessing page)
+            ui.item("pages").setProperty("currentIndex", 2)
+            pump(app, 200)
+            assert ui.visible_on_screen(ui.item("branch_aligned")) and ui.prop("branch_aligned", "enabled") is True and ui.prop("branch_aligned", "checked") is False
+            ui.click("branch_aligned")
+            assert wait(app, lambda: not parts["timeline"].busy, 120)
+            pump(app, 200)
+            assert shell.aligned and ui.prop("branch_aligned", "checked") is True and ui.prop("branch_eeg", "checked") is False and ui.prop("branch_seeg", "checked") is False
+            assert backend.vm.pane_keys[0].startswith("EEG·") and backend.vm.pane_keys[1].startswith("sEEG·") and backend.vm.mode == "split"
+            assert ui.has("stageA_EEG·S0") and ui.has("stageA_sEEG·S0") and "EEG·Fp1" in backend.vm.names and "sEEG·A'1" in backend.vm.names
+            pk = backend.vm.render(700, 500)
+            assert pk.panes[0].rows[0].startswith("EEG·") and pk.panes[1].rows[0].startswith("sEEG·") and all(p.layers for p in pk.panes)
+            ui.click("stageB_EEG·S0")  # the second pane can show an EEG stage too (the two panes are free)
+            assert backend.paneKeys[1] == "EEG·S0"
+            ui.click("stageB_sEEG·S0")
+            assert backend.paneKeys[1] == "sEEG·S0"
+            assert parts["labels"].branchName == "aligned" and "没有可用" in (lambda: (parts["labels"].startScan("all"), parts["labels"].message)[1])()
+            ui.shot("09_aligned")
+            ui.item("pages").setProperty("currentIndex", 1)  # leaving page 3 releases the aligned view
+            pump(app, 300)
+            assert not shell.aligned and ui.prop("branch_seeg", "checked") is True
+            ui.item("pages").setProperty("currentIndex", 2)
+            pump(app, 200)
+            assert wait(app, lambda: not parts["timeline"].busy, 120)
+            assert backend.seegMode and backend.vm.names[0] == "A'1"  # back in the branch it came from
+            shell.openRecording("P1B")  # contacts only: no aligned view
+            pump(app, 200)
+            assert wait(app, lambda: not parts["timeline"].busy, 120)
+            assert ui.prop("branch_aligned", "enabled") is False
+
         @step("a recording can be left out of one branch from the table: the chip goes grey with the reason, 'both' is no longer offered; taking it back restores them")
         def _():
+            shell.openRecording("P1A")
+            pump(app, 150)
+            assert wait(app, lambda: not parts["timeline"].busy, 120) and shell.branch == "seeg"
             ui.item("pages").setProperty("currentIndex", 0)
             pump(app, 150)
             ui.click("useSeeg_P1A")
@@ -837,6 +879,92 @@ def main(argv: list[str]) -> int:
             ui.click("useSeeg_P1A")
             assert next(r for r in shell.recordings if r["id"] == "P1A")["useSeeg"] and shell.pairable and "P1A" in [r["id"] for r in seeg.records]
             ui.click("branch_seeg") if ui.visible_on_screen(ui.item("branch_seeg")) else shell.setBranch("seeg")
+            assert wait(app, lambda: not parts["timeline"].busy, 120)
+
+        @step("the merged export: the page for a pairable recording by default; the table says what each branch has and whether they share a clock; every form writes what it says; 'look at the alignment' opens the aligned view; a branch chip goes back to the branch's own page")
+        def _():
+            from eegstudio.io_edf import read_edf
+            from eegstudio.project import batch_process
+            batch_process(parts["get_project"](), ids=["P1A"])  # the EEG result of P1A (the contacts' result is from the steps above)
+            parts["projects"].refresh()
+            shell.setExportMerged(True)
+            shell.openRecording("P1A")
+            pump(app, 200)
+            assert wait(app, lambda: not parts["timeline"].busy, 120)
+            merged = parts["merged"]
+            ui.item("pages").setProperty("currentIndex", 3)
+            pump(app, 250)
+            assert shell.mergedAvailable and shell.exportMerged
+            assert ui.visible_on_screen(ui.item("branch_merged")) and ui.prop("branch_merged", "checked") is True
+            assert ui.prop("branch_eeg", "checked") is False and ui.prop("branch_seeg", "checked") is False  # (the merged page is neither branch's)
+            assert ui.visible_on_screen(ui.item("mergedFolder")) and not (ui.has("seegExportFolder") and ui.visible_on_screen(ui.item("seegExportFolder")))
+            rows = {r["id"]: r for r in merged.rows}
+            assert set(rows) == {"E0", "P1A", "P1B"} and rows["P1A"]["will"] == "两条支线" and rows["P1A"]["aligned"] and not rows["E0"]["canExport"], rows["P1A"]
+            assert ui.prop("mergedAligned_P1A", "text") == "同一时钟 ✓" and ui.prop("mergedAligned_E0", "text") == "—"
+            assert ui.prop("mergedLook_P1A", "enabled") is True and ui.prop("mergedLook_E0", "enabled") is False and ui.prop("mergedPick_E0", "enabled") is False
+            assert merged.form == "files" and ui.prop("mergedForm_files", "checked") is True and ui.prop("mergedFmtEdf", "checked") is True
+            ui.shot("10_merged_export")
+            out = scratch / "merged_files"
+            ui.click("mergedFolder")
+            QTest.keyClick(ui.view, "a", Qt.KeyboardModifier.ControlModifier)
+            ui.type(str(out).replace("\\", "/"))
+            assert merged.folder.replace("\\", "/") == str(out).replace("\\", "/")
+            ui.click("mergedExportButton")
+            assert wait(app, lambda: not merged.busy, 300), merged.message
+            pump(app, 150)
+            assert "已导出" in ui.prop("mergedMessage", "text"), ui.prop("mergedMessage", "text")
+            names = sorted(p.name for p in out.glob("*"))
+            assert {"P1A_eeg.edf", "P1A_seeg.edf", "labels.csv", "export.json"} <= set(names) and "P1A.edf" not in names, names
+            j = json.loads((out / "export.json").read_text(encoding="utf-8"))
+            m = next(r for r in j["records"] if r["id"] == "P1A")
+            assert m["shared_clock"] and m["branches"] == ["eeg", "seeg"] and abs(m["length_difference_s"]) < 0.01 and j["form"] == "files", m
+            e1, e2 = read_edf(out / "P1A_eeg.edf"), read_edf(out / "P1A_seeg.edf")
+            assert abs(len(e1.signals[0]) / e1.fs[0] - len(e2.signals[0]) / e2.fs[0]) < 0.01  # one time axis
+            # a single multi-rate EDF: the file-format chips are not for this form
+            ui.click("mergedForm_edf_single")
+            assert merged.form == "edf_single" and ui.prop("mergedFmtEdf", "enabled") is False and ui.prop("mergedFmtEdf", "checked") is True
+            out2 = scratch / "merged_edf"
+            ui.click("mergedFolder")
+            QTest.keyClick(ui.view, "a", Qt.KeyboardModifier.ControlModifier)
+            ui.type(str(out2).replace("\\", "/"))
+            ui.click("mergedExportButton")
+            assert wait(app, lambda: not merged.busy, 300), merged.message
+            assert (out2 / "P1A.edf").exists(), (merged.message, sorted(p.name for p in out2.glob("*")) if out2.exists() else None)
+            e = read_edf(out2 / "P1A.edf")
+            assert any(l.startswith("EEG ") for l in e.labels) and any(l.startswith("sEEG ") for l in e.labels), e.labels[:3]
+            # a single NPZ
+            ui.click("mergedForm_npz_single")
+            out3 = scratch / "merged_npz"
+            ui.click("mergedFolder")
+            QTest.keyClick(ui.view, "a", Qt.KeyboardModifier.ControlModifier)
+            ui.type(str(out3).replace("\\", "/"))
+            ui.click("mergedExportButton")
+            assert wait(app, lambda: not merged.busy, 300), merged.message
+            z = np.load(out3 / "P1A.npz")
+            assert "eeg_signal" in z.files and "seeg_main" in z.files
+            # no sEEG set chosen: refused with the reason
+            ui.click("mergedMain")
+            ui.click("mergedHfo")
+            ui.click("mergedExportButton")
+            assert "至少选一个" in ui.prop("mergedMessage", "text"), ui.prop("mergedMessage", "text")
+            ui.click("mergedMain")
+            ui.click("mergedHfo")
+            # the alignment check: open the recording in the aligned view
+            ui.click("mergedLook_P1A")
+            pump(app, 250)
+            assert wait(app, lambda: not parts["timeline"].busy, 120)
+            assert ui.prop("pages", "currentIndex") == 2 and shell.aligned
+            ui.item("pages").setProperty("currentIndex", 3)
+            pump(app, 250)
+            assert not shell.aligned and shell.exportMerged  # (leaving page 3 released the aligned view)
+            # the branch chip: this branch's own export page
+            ui.click("branch_eeg")
+            assert wait(app, lambda: not parts["timeline"].busy, 120)
+            assert not shell.exportMerged and ui.prop("branch_merged", "checked") is False and ui.prop("branch_eeg", "checked") is True
+            assert ui.visible_on_screen(ui.item("exportFolder"))
+            ui.click("branch_merged")
+            assert shell.exportMerged and ui.visible_on_screen(ui.item("mergedFolder"))
+            shell.setBranch("seeg")
             assert wait(app, lambda: not parts["timeline"].busy, 120)
 
     @step("Qt reported no QML errors or warnings (binding loops, undefined properties, type errors) during all of this")

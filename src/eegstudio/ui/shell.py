@@ -4,7 +4,8 @@
 analysis / labelling / timeline (``SeegBinding``), and the ``Shell`` (context name ``shell``) that the pages talk to. Branches are side by side (``PLAN_SEEG.md``): import and the record
 table are shared, preprocessing and the per-branch checks (bad channels or marks, reference) are separate, the viewer is one viewer showing one branch at a time, the label set belongs
 to the recording and is the same in both. What needs both branches (an event "for both", the aligned view, the export with both sets) is offered only for a recording whose two
-branches are in use and share a clock (``recordings.Recording.pairable``).
+branches are in use and share a clock (``recordings.Recording.pairable``). The **aligned view** (page ③ only) shows the two branches of that recording together in the one viewer
+(``aligned_binding.py``): built when the person asks for it, released when the person goes to a branch or leaves page ③.
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from PyQt6.QtCore import QObject, pyqtProperty, pyqtSignal, pyqtSlot
 from ..recordings import BRANCHES, Recording, list_recordings
 from .project_backend import STATE_TEXT, TYPE_FILTERS
 from .seeg_backend import SeegBackend
+from .aligned_binding import AlignedBinding
 from .seeg_binding import SeegBinding
 
 BRANCH_NAMES = {"eeg": "EEG", "seeg": "sEEG"}
@@ -32,6 +34,11 @@ class Shell(QObject):
         super().__init__()
         self.parts, self.seeg, self.binding = parts, seeg, binding
         self.viewer, self.labels, self.timeline, self.projects = parts["backend"], parts["labels"], parts["timeline"], parts["projects"]
+        self.analysis = parts["analysis"]
+        self._aligned = False
+        self._merged_pref = True  # the export page shows the merged export when there is something to merge (the person can go to a branch's own export)
+        self._merged_ok = False
+        self.aligned_binding = AlignedBinding(self, binding.work_dir)
         self.cur = parts["cur"]
         self._message = ""
         self._current = self.projects.current or (seeg.currentId if seeg.hasRecord else "")
@@ -39,13 +46,14 @@ class Shell(QObject):
         self._rows: list[dict] = []
         self._chips: list[dict] = []
         self.labels.pair_guard = self._pair_guard
-        parts["hooks"]["eeg_active"] = lambda: self._branch == "eeg"
+        parts["hooks"]["eeg_active"] = lambda: self._branch == "eeg" and not self._aligned
         parts["hooks"]["record_requested"] = self._viewer_record_requested
         parts["hooks"]["workspace"].append(self._workspace_changed)
         binding.deactivate()  # (it starts inactive: the EEG branch is what the viewer shows at the start)
         binding.connect()
         self.projects.changed.connect(self.refresh)
         seeg.changed.connect(self.refresh)
+        seeg.aboutToProcess.connect(self._before_seeg_run)
         parts["importer"].imported.connect(self._imported)
         self.refresh()
         start = branch or self._default_branch()
@@ -121,6 +129,10 @@ class Shell(QObject):
                 self.recordingsChanged.emit()
         except Exception as e:  # pragma: no cover - defensive: a table must not take the window down
             self._message = f"读取记录失败：{type(e).__name__}: {e}"
+        try:
+            self._merged_ok = any(r.on("eeg") and r.on("seeg") for r in self._recs())
+        except Exception:  # pragma: no cover - defensive
+            self._merged_ok = False
         chips = self._compute_chips()
         if chips != self._chips:
             self._chips = chips
@@ -159,8 +171,34 @@ class Shell(QObject):
                 state = (row or {}).get("eegStateText", "") if ok else ""
             else:
                 state = (row or {}).get("seegResultText", "") if ok else ""
-            out.append(dict(key=b, label=BRANCH_NAMES[b], ok=ok, reason=why, active=b == self._branch, state=state))
+            out.append(dict(key=b, label=BRANCH_NAMES[b], ok=ok, reason=why, active=b == self._branch and not self._aligned, state=state))
         return out
+
+    @pyqtProperty(bool, notify=changed)
+    def aligned(self):
+        return self._aligned
+
+    @pyqtProperty(bool, notify=changed)
+    def mergedAvailable(self):
+        """Some recording has both branches in use: the merged export has something to merge."""
+        return self._merged_ok
+
+    @pyqtProperty(bool, notify=changed)
+    def exportMerged(self):
+        """The export page shows the merged export (the default when it is available)."""
+        return self._merged_ok and self._merged_pref
+
+    @pyqtSlot(bool)
+    def setExportMerged(self, on: bool) -> None:
+        self._merged_pref = bool(on)
+        self.changed.emit()
+
+    @pyqtSlot(str)
+    def openAligned(self, rid: str) -> None:
+        """From the export page's alignment check: the recording in the aligned view (page ③)."""
+        self._open(rid, True)
+        if self._current == rid and self._pair_guard(rid)[0]:
+            self.setAligned(True)
 
     @pyqtProperty(bool, notify=changed)
     def pairable(self):
@@ -171,8 +209,65 @@ class Shell(QObject):
         return self._pair_guard(self._current)[1]
 
     # ------------------------------------------------------------------ choosing a branch / a recording
+    # ------------------------------------------------------------------ the aligned view
+    @pyqtSlot(bool)
+    def setAligned(self, on: bool) -> None:
+        """The two branches of the open recording in one viewer (page ③): built now, released when the person goes back to a branch or leaves the page."""
+        if on == self._aligned:
+            return
+        if not on:
+            self._leave_aligned()
+            return
+        ok, why = self._pair_guard(self._current)
+        if not ok:
+            self._message = "对齐视图不能用：" + why
+            self.changed.emit()
+            return
+        self._message = ""
+        if self._branch == "seeg":
+            self.binding.deactivate()
+        self._aligned = True
+        self.aligned_binding.activate()
+        self.refresh()
+
+    def _leave_aligned(self, rebuild: bool = True) -> None:
+        """Back to the branch the window is on (``rebuild`` False: the caller is about to change the branch's files and does not want its state built again now)."""
+        if not self._aligned:
+            return
+        self._aligned = False
+        self.aligned_binding.deactivate()
+        if rebuild:
+            self._reactivate()
+        else:
+            self.viewer.set_seeg_mode(self._branch == "seeg")
+            self.labels.branch = self._branch
+            if self._branch == "seeg":
+                self.timeline.set_callbacks(self.binding.build_timeline, self.binding.apply_timeline, lambda: self.binding.current()[0].id)
+            else:
+                self.timeline.set_callbacks(self.parts["build_timeline"], self.parts["apply_timeline"], lambda: self.cur["id"])
+        self.labels.changed.emit()
+        self.refresh()
+
+    def _reactivate(self) -> None:
+        if self._branch == "seeg":
+            self.binding.activate()
+        else:
+            self._activate_eeg()
+
+    def _before_seeg_run(self) -> None:
+        """A sEEG result is about to be replaced: the aligned view maps it (on Windows a mapped file cannot be replaced), so the aligned view goes first."""
+        if self._aligned:
+            self._leave_aligned(rebuild=False)
+            if self._branch == "seeg":
+                self.binding.active = True
+                self.binding.release_result()
+
     def _switch(self, branch: str) -> None:
         """The viewer, analysis, labelling and timeline show ``branch`` from now on."""
+        if self._aligned:  # the aligned view is left for a branch (the same one it came from, or the other)
+            self._branch = branch
+            self._leave_aligned()
+            return
         if branch == self._branch:
             return
         if self._branch == "seeg":
@@ -205,7 +300,7 @@ class Shell(QObject):
 
     @pyqtSlot(str)
     def setBranch(self, branch: str) -> None:
-        if branch not in BRANCHES or branch == self._branch:
+        if branch not in BRANCHES or (branch == self._branch and not self._aligned):
             return
         ok, why = self._available(self._current)[branch]
         if not ok:
@@ -229,6 +324,7 @@ class Shell(QObject):
             self._message = f"没有可打开的记录：{rid}" if r is None else "这个录制的两条支线都关了：先在记录表里打开一条"
             self.changed.emit()
             return
+        self._leave_aligned()  # (another recording: the aligned view is of the one it was built for)
         target = self._branch if r.on(self._branch) else r.branches[0]
         switching = target != self._branch
         self._current = rid
@@ -275,7 +371,7 @@ class Shell(QObject):
     def _viewer_record_requested(self, rid: str) -> None:
         """A record was chosen in the viewer's own record list: open it in the branch the viewer shows."""
         r = self._rec(rid)
-        if r is None or not r.on(self._branch):
+        if self._aligned or r is None or not r.on(self._branch):
             return
         self._current = rid
         if self._branch == "seeg":
@@ -320,6 +416,10 @@ def attach_seeg(parts: dict, branch: str | None = None) -> Shell:
     seeg = SeegBackend(work / "records_seeg", work, parts["operator"])
     binding = SeegBinding(seeg, parts["backend"], parts["analysis"], parts["labels"], parts["timeline"], work, work / "records_seeg")
     shell = Shell(parts, seeg, binding, branch)
+    from .merged_export_backend import MergedExportBackend
+    merged = MergedExportBackend(shell)
+    parts["merged"] = merged
+    parts["hooks"]["workspace"].append(lambda folder: merged.rebind())
     parts["prep"].operatorChanged.connect(lambda: shell.set_operator(parts["prep"].operatorName))
     parts["shell"], parts["seeg"], parts["binding"] = shell, seeg, binding
     return shell

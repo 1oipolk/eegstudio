@@ -709,15 +709,15 @@ P1/P3 已审核发作上的结果：16 条记录，约 64 小时，14 个参考�
 
 #### 6.3.2 EDF+C 写入（`io_edf.py`）
 
-`write_edf`（`src/eegstudio/io_edf.py:56-129`）只用 numpy 写出“连续型 EDF+”（保留字段为 `EDF+C`）。信号可以是 memmap，每次读写 `chunk_records=600` 个数据块（`:72-76`、`:114-124`）。
+`write_edf`（`src/eegstudio/io_edf.py:56-146`）只用 numpy 写出“连续型 EDF+”（保留字段为 `EDF+C`）。信号可以是 memmap，每次读写 `chunk_records=600` 个数据块（`:86-86`、`:131-144`）。
 
 头部（每个字段都是定长 ASCII，不足补空格，非 ASCII 字符替换为 `?`，见 `_field`，`:35-37`；数字最多 8 个字符，见 `_num`，`:21-32`）：
 
 | 字段 | 写入内容 | 位置 |
 |---|---|---|
-| 版本 | `0` | `src/eegstudio/io_edf.py:94` |
-| 患者 | `X X X X`（不写患者信息） | `:94` |
-| 记录 | `Startdate DD-MMM-YYYY X X eegstudio` | `:95` |
+| 版本 | `0` | `src/eegstudio/io_edf.py:112` |
+| 患者 | `X X X X`（不写患者信息） | `:112` |
+| 记录 | `Startdate DD-MMM-YYYY X X eegstudio` | `:113` |
 | 开始日期／时间 | `dd.mm.yy` / `hh.mm.ss`（记录开始的钟点，没有时用 2000-01-01，见 `src/eegstudio/export.py:176`） | `:106` |
 | 头部字节数 | `256 × (信号数 + 1)` | `:102`、`:105` |
 | 保留 | `EDF+C` | `:106` |
@@ -751,14 +751,13 @@ def _tal(onset: float, duration: float | None = None, text: str = "") -> bytes:
 ```
 
 - 块时长取能让每块包含整数个采样点的最短整秒数（1–100 s）。整数采样率时就是 1 s；例如 250.5 Hz 时为 2 s。
-- 每个数据块的注释信号以一条只有时间、没有文字的 TAL（`+t` 后接两个 `0x14` 和一个 `0x00`）开头，标记这一块的开始时间（`:88`）。每条标签写进其起点所在的数据块（`:84-87`）。TAL 的格式是 `+起点[0x15 时长]0x14 文字 0x14 0x00`；文字按 UTF-8 编码，其中的 `0x14`、`0x15`、`0x00` 替换为空格。没有时长或时长为 0 时省略时长部分。
+- 每个数据块的注释信号以一条只有时间、没有文字的 TAL（`+t` 后接两个 `0x14` 和一个 `0x00`）开头，标记这一块的开始时间（`:105`）。每条标签写进其起点所在的数据块（`:101-104`）。TAL 的格式是 `+起点[0x15 时长]0x14 文字 0x14 0x00`；文字按 UTF-8 编码，其中的 `0x14`、`0x15`、`0x00` 替换为空格。没有时长或时长为 0 时省略时长部分。
 
 16 位量化：
 
-`src/eegstudio/io_edf.py:111-127`
+`src/eegstudio/io_edf.py:129-147`
 
 ```
-    gain = (DMAX - DMIN) / (hi_f - lo_f)
     with open(path, "wb") as f:
         f.write(head)
         for col in sig:
@@ -766,20 +765,23 @@ def _tal(onset: float, duration: float | None = None, text: str = "") -> bytes:
         assert f.tell() == hdr_bytes
         for r0 in range(0, n_rec, chunk_records):
             r1 = min(n_rec, r0 + chunk_records)
-            x = np.zeros((ch, (r1 - r0) * spr), np.float64)
-            part = np.asarray(signal[:, r0 * spr:r1 * spr], np.float64)
-            x[:, :part.shape[1]] = np.where(np.isfinite(part), part, 0.0)
-            d = np.clip(np.round((x - lo_f[:, None]) * gain[:, None] + DMIN), DMIN, DMAX).astype("<i2")
-            d = d.reshape(ch, r1 - r0, spr).transpose(1, 0, 2)  # (records, channels, samples)
+            blocks = []
+            for g in gs:
+                ch = g["signal"].shape[0]
+                x = np.zeros((ch, (r1 - r0) * g["spr"]), np.float64)
+                part = np.asarray(g["signal"][:, r0 * g["spr"]:r1 * g["spr"]], np.float64)
+                x[:, :part.shape[1]] = np.where(np.isfinite(part), part, 0.0)
+                d = np.clip(np.round((x - g["lo"][:, None]) * g["gain"][:, None] + DMIN), DMIN, DMAX).astype("<i2")
+                blocks.append(d.reshape(ch, r1 - r0, g["spr"]).transpose(1, 0, 2))  # (records, channels, samples)
             for i in range(r1 - r0):
                 t = tals[r0 + i]
-                ann = np.frombuffer(t + b"\x00" * (2 * ann_spr - len(t)), "<i2")
-                f.write(d[i].tobytes() + ann.tobytes())
+                a = np.frombuffer(t + b"\x00" * (2 * ann_spr - len(t)), "<i2")
+                f.write(b"".join(b[i].tobytes() for b in blocks) + a.tobytes())
 ```
 
-每个通道的量化步长是 `(物理最大 − 物理最小) / 65535`，重建误差不超过半个步长。最后一个数据块不足时补 0；NaN 写成 0。物理范围写进头部时受 8 个字符的限制。如果数值很大（例如五位整数加负号），小数位会被截短，范围边界可能向内舍入一点，这时极端的样本会被 `np.clip` 截到边界。这是从代码推断的，测试里没有专门覆盖。数据块的排列为“每块依次是各通道的采样，最后是注释”。
+（`write_edf_groups` 一个文件可以放几组采样率不同的信号，每组有自己的每块采样数；这里 `write_edf` 是只有一组的情形。）每个通道的量化步长是 `(物理最大 − 物理最小) / 65535`，重建误差不超过半个步长。最后一个数据块不足时补 0；NaN 写成 0。物理范围写进头部时受 8 个字符的限制。如果数值很大（例如五位整数加负号），小数位会被截短，范围边界可能向内舍入一点，这时极端的样本会被 `np.clip` 截到边界。这是从代码推断的，测试里没有专门覆盖。数据块的排列为“每块依次是各通道的采样，最后是注释”。
 
-`read_edf`（`src/eegstudio/io_edf.py:143-181`）解析头部、物理信号和注释，用于核对导出结果和测试。
+`read_edf`（`src/eegstudio/io_edf.py:165-203`）解析头部、物理信号和注释，用于核对导出结果和测试。
 
 验证（`docs/p17_findings.md` 第 5 节）：用独立的 `pyedflib`（临时装在 `out/` 下，不进项目环境）读回，文件被识别为 EDF+，通道、采样率、开始时间和注释都一致，信号误差不超过半个量化步长。测试项目的实测（4 小时、19 通道、250 Hz）：EDF+ 每个记录 131 MB、约 1.4 s；NPZ 262 MB、约 0.4 s。量化步长取决于通道的范围，有 ±7500 µV 伪迹的通道步长为 0.23 µV（误差 ≤ 0.12 µV）。
 

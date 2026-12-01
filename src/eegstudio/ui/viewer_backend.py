@@ -200,7 +200,7 @@ class ViewerBackend(QObject):
         from ..seeg.shafts import shaft_of
         by: dict[str, list[str]] = {}
         for n in self.vm.display_rows():
-            s = shaft_of(n.split("-")[0])
+            s = shaft_of(n.split("·")[-1].split("-")[0])  # (the aligned view puts a branch prefix before the name: sEEG·A'1)
             if s:
                 by.setdefault(s, []).append(n)
         if len(by) < 2:
@@ -211,7 +211,7 @@ class ViewerBackend(QObject):
     def soloGroup(self, shaft):
         """Show one electrode shaft only (an empty name: all rows again)."""
         from ..seeg.shafts import shaft_of
-        rows = [n for n in self.vm.display_rows() if shaft and shaft_of(n.split("-")[0]) == shaft]
+        rows = [n for n in self.vm.display_rows() if shaft and shaft_of(n.split("·")[-1].split("-")[0]) == shaft]
         self.vm.solo = set(rows)
         self.channelsChanged.emit()
         self.refresh()
@@ -219,7 +219,7 @@ class ViewerBackend(QObject):
     @pyqtSlot(str)
     def toggleGroupHidden(self, shaft):
         from ..seeg.shafts import shaft_of
-        rows = [n for n in self.vm.display_rows() if shaft_of(n.split("-")[0]) == shaft]
+        rows = [n for n in self.vm.display_rows() if shaft_of(n.split("·")[-1].split("-")[0]) == shaft]
         if rows and all(n in self.vm.hidden for n in rows):
             self.vm.hidden -= set(rows)
         else:

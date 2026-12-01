@@ -1098,8 +1098,8 @@ class LabelBackend(QObject):
         own context)."""
         if self._scanning:
             return
-        if self.branch == "seeg":
-            self._changed("sEEG 没有可用的自动检测模型（现有模型都是头皮模型，没有在触点上评估过）")
+        if self.branch != "eeg":
+            self._changed("这里没有可用的自动检测模型：sEEG 触点上没有评估过的模型（现有模型都是头皮模型）；对齐视图里请到 EEG 支线扫描")
             return
         if not self.records:
             self._changed("没有可扫描的记录")

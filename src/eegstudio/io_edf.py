@@ -57,29 +57,46 @@ def write_edf(path: str | Path, signal: np.ndarray, names: list[str], fs: float,
               recording: str = "eegstudio", chunk_records: int = 600) -> dict:
     """Write ``signal`` (channels, samples; physical units) as EDF+C. ``annotations``: (onset s from the start, duration s or None, text). Returns a summary.
     The signal may be a memmap: it is read and written ``chunk_records`` data records at a time."""
+    return write_edf_groups(path, [dict(signal=signal, names=names, fs=fs, prefix="EEG ", unit=unit, prefilter=prefilter)], start, annotations, recording=recording, chunk_records=chunk_records)
+
+
+def write_edf_groups(path: str | Path, groups: list[dict], start: datetime, annotations=(), *, recording: str = "eegstudio", chunk_records: int = 600) -> dict:
+    """EDF+C with several sets of signals of different sampling rates in ONE file (every set is a ``dict(signal, names, fs, prefix, unit, prefilter)``): EDF has a number of
+    samples per data record for every signal, so a 250 Hz set and a 500 Hz set can share the record clock. The record length is the shortest whole number of seconds that holds
+    a whole number of samples of every set; a set that is shorter than the others is padded with zeros to the end."""
     path = Path(path)
-    ch, n = signal.shape
-    if len(names) != ch:
-        raise ValueError("one name per channel")
-    rec_s = _record_seconds(fs)
-    spr = int(round(fs * rec_s))  # samples per record of every signal
-    n_rec = max(1, math.ceil(n / spr))
+    gs = []
+    for g in groups:
+        sig = g["signal"]
+        if len(g["names"]) != sig.shape[0]:
+            raise ValueError("one name per channel")
+        gs.append(dict(g, fs=float(g["fs"]), prefix=g.get("prefix", "EEG "), unit=g.get("unit", "uV"), prefilter=g.get("prefilter", "")))
+    labels_all = [g["prefix"] + nm if len(g["prefix"] + nm) <= 16 else nm for g in gs for nm in g["names"]]
+    if len(set(labels_all)) != len(labels_all):
+        raise ValueError("EDF labels must be unique across all the sets")
+    rec_s = 1
+    for g in gs:
+        r = _record_seconds(g["fs"])
+        rec_s = rec_s * r // math.gcd(rec_s, r)
+    for g in gs:
+        g["spr"] = int(round(g["fs"] * rec_s))
+        g["n"] = g["signal"].shape[1]
+    n_rec = max(1, max(math.ceil(g["n"] / g["spr"]) for g in gs))
     # physical range per channel: its own min / max (a flat channel gets +-1)
-    lo = np.empty(ch)
-    hi = np.empty(ch)
-    for k in range(ch):
-        lo[k], hi[k] = np.inf, -np.inf
-    step = spr * chunk_records
-    for a in range(0, n, step):
-        x = np.asarray(signal[:, a:a + step], np.float64)
-        x = np.where(np.isfinite(x), x, 0.0)
-        lo, hi = np.minimum(lo, x.min(axis=1)), np.maximum(hi, x.max(axis=1))
-    flat = hi - lo < 1e-9
-    lo = np.where(flat, lo - 1.0, lo)
-    hi = np.where(flat, hi + 1.0, hi)
-    lo_f = np.array([float(_num(v, direction=-1)) for v in lo])  # the header holds 8 characters: the range is written as written, never inwards
-    hi_f = np.array([float(_num(v, direction=+1)) for v in hi])
-    hi_f = np.maximum(hi_f, lo_f + 1e-3)
+    for g in gs:
+        ch = g["signal"].shape[0]
+        lo, hi = np.full(ch, np.inf), np.full(ch, -np.inf)
+        step = g["spr"] * chunk_records
+        for a in range(0, g["n"], step):
+            x = np.asarray(g["signal"][:, a:a + step], np.float64)
+            x = np.where(np.isfinite(x), x, 0.0)
+            lo, hi = np.minimum(lo, x.min(axis=1)), np.maximum(hi, x.max(axis=1))
+        flat = hi - lo < 1e-9
+        lo = np.where(flat, lo - 1.0, lo)
+        hi = np.where(flat, hi + 1.0, hi)
+        g["lo"] = np.array([float(_num(v, direction=-1)) for v in lo])  # the header holds 8 characters: the range is written as written, never inwards
+        g["hi"] = np.maximum(np.array([float(_num(v, direction=+1)) for v in hi]), g["lo"] + 1e-3)
+        g["gain"] = (DMAX - DMIN) / (g["hi"] - g["lo"])
     # the annotations, record by record (the first TAL of every record keeps the time)
     per: list[list[bytes]] = [[] for _ in range(n_rec)]
     for onset, dur, text in sorted(annotations, key=lambda a: a[0]):
@@ -88,27 +105,27 @@ def write_edf(path: str | Path, signal: np.ndarray, names: list[str], fs: float,
     tals = [_tal(r * rec_s) + b"".join(per[r]) for r in range(n_rec)]
     ann_bytes = max(len(t) for t in tals)
     ann_spr = max(30, (ann_bytes + 1) // 2 + 1)  # 2 bytes per "sample"
-    ns = ch + 1
+    chs = sum(len(g["names"]) for g in gs)
+    ns = chs + 1
     hdr_bytes = 256 * (ns + 1)
     head = b"".join([
         _field("0", 8), _field("X X X X", 80),
         _field(f"Startdate {start.day:02d}-{MONTHS[start.month - 1]}-{start.year} X X {recording}", 80),
         _field(start.strftime("%d.%m.%y"), 8), _field(start.strftime("%H.%M.%S"), 8), _field(str(hdr_bytes), 8), _field("EDF+C", 44),
         _field(str(n_rec), 8), _field(_num(rec_s), 8), _field(str(ns), 4)])
-    labels = [nm for nm in names] + ["EDF Annotations"]
+    labels = labels_all + ["EDF Annotations"]
     sig = [
-        [_field(f"EEG {nm}" if len(nm) <= 12 else nm, 16) for nm in names] + [_field("EDF Annotations", 16)],
-        [_field("AgAgCl electrode", 80)] * ch + [_field("", 80)],
-        [_field(unit, 8)] * ch + [_field("", 8)],
-        [_field(_num(v), 8) for v in lo_f] + [_field("-1", 8)],
-        [_field(_num(v), 8) for v in hi_f] + [_field("1", 8)],
+        [_field(lab, 16) for lab in labels],
+        [_field("AgAgCl electrode", 80)] * chs + [_field("", 80)],
+        [_field(g["unit"], 8) for g in gs for _ in g["names"]] + [_field("", 8)],
+        [_field(_num(v), 8) for g in gs for v in g["lo"]] + [_field("-1", 8)],
+        [_field(_num(v), 8) for g in gs for v in g["hi"]] + [_field("1", 8)],
         [_field(str(DMIN), 8)] * ns,
         [_field(str(DMAX), 8)] * ns,
-        [_field(prefilter, 80)] * ch + [_field("", 80)],
-        [_field(str(spr), 8)] * ch + [_field(str(ann_spr), 8)],
+        [_field(g["prefilter"], 80) for g in gs for _ in g["names"]] + [_field("", 80)],
+        [_field(str(g["spr"]), 8) for g in gs for _ in g["names"]] + [_field(str(ann_spr), 8)],
         [_field("", 32)] * ns,
     ]
-    gain = (DMAX - DMIN) / (hi_f - lo_f)
     with open(path, "wb") as f:
         f.write(head)
         for col in sig:
@@ -116,17 +133,22 @@ def write_edf(path: str | Path, signal: np.ndarray, names: list[str], fs: float,
         assert f.tell() == hdr_bytes
         for r0 in range(0, n_rec, chunk_records):
             r1 = min(n_rec, r0 + chunk_records)
-            x = np.zeros((ch, (r1 - r0) * spr), np.float64)
-            part = np.asarray(signal[:, r0 * spr:r1 * spr], np.float64)
-            x[:, :part.shape[1]] = np.where(np.isfinite(part), part, 0.0)
-            d = np.clip(np.round((x - lo_f[:, None]) * gain[:, None] + DMIN), DMIN, DMAX).astype("<i2")
-            d = d.reshape(ch, r1 - r0, spr).transpose(1, 0, 2)  # (records, channels, samples)
+            blocks = []
+            for g in gs:
+                ch = g["signal"].shape[0]
+                x = np.zeros((ch, (r1 - r0) * g["spr"]), np.float64)
+                part = np.asarray(g["signal"][:, r0 * g["spr"]:r1 * g["spr"]], np.float64)
+                x[:, :part.shape[1]] = np.where(np.isfinite(part), part, 0.0)
+                d = np.clip(np.round((x - g["lo"][:, None]) * g["gain"][:, None] + DMIN), DMIN, DMAX).astype("<i2")
+                blocks.append(d.reshape(ch, r1 - r0, g["spr"]).transpose(1, 0, 2))  # (records, channels, samples)
             for i in range(r1 - r0):
                 t = tals[r0 + i]
-                ann = np.frombuffer(t + b"\x00" * (2 * ann_spr - len(t)), "<i2")
-                f.write(d[i].tobytes() + ann.tobytes())
-    return dict(path=str(path), records=n_rec, record_seconds=rec_s, samples_per_record=spr, annotations=sum(len(p) for p in per), bytes=path.stat().st_size,
-                labels=labels, physical_min=lo_f.tolist(), physical_max=hi_f.tolist())
+                a = np.frombuffer(t + b"\x00" * (2 * ann_spr - len(t)), "<i2")
+                f.write(b"".join(b[i].tobytes() for b in blocks) + a.tobytes())
+    g0 = gs[0]
+    return dict(path=str(path), records=n_rec, record_seconds=rec_s, samples_per_record=g0["spr"], annotations=sum(len(p) for p in per), bytes=path.stat().st_size,
+                labels=[nm for g in gs for nm in g["names"]] + ["EDF Annotations"], header_labels=labels, physical_min=np.concatenate([g["lo"] for g in gs]).tolist(), physical_max=np.concatenate([g["hi"] for g in gs]).tolist(),
+                sets=[dict(names=len(g["names"]), fs=g["fs"], samples_per_record=g["spr"]) for g in gs])
 
 
 # ---------------------------------------------------------------------------------------------------- reading
