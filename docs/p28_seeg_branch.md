@@ -179,4 +179,6 @@
 
 真实记录（`DP0345GP`，7 分钟，198 个触点，`tools/seeg_ui_real.py`）在单窗口里：第一张时频图 0.5 s，换触点每次 0.16 s，计算触点辅助 11 s。合并导出（`tools/export_merged_real.py`）：EEG 19 个导联 + sEEG 184 个双极行（主频带 500 Hz、HFO 1000 Hz），四种形式各 1–3 s，清单说同一时钟、长度差 0.0 s，多采样率 EDF+ 读回 387 个信号、三种采样率。
 
-没验证：真实屏幕上的样子、打包版启动、4 小时真实文件的合并导出耗时和内存。
+打包：`tools/build_package.py --no-detect` 建出的包，用包里的运行环境在无显示平台（offscreen + 软件渲染，`EEGSTUDIO_AUTOCLOSE_MS`）启动 `start` 和 `seeg-app`，工作文件夹有 EEG 和 sEEG 记录，两个都正常启动、自己关闭、没有错误输出。
+
+没验证：真实屏幕上的样子（含真实显卡 Direct3D 下的启动）、4 小时真实文件的合并导出耗时和内存。
