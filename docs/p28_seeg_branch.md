@@ -169,3 +169,14 @@
 测试：`tests/test_shell.py`（14）、`tests/test_export_merged.py`（10）、`tools/seeg_ui_check.py --unified`（41 步）。
 
 没做：独立 sEEG 窗口的旧装配还在（步骤 5 清理）；4 小时真实文件的合并导出耗时和内存没测（多采样率 EDF 把一个录制的两侧数组读进内存）；真实屏幕上的样子没看过。
+
+
+## 11. 单窗口第 5 步：清理（2026-12-01）
+
+删了：独立 sEEG 窗口的装配 `ui/seeg_app.py`、`qml/SeegMain.qml`、`qml/SeegRecords.qml`、`tests/test_seeg_ui.py`、`spikes/seeg_qml_instantiate.py`、`ProjectBackend.openSeegWindow`（界面里已经没有入口）。`tests/test_seeg_app.py` 的 4 个测试改在单窗口（`build_app(..., branch="seeg")`）上跑；`tools/seeg_ui_check.py` 只剩单窗口一种模式（41 步），`tools/seeg_ui_real.py` 也改成单窗口。`seeg-app` 命令保留，等于 `app --branch seeg`；`start_seeg_dev.cmd` 同。
+
+改的时候发现：没有任何 sEEG 记录、EEG 支线上点“扫描”会在测试进程里加载检测环境，进程结束时约一半的运行会中止（无输出，退出码 127）。这是测试的写法问题（原来独立窗口的标签后端固定是 sEEG 支线，不碰检测环境），改成在 sEEG 支线的标签后端上测这句提示；真实使用里没有记录时“扫描”只会说没有可扫描的记录。
+
+真实记录（`DP0345GP`，7 分钟，198 个触点，`tools/seeg_ui_real.py`）在单窗口里：第一张时频图 0.5 s，换触点每次 0.16 s，计算触点辅助 11 s。合并导出（`tools/export_merged_real.py`）：EEG 19 个导联 + sEEG 184 个双极行（主频带 500 Hz、HFO 1000 Hz），四种形式各 1–3 s，清单说同一时钟、长度差 0.0 s，多采样率 EDF+ 读回 387 个信号、三种采样率。
+
+没验证：真实屏幕上的样子、打包版启动、4 小时真实文件的合并导出耗时和内存。

@@ -100,18 +100,6 @@ class ProjectBackend(QObject):
         self.switchWorkspace()
 
     @pyqtSlot()
-    def openSeegWindow(self):
-        """The sEEG branch is its own window (own records, parameters, results): started as a separate process on the same work folder."""
-        import subprocess
-        import sys
-        try:
-            subprocess.Popen([sys.executable, "-m", "eegstudio.cli", "seeg-app", "--work", str(self.project.work_root)], cwd=str(self.project.work_root))
-            self._message = "已打开 sEEG 窗口（另一个窗口，用同一个工作文件夹；sEEG 记录在 records_seeg 里）"
-        except OSError as e:
-            self._message = f"打不开 sEEG 窗口：{type(e).__name__}: {e}"
-        self.changed.emit()
-
-    @pyqtSlot()
     def switchWorkspace(self):
         """Open (or create) the work folder in the text field: its records, results and labels replace the current ones."""
         if self._busy:

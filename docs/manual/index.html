@@ -183,7 +183,7 @@ eegstudio seeg-remove &lt;记录&gt; --work D:\...\work --operator 姓名 --cont
 eegstudio seeg-process &lt;记录&gt; --work D:\...\work --montage bipolar --hfo ripple --preset retro --stim-handling linear --stim-scope near2 --bad-handling hold
 eegstudio seeg-export D:\...\records_seeg --work D:\...\work --out D:\...\out --format edf
 eegstudio export-merged D:\...\records --work D:\...\work --out D:\...\out --form files --format edf --by 你的姓名</code></pre>
-<p><strong>尚未做、未决定的</strong>：HFO 事件检测；白质参考和触点坐标（你说先不管）；窗口的外观没有在真实屏幕上看过（界面交互用 offscreen 渲染加模拟鼠标键盘测过）；打包版能否从 EEG 窗口打开 sEEG 窗口没有验证。</p>
+<p><strong>尚未做、未决定的</strong>：HFO 事件检测；白质参考和触点坐标（你说先不管）；窗口的外观没有在真实屏幕上看过（界面交互用 offscreen 渲染加模拟鼠标键盘测过）；打包版（<code>tools/build_package.py</code>）里这个单窗口还没有实际启动验证过。</p>
 <h2 id="h152">12. 已知限制</h2>
 <ul><li>触控板手势未验证。</li><li>一步一步时，质量检测参数改了以后要手动再点“预览”重做质量检测。</li><li>手动标坏、调整、不是坏段的决定要重新预览或处理才生效；残余复检（S7）的段不进坏段清单。</li><li>导出是每个记录一个文件；把多个记录拼成一个连续文件、数据集划分与清单尚未做。</li><li>SeizureTransformer（权重缺失）、EEGNet 和基础模型未接入；sEEG 见第 11 节（HFO 检测、Laplacian/白质参考尚未做）。</li><li>sEEG 文件里头皮导联的增益沿用 EEG 的系数；触点的增益由文件头决定（15 个文件与官方转换器逐点核对），厂商没有文档。</li><li>自动模型的评估样本很小，不能当作性能结论。</li></ul>
 <p><em>设计与实测记录见 <code>prep\PLAN_REFACTOR.md</code> 和 <code>docs\p0_findings.md</code> … <code>docs\p18_findings.md</code>；实现细节见技术手册。</em></p>

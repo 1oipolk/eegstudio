@@ -3,7 +3,7 @@
 The contact page shows, for the contact in focus, its time-frequency picture (the whole record, and a window of it in detail; computed on demand from the record) with
 buttons and keys to switch the contact, and the S1 marks and S2 handling of the chain. The pages: ① records (the extracted sEEG records of the work folder; extraction itself is on the common import page, which has the branch switch), ② contacts and
 processing (the aids for judging contacts, removing contacts for the whole record, the main band, the reference, the HFO band, run), ③ the viewer (the generic viewer, bound
-by ``seeg_app``), ④ export. Every decision is the person's (a name is needed); nothing here judges a contact by itself.
+by the application's window, ``ui/shell.py``), ④ export. Every decision is the person's (a name is needed); nothing here judges a contact by itself.
 """
 from __future__ import annotations
 

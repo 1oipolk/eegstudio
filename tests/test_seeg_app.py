@@ -1,4 +1,4 @@
-"""The sEEG window's backends wired together (no window): the viewer state follows the records, the stored results and the person's decisions; labels per record."""
+"""The sEEG branch in the application's one window (no window shown): the viewer state follows the records, the stored results and the person's decisions; labels per record."""
 import time
 
 import numpy as np
@@ -6,7 +6,8 @@ import pytest
 from PyQt6.QtCore import QCoreApplication
 
 pytest.importorskip("PyQt6.QtQuick")
-from eegstudio.ui.seeg_app import PLACEHOLDER, build_seeg_app  # noqa: E402
+from eegstudio.ui.app import build_app  # noqa: E402
+from eegstudio.ui.seeg_binding import PLACEHOLDER  # noqa: E402
 from seegfile import contact_names, write_seeg_record  # noqa: E402
 
 NAMES = contact_names()
@@ -29,6 +30,14 @@ def wait(cond, seconds=60):
     return False
 
 
+def settle_down(p):
+    """Nothing may still run when the objects go: a thread that reports to a deleted object aborts the process."""
+    p["seeg"].wait_idle(20000)
+    p["timeline"].invalidate()
+    wait(lambda: not p["timeline"].busy, 60)
+    QCoreApplication.processEvents()
+
+
 @pytest.fixture()
 def parts(tmp_path):
     rng = np.random.default_rng(1)
@@ -36,7 +45,10 @@ def parts(tmp_path):
     for k, (rid, start) in enumerate((("R1", "2026-01-01T10:00:00"), ("R2", "2026-01-01T10:10:00"))):
         sig = 40 * rng.standard_normal((len(NAMES), n)) + 20 * np.sin(2 * np.pi * 9 * np.arange(n) / FS)
         write_seeg_record(tmp_path / "work" / "records_seeg", rid, fs=FS, seconds=60, signal_uv=sig, names=NAMES, start_local=start, log=LOG, seed=k)
-    return build_seeg_app(tmp_path / "work" / "records_seeg", tmp_path / "work", operator="tester")
+    (tmp_path / "work" / "records").mkdir(parents=True, exist_ok=True)  # (no scalp records: the window opens on the sEEG branch)
+    parts = build_app(str(tmp_path / "work" / "records"), str(tmp_path / "work"), operator="tester", branch="seeg")
+    yield parts
+    settle_down(parts)
 
 
 def timeline_ready(p):
@@ -101,8 +113,19 @@ def test_removing_a_contact_and_processing_lets_go_of_the_old_result_and_shows_t
     assert seg is not None and seg.offset <= (parts["backend"].vm.vp(0).t0 + parts["backend"].vm.vp(0).t1) / 2 <= seg.end
 
 
-def test_without_records_a_placeholder_stands_in(tmp_path):
-    p = build_seeg_app(tmp_path / "work" / "records_seeg", tmp_path / "work", operator="")
+@pytest.fixture()
+def empty(tmp_path):
+    (tmp_path / "work" / "records").mkdir(parents=True)
+    p = build_app(str(tmp_path / "work" / "records"), str(tmp_path / "work"), operator="")
+    wait(lambda: not p["timeline"].busy, 60)
+    yield p
+    settle_down(p)
+
+
+def test_without_records_a_placeholder_stands_in(empty):
+    p = empty
     assert not p["seeg"].hasRecord and p["backend"].vm.timeline.segments[0].id == PLACEHOLDER and p["seeg"].records == []
     assert p["seeg"].contacts == []
+    p["labels"].branch = "seeg"  # (on the EEG branch a scan would load the detector environment; here the question is only that nothing breaks without a record)
     p["labels"].startScan("all")
+    assert "没有可用的自动检测模型" in p["labels"].message

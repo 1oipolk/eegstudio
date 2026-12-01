@@ -34,9 +34,12 @@ def main(argv):
                 shutil.copy2(f, dst)
     work = scratch / "work"
     work.mkdir()
+    shutil.move(str(scratch / "records_seeg"), str(work / "records_seeg"))
+    (work / "records").mkdir()
     app = QGuiApplication(sys.argv)
-    parts = u.build_seeg_app(scratch / "records_seeg", work, operator="Dr Real")
-    view = u.make_seeg_view(parts, (1500, 900))
+    parts = u.build_app(str(work / "records"), str(work), operator="Dr Real", branch="seeg")  # (the application's one window, on its sEEG branch)
+    from eegstudio.ui import gpu as gpu_mod
+    view = u.make_app_view(parts, (1500, 900), gpu_mod.backend(dict(adapters=[], chosen=None, choice="auto", by="none")))
     view.show()
     ui = u.Ui(app, view, parts)
     seeg, backend = parts["seeg"], parts["backend"]
@@ -46,7 +49,7 @@ def main(argv):
     @T("open the record: focus, pictures (time to the first picture)")
     def _():
         t = time.time()
-        seeg.open(rid)
+        parts["shell"].openRecording(rid)
         u.pump(app, 50)
         assert u.wait(app, lambda: not seeg.tfBusy, 120), "no picture"
         assert seeg.tfError == "", seeg.tfError
