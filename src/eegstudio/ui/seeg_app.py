@@ -78,7 +78,7 @@ def build_seeg_app(records_dir: str | Path, work_dir: str | Path, operator: str 
     analysis = AnalysisBackend(viewer, cache_dir=work_dir / "seeg" / "_analysis_cache")
     viewer.stateChanged.connect(analysis.changed)
     rec0, ses0 = current()
-    labels = SeegLabelBackend(viewer, make_store(rec0, (ses0.dir if ses0 else work_dir / ".placeholder_work") / "labels"), str(rec0.path), "seeg", None, work_dir / "seeg" / "_no_detections", operator)
+    labels = SeegLabelBackend(viewer, make_store(rec0, ses0.labels_dir if ses0 else work_dir / ".placeholder_work" / "labels"), str(rec0.path), "seeg", None, work_dir / "seeg" / "_no_detections", operator)
     viewer.operatorName = operator
     state: dict = {"jump": None, "bound": None, "patient_records": []}
 
@@ -106,7 +106,7 @@ def build_seeg_app(records_dir: str | Path, work_dir: str | Path, operator: str 
         parts = []
         for seg in tl.segments:
             rec, ses = entries_by_id[seg.id]
-            parts.append((seg, make_store(rec, ses.dir / "labels")))
+            parts.append((seg, make_store(rec, ses.labels_dir)))
         key = tuple((s.id, s.offset, s.duration) for s, _ in parts)
         if state["bound"] != key:
             state["bound"] = key

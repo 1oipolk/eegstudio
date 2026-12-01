@@ -21,6 +21,7 @@ import numpy as np
 
 from .ingest.scalp_record import ScalpRecord
 from .io_edf import write_edf
+from .labels.modality import norm as norm_modality
 from .pipeline.engine.signal import output_rate
 from .pipeline.montage import output_names, pair_masks
 
@@ -74,11 +75,11 @@ def model_labels(store, cache_dir: Path) -> list[dict]:
         return sorted(out, key=lambda m: m["start"])
 
 
-def record_labels(record, store, cache_dir: Path, doctor: bool = True, model: bool = True) -> dict:
+def record_labels(record, store, cache_dir: Path, doctor: bool = True, model: bool = True, branch: str = "") -> dict:
     """Everything about one record's labels, in seconds from its start: the final segments (the person's, or model auto), the doctor's seizure starts / ends,
     the model's labels, and the review state."""
     finals = []
-    for f in store.finals():
+    for f in store.finals(branch):  # (``branch``: the events that are about this branch or about both; the label set is the recording's)
         finals.append(dict(start=f["start"], end=f["end"], kind=f["kind"], source=f["decision_source"], by=f.get("by", ""), at=f.get("at", ""), note=f.get("note", ""),
                            modality=f.get("modality", ""), contacts=list(f.get("contacts") or [])))
     out = dict(finals=finals, review_complete=store.review_complete, seizure_status=store.seizure_status(), unfinished=len(store.unfinished()))
@@ -169,7 +170,7 @@ def export_records(project, ids: list[str], out_dir: str | Path, fmt: str = "edf
         except ValueError:
             start = None
         store = make_store(rec, project.work_dir(rid) / "labels")
-        lab = record_labels(rec, store, project.work_dir(rid) / "detections", doctor, model)
+        lab = record_labels(rec, store, project.work_dir(rid) / "detections", doctor, model, branch="eeg")
         state = session.state()
         if fmt == "edf":
             info = write_edf(out_dir / f"{rid}.edf", sig, names, out_fs, start or datetime(2000, 1, 1), _annotations(lab), prefilter=_prefilter(fitted["config"]))
@@ -195,7 +196,7 @@ def export_records(project, ids: list[str], out_dir: str | Path, fmt: str = "edf
             resolution = None  # (float32: as processed)
         for f in lab["finals"]:
             rows.append(dict(record=rid, source="final" if f["source"] == "human" else "final_model_auto", kind=f["kind"], start_clock=_clock(start, f["start"]), end_clock=_clock(start, f["end"]),
-                             start_s=f["start"], end_s=f["end"], text=f["note"], score=""))
+                             start_s=f["start"], end_s=f["end"], text=f["note"], score="", modality=norm_modality(f.get("modality")), contacts=" ".join(f.get("contacts") or [])))
         for d in lab.get("doctor", []):
             rows.append(dict(record=rid, source="doctor", kind=d["role"], start_clock=_clock(start, d["time"]), end_clock="", start_s=d["time"], end_s="", text=d["text"], score=""))
         for m in lab.get("model", []):
@@ -206,7 +207,7 @@ def export_records(project, ids: list[str], out_dir: str | Path, fmt: str = "edf
                          unfinished_segments=lab["unfinished"], parameters=fitted["config"], reference=fitted["config"]["processing"].get("reference", "preserve"),
                          reference_derivation=derivation))
     with open(out_dir / "labels.csv", "w", encoding="utf-8-sig", newline="") as f:
-        w = csv.DictWriter(f, ["record", "source", "kind", "start_clock", "end_clock", "start_s", "end_s", "text", "score"])
+        w = csv.DictWriter(f, ["record", "source", "kind", "start_clock", "end_clock", "start_s", "end_s", "text", "score", "modality", "contacts"])
         w.writeheader()
         for r in sorted(rows, key=lambda r: (r["record"], r["start_s"] if r["start_s"] is not None else -1)):
             w.writerow({k: ("" if v is None else v) for k, v in r.items()})

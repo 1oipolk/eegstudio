@@ -639,6 +639,23 @@ class LabelStore:
 
         self._do("set_contacts", dict(final=fid, contacts=cs), {"finals": [fid]}, fn, f"最终事件 {fid} 的触点：{', '.join(cs) or '无'}")
 
+    def set_event_modality(self, fid: str, modality: str) -> None:
+        """What a final event is about: "eeg", "seeg" or "both" (an event that holds for the scalp and for the contacts of the same recording). Undoable, in the audit trail."""
+        from .modality import MODALITIES, norm
+        if fid not in self.state["finals"]:
+            raise LabelError("没有这个最终事件")
+        m = norm(modality)
+        if m not in MODALITIES:
+            raise LabelError(f"模态要是 {MODALITIES} 之一")
+        old = self.state["finals"][fid].get("modality", "")
+
+        def fn():
+            self.state["finals"][fid]["modality"] = m
+
+        if norm(old) == m and old:
+            return
+        self._do("set_modality", dict(final=fid, modality=m, was=old), {"finals": [fid]}, fn, f"最终事件 {fid} 是关于：{m}")
+
     def pair(self, start_id: str, end_id: str, note: str = "") -> str:
         """Explicitly pair a start candidate with an end candidate (the doctor's own pairing rule did not)."""
         a, b = self.candidate(start_id), self.candidate(end_id)
@@ -834,5 +851,7 @@ class LabelStore:
             return next((i for i in items if (i["start"] if i["start"] is not None else i["end"]) > t + 1e-6), None)
         return next((i for i in reversed(items) if (i["start"] if i["start"] is not None else i["end"]) < t - 1e-6), None)
 
-    def finals(self) -> list[dict]:
-        return sorted(self.state["finals"].values(), key=lambda f: f["start"] if f["start"] is not None else f["end"])
+    def finals(self, branch: str = "") -> list[dict]:
+        """The final events by time. ``branch`` ("eeg" | "seeg"): only those that are about that branch (or both): what a branch's view and export show of the shared label set."""
+        from .modality import applies
+        return sorted((f for f in self.state["finals"].values() if applies(f.get("modality"), branch)), key=lambda f: f["start"] if f["start"] is not None else f["end"])

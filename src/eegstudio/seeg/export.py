@@ -23,6 +23,7 @@ import numpy as np
 from ..export import STATUS_CODES, ExportCancelled, _annotations, _clock, record_labels
 from ..io_edf import write_edf
 from .labels import make_store as make_seeg_store
+from ..labels.modality import norm as norm_modality
 from .montage import pair_masks
 from .record import SeegRecord
 from .session import SeegSession
@@ -116,8 +117,8 @@ def export_records(entries: list[tuple[SeegRecord, SeegSession]], out_dir: str |
         paired = info["params"]["montage"]["kind"] == "bipolar"
         ms = pair_masks(all_masks, out_names) if paired else [m for m in all_masks if m["channel"] in out_names]
         hd = info.get("handling") or {}
-        store = make_store(rec, ses.dir / "labels")
-        lab = record_labels(rec, store, ses.dir / "detections", doctor, False)
+        store = make_store(rec, ses.labels_dir)
+        lab = record_labels(rec, store, ses.dir / "detections", doctor, False, branch="seeg")
         try:
             start = datetime.fromisoformat(rec.start_local) if rec.start_local else None
         except ValueError:
@@ -160,7 +161,7 @@ def export_records(entries: list[tuple[SeegRecord, SeegSession]], out_dir: str |
                     w.writerow(["" if s["start"] is None else f"{s['start']:.3f}", "" if s["end"] is None else f"{s['end']:.3f}", s["contacts"][0], s["contacts"][1], s["ma"], s["text"]])
             files.append(f"{rec.id}_stim.tsv")
         for f in lab["finals"]:
-            rows.append(dict(record=rec.id, modality="seeg", source="final" if f["source"] == "human" else "final_model_auto", kind=f["kind"], start_clock=_clock(start, f["start"]),
+            rows.append(dict(record=rec.id, modality=norm_modality(f.get("modality")) if f.get("modality") else "seeg", source="final" if f["source"] == "human" else "final_model_auto", kind=f["kind"], start_clock=_clock(start, f["start"]),
                              end_clock=_clock(start, f["end"]), start_s=f["start"], end_s=f["end"], contacts=" ".join(f.get("contacts") or []), text=f["note"], score=""))
         for dm in lab.get("doctor", []):
             rows.append(dict(record=rec.id, modality="seeg", source="doctor", kind=dm["role"], start_clock=_clock(start, dm["time"]), end_clock="", start_s=dm["time"], end_s="",
@@ -212,6 +213,23 @@ def _write_labels(path: Path, rows: list[dict]) -> None:
             w.writerow({k: ("" if r.get(k) is None else r.get(k, "")) for k in LABEL_COLUMNS})
 
 
+def merge_label_rows(rows: list[dict]) -> list[dict]:
+    """Rows of the two branches' label files, with the recording's own events once: the same event (record, source, kind, start, end, text, contacts) in both files is one row with
+    modality ``both`` (the doctor's marks are in both exports; an event the person made for both is too). Different modalities of otherwise equal events are not merged by hand: only
+    what is identical is."""
+    seen: dict[tuple, dict] = {}
+    out = []
+    for r in rows:
+        key = (r.get("record"), r.get("source"), r.get("kind"), r.get("start_s"), r.get("end_s"), r.get("text"), r.get("contacts") or "")
+        if key in seen:
+            if seen[key]["modality"] != r["modality"]:
+                seen[key]["modality"] = "both"
+            continue
+        seen[key] = r
+        out.append(r)
+    return out
+
+
 def export_combined(out_dir: str | Path, *, eeg_summary_dir: str | Path | None, seeg_summary_dir: str | Path, note: str = "") -> dict:
     """Puts two finished exports together: ``<out>/eeg`` and ``<out>/seeg`` hold the two branches' folders (moved or copied there by the caller), this writes the
     merged ``labels.csv`` (a ``modality`` column; the EEG rows are ``eeg``) and ``export.json`` that lists both. Either branch may be missing (a single-branch export)."""
@@ -224,10 +242,10 @@ def export_combined(out_dir: str | Path, *, eeg_summary_dir: str | Path | None, 
         parts[branch] = json.loads((Path(d) / "export.json").read_text(encoding="utf-8"))
         with open(Path(d) / "labels.csv", encoding="utf-8-sig", newline="") as f:
             for r in csv.DictReader(f):
-                r.setdefault("modality", branch)
-                r["modality"] = r.get("modality") or branch
+                r["modality"] = norm_modality(r.get("modality")) if r.get("modality") else branch
                 r.setdefault("contacts", "")
-                rows.append(dict(r, start_s=float(r["start_s"]) if r.get("start_s") not in (None, "") else None))
+                rows.append(dict(r, start_s=float(r["start_s"]) if r.get("start_s") not in (None, "") else None, end_s=float(r["end_s"]) if r.get("end_s") not in (None, "") else None))
+    rows = merge_label_rows(rows)
     if not parts:
         raise ValueError("nothing to combine: neither branch has an export.json")
     _write_labels(out_dir / "labels.csv", rows)

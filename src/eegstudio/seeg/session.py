@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -60,6 +61,26 @@ class SeegSession:
     @property
     def cache_dir(self) -> Path:
         return self.dir / "viewer_cache"
+
+    @property
+    def labels_dir(self) -> Path:
+        """The label set of this recording: ``<work>/<id>/labels``, the same folder the EEG branch uses (the labels are the recording's, not a branch's; ``recordings.py``).
+        A session outside the ``<work>/seeg/<id>`` layout keeps its own ``labels`` folder. Labels that an earlier version wrote into ``<work>/seeg/<id>/labels`` are moved there
+        the first time they are looked for (when the shared set is still empty; otherwise they stay where they are and ``labels_not_merged.txt`` says so)."""
+        old = self.dir / "labels"
+        if self.dir.parent.name != "seeg":
+            return old
+        new = self.dir.parent.parent / self.record.id / "labels"
+        if (old / "labels.json").exists():
+            if not (new / "labels.json").exists():
+                new.mkdir(parents=True, exist_ok=True)
+                for name in ("labels.json", "audit.jsonl"):
+                    if (old / name).exists():
+                        shutil.copy2(old / name, new / name)
+                old.rename(self.dir / "labels.migrated")
+            else:
+                (self.dir / "labels_not_merged.txt").write_text(f"{old} has labels, and so has {new}: the shared set in {new} is used, these were not merged.\n", encoding="utf-8")
+        return new
 
     # ------------------------------------------------------------------ parameters
     def save_params(self) -> None:
