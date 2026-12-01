@@ -37,7 +37,7 @@ def stage_labels(result: dict | None) -> dict[str, str]:
         m = result["main"]
         h = result.get("handling") or {}
         treated = (f" · 已桥接 {h['stretches']} 段" if h.get("stretches") else "")
-        out["S2"] = f"处理后 主频带 {m['band'][0] or 0:g}–{m['band'][1]:g} Hz{' FIR' if m.get('filter', '').startswith('linear') else ''} · {result['montage']}{treated}"
+        out["S2"] = f"处理后 主频带 {m['band'][0] or 0:g}–{m['band'][1]:g} Hz{' FIR' if m.get('filter_kind') == 'fir' else ' 零相位' if m.get('filter_kind') == 'iir_zp' else ''} · {result['montage']}{treated}"
         if result.get("hfo"):
             pb = result["hfo"]["passband"]
             out["S3"] = f"HFO {pb[0]:g}–{pb[1]:g} Hz · {result['montage']}"

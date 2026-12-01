@@ -254,10 +254,12 @@ run the sEEG chain on a record: main band (+ HFO band) and the chosen reference
 | `--notch` | notch frequency (off by default; the contacts of the 5-6 data carry no line) |  |
 | `--notch-harmonics` |  |  |
 | `--hfo` | also the HFO band, stored: ripple / fast_ripple / LO-HI (Hz, custom) |  |
-| `--filter` | main band: causal Butterworth, or linear-phase FIR (delay taken out: retrospective) | iir |
-| `--stim-handling` | S2, stimulation marks: keep (only marked) or bridge (a straight line between the neighbours, before the filters) | keep |
-| `--stim-scope` | which contacts a bridged stimulation treats: those marked, + same shaft within 2, all | marked |
-| `--bad-handling` | S2, the other marks (saturation, flat, the person's own) | keep |
+| `--preset` | start from a preset of defaults (causal: IIR + causal HFO FIR; retro: linear-phase FIR + aligned HFO FIR); the options below then change single choices |  |
+| `--filter` | main band: causal Butterworth / zero-phase Butterworth (non-causal) / linear-phase FIR (non-causal); default iir |  |
+| `--hfo-filter` | HFO band: aligned FIR (non-causal) / FIR with its delay kept (causal) / zero-phase Butterworth (non-causal) / Butterworth (causal) |  |
+| `--stim-handling` | S2, stimulation marks: keep (only marked), zero, hold the last value, neighbours (shaft neighbours), linear (a straight line); default keep |  |
+| `--stim-scope` | which contacts a treated stimulation reaches: those marked, + same shaft within 2, all; default marked |  |
+| `--bad-handling` | S2, the other marks (saturation, flat, the person's own); default keep |  |
 | `--quiet` |  |  |
 
 ### `seeg-export`

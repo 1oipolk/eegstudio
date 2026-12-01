@@ -379,36 +379,79 @@ def main(argv: list[str]) -> int:
         assert ui.has("marks_stim") and "段" in ui.prop("marks_stim", "text")
         assert seeg.marksNeedAids is False
 
-    @step("S2 card: the chips set the handling, the scope row appears with 'bridge', the sentence says what will happen")
+    @step("the presets: causal at the start; 'non-causal' changes the filters and says so; a hand-made change leaves both; 'causal' brings the defaults back")
+    def _():
+        assert seeg.params["preset"] == "causal" and seeg.params["causalOverall"] is True
+        assert "整体因果" in ui.prop("causalOverall", "text") and ui.prop("preset_causal", "checked") is True
+        base = (seeg.params["mainFilter"], seeg.params["hfoFilter"], seeg.params["lowpass"])
+        ui.click("preset_retro")
+        assert seeg.params["preset"] == "retro" and seeg.params["mainFilter"] == "fir" and seeg.params["hfoFilter"] == "fir", seeg.params
+        assert ui.prop("preset_retro", "checked") is True and ui.prop("preset_causal", "checked") is False
+        assert "含非因果" in ui.prop("causalOverall", "text") and "回顾" in ui.prop("presetText", "text")
+        assert [it["kind"] for it in seeg.causalityItems if it["part"] == "主频带滤波"] == ["noncausal"]
+        assert ui.has("causal_0") and "线性相位 FIR" in ui.prop("causal_0", "text")
+        ui.click("mainIirZp")  # one change by hand: neither preset any more
+        assert seeg.params["preset"] == "" and ui.prop("preset_retro", "checked") is False and "不是任何一套预设" in ui.prop("presetText", "text")
+        ui.click("preset_causal")
+        assert (seeg.params["mainFilter"], seeg.params["hfoFilter"], seeg.params["lowpass"]) == base and seeg.params["preset"] == "causal"
+        assert "已换成“因果”预设" in seeg.message
+
+    @step("S2 card: five methods for each kind, the reach row appears with any method, the sentence says what will happen, the causality list follows")
     def _():
         assert not ui.visible_on_screen(ui.item("scopeNear")) or ui.item("scopeNear").parentItem().property("visible") is False
         txt0 = ui.prop("handlingText", "text")
         assert "不改信号" in txt0, txt0
-        ui.click("stimBridge")
-        assert seeg.params["stimHandling"] == "bridge"
-        assert ui.visible_on_screen(ui.item("scopeNear"))
+        for m in ("keep", "zero", "hold", "neighbours", "linear"):
+            assert ui.has(f"stim_{m}") and ui.has(f"bad_{m}"), m
+        ui.click("stim_zero")
+        assert seeg.params["stimHandling"] == "zero" and ui.visible_on_screen(ui.item("scopeNear"))
+        assert "置零" in ui.prop("handlingText", "text") and ui.prop("stim_zero", "checked") is True and ui.prop("stim_keep", "checked") is False
+        kinds = {it["part"]: it["kind"] for it in seeg.causalityItems}
+        assert kinds["电刺激段：置零"] == "range" and "含非因果" in ui.prop("causalOverall", "text")
+        ui.click("stim_hold")
+        ui.click("stim_neighbours")
+        assert seeg.params["stimHandling"] == "neighbours" and "邻点插值" in ui.prop("handlingText", "text")
+        ui.click("stim_linear")
+        assert seeg.params["stimHandling"] == "linear" and {it["part"]: it["kind"] for it in seeg.causalityItems}["电刺激段：线性插值"] == "noncausal"
         ui.click("scopeNear")
         assert seeg.params["stimScope"] == "near2"
-        ui.click("badBridge")
-        assert seeg.params["badHandling"] == "bridge"
+        ui.click("bad_hold")
+        assert seeg.params["badHandling"] == "hold"
+        ui.click("bad_linear")
+        assert seeg.params["badHandling"] == "linear"
         txt = ui.prop("handlingText", "text")
-        assert "替换成两端之间的直线" in txt, txt
+        assert "线性插值" in txt and "段" in txt, txt
+        ui.click("stim_keep")
+        assert seeg.params["stimHandling"] == "keep" and not ui.visible_on_screen(ui.item("scopeNear"))
+        ui.click("stim_linear")
         ui.click("scopeMarked")
         assert seeg.params["stimScope"] == "marked"
         return txt
 
-    @step("the main band's filter chips: FIR and IIR, and an impossible combination is refused with the reason")
+    @step("the main band's filter chips: causal IIR, zero-phase IIR and FIR carry their tag; an impossible combination is refused with the reason")
     def _():
+        assert "非因果" in ui.prop("mainFir", "text") and "非因果" in ui.prop("mainIirZp", "text") and ui.prop("mainIir", "text").endswith("因果") and "非因果" not in ui.prop("mainIir", "text")
         ui.click("mainFir")
-        assert seeg.params["mainFilter"] == "fir"
+        assert seeg.params["mainFilter"] == "fir" and "FIR（非因果）" in ui.prop("mainFilterText", "text")
         ui.item("lpField").setProperty("text", "240")
         seeg.setParam("lowpass", 240.0)
         assert "折叠" in seeg.message and seeg.params["lowpass"] == 120.0, (seeg.message, seeg.params["lowpass"])
+        ui.click("mainIirZp")
+        assert seeg.params["mainFilter"] == "iir_zp" and "零相位" in ui.prop("mainFilterText", "text")
         ui.click("mainIir")
-        assert seeg.params["mainFilter"] == "iir"
+        assert seeg.params["mainFilter"] == "iir" and "只用过去" in ui.prop("mainFilterText", "text")
         ui.click("mainFir")
 
-    @step("processing with bridge + FIR runs from the button; the result is fresh and says what was bridged")
+    @step("the Laplacian reference: the chip gives a row per inner contact; the manual buttons say it cannot be edited")
+    def _():
+        ui.click("refLaplacian")
+        assert seeg.params["montageKind"] == "laplacian" and len(seeg.montageRows) == 9 and "A'1" not in seeg.montageRows and "A'2" in seeg.montageRows, seeg.montageRows
+        assert any("A'1" in d for d in seeg.montageDropped)
+        assert "Laplacian" in seeg.params["montageLabel"]
+        ui.click("refBipolar")
+        assert seeg.params["montageKind"] == "bipolar"
+
+    @step("processing with linear interpolation + FIR runs from the button; the result is fresh, says what was done and that it is not causal")
     def _():
         seeg.setParam("outFs", 250.0)
         seeg.setParam("lowpass", 90.0)
@@ -417,7 +460,8 @@ def main(argv: list[str]) -> int:
         pump(app, 200)
         assert seeg.resultName == "最新" and "失败" not in seeg.message, seeg.message
         info = seeg.session.result_info()
-        assert info["main"]["causal"] is False and info["handling"]["stretches"] >= 3 and info["handling"]["stim"] == "bridge"
+        assert info["main"]["causal"] is False and info["handling"]["stretches"] >= 3 and info["handling"]["stim"] == "linear" and info["causal_overall"] is False
+        assert "含非因果部分" in seeg.resultSummary and info["causality"]["items"][0]["kind"] == "noncausal"
         ui.shot("04_prep_after_run")
         return seeg.resultSummary
 
@@ -555,6 +599,11 @@ def main(argv: list[str]) -> int:
         assert seeg.params["hfoOn"] is True
         ui.click("hfo_fast_ripple")
         assert seeg.params["hfoPreset"] == "fast_ripple"
+        assert "因果" in ui.prop("hfoFilter_fir_causal", "text") and "非因果" in ui.prop("hfoFilter_fir", "text") and "非因果" in ui.prop("hfoFilter_iir_zp", "text")
+        for f in ("fir", "iir", "iir_zp", "fir_causal"):
+            ui.click(f"hfoFilter_{f}")
+            assert seeg.params["hfoFilter"] == f and ui.prop("hfoFilterText", "text").endswith("对照（Bénar 2010）。")
+        ui.click("hfoFilter_iir")
         seeg.setParam("outFs", 500.0)
         seeg.setParam("lowpass", 120.0)
         ui.click("mainIir")
@@ -569,8 +618,34 @@ def main(argv: list[str]) -> int:
         ui.click("stageA_S3")
         assert backend.paneKeys[0] == "S3"
         ui.click("stageA_S0")
+        assert seeg.session.result_info()["hfo"]["filter"] == "iir" and seeg.session.result_info()["hfo"]["causal"] is True and "因果 IIR" in seeg.resultSummary
 
-    @step("the export page: type the folder, choose EDF+, click export: the files are there and say what was bridged")
+    @step("zero + Laplacian + HFO with a lagging filter from the buttons: the zeroed stretch is exactly 0 in the stored result and the contact is not in the neighbours' rows then")
+    def _():
+        ui.item("pages").setProperty("currentIndex", 1)
+        pump(app, 150)
+        ui.click("refLaplacian")
+        ui.click("stim_zero")
+        ui.click("bad_hold")
+        ui.click("mainIir")
+        ui.click("hfoFilter_fir_causal")
+        ui.click("runButton")
+        assert wait(app, lambda: seeg.busy == "", 240), seeg.message
+        assert seeg.resultName == "最新" and "失败" not in seeg.message, seeg.message
+        info = seeg.session.result_info()
+        assert info["handling"]["by_method"].get("zero", 0) >= 1 and info["montage"].startswith("Laplacian") and info["hfo"]["lag_s"] > 0.05
+        fs = info["main"]["fs"]
+        main = np.load(seeg.session.result_dir / "main.npy", mmap_mode="r")
+        row = info["rows"].index("A'2")  # the contact that was stimulated and saturated at 21-24 s of the first record
+        assert np.all(np.asarray(main[row, int(21.5 * fs):int(23.5 * fs)]) == 0.0), "not zero"
+        row3 = info["rows"].index("A'3")  # its neighbour's row needs A'2 (Laplacian) and is zero there too
+        assert np.all(np.asarray(main[row3, int(21.5 * fs):int(23.5 * fs)]) == 0.0)
+        assert np.abs(np.asarray(main[row, int(5 * fs):int(15 * fs)])).max() > 1  # and not zero elsewhere
+        del main
+        ui.shot("04b_zero_laplacian")
+        return seeg.resultSummary
+
+    @step("the export page: type the folder, choose EDF+, click export: the files are there and say what was done")
     def _():
         out = scratch / "exported"
         ui.item("pages").setProperty("currentIndex", 3)
@@ -587,9 +662,9 @@ def main(argv: list[str]) -> int:
         names = sorted(p.name for p in out.glob("*"))
         assert f"{ids[0]}.edf" in names and f"{ids[0]}_hfo.edf" in names and f"{ids[0]}_masks.tsv" in names and "export.json" in names, names
         masks = (out / f"{ids[0]}_masks.tsv").read_text(encoding="utf-8").splitlines()
-        assert masks[0].split("\t")[-1] == "treatment" and any(l.endswith("\tbridged") for l in masks[1:]), masks[:4]
+        assert masks[0].split("\t")[-1] == "treatment" and any(l.endswith("\tzero") for l in masks[1:]), masks[:4]
         j = json.loads((out / "export.json").read_text(encoding="utf-8"))
-        assert j["records"][0]["handling"]["stim"] == "bridge"
+        assert j["records"][0]["handling"]["stim"] == "zero" and j["records"][0]["causal"]["overall"] is False and j["records"][0]["causality"]["items"]
 
     @step("the export page and the records page still show after all this (no errors)")
     def _():

@@ -8,6 +8,10 @@ could sit anywhere; the quality aids and the removal of contacts work on electro
   (``groups``: contact -> group name) replaces the scope; a group with one contact has no reference and gives no row.
 * ``bipolar``  ``contact n - contact n+1`` of every shaft (rows named ``A'1-A'2``); a manual list of pairs (``pairs``) replaces the adjacent ones. A pair with
   a removed contact gives no row; a contact with no neighbour has none.
+* ``laplacian``  a contact minus the mean of its two neighbours on the shaft, ``x[n] - (x[n-1] + x[n+1]) / 2`` (rows named like the contact). Both neighbours must be
+  there (numbers n-1 and n+1, neither removed: a removed contact leaves a gap that is not bridged), so the two end contacts of a shaft and the contacts next to a removed one
+  have no row. A local reference: it keeps what the contact sees that its neighbours do not. Li 2018 found the cross-channel correlation 0.31 (monopolar) -> 0.06 (Laplacian) but
+  states that its data support no conclusion about epileptic activity. Not editable by hand (the neighbours are the shaft's geometry).
 * ``monopolar``  the contacts as recorded (the recording reference of the system, which is not known for these files).
 
 No literature found says which of these is better for seizure detection or HFO (``docs/p23_seeg_survey.md`` section 2); the default is the person's choice.
@@ -20,7 +24,7 @@ import numpy as np
 
 from .shafts import Shaft, adjacent_pairs, pair_name, shaft_of
 
-KINDS = ("monopolar", "average", "bipolar")
+KINDS = ("monopolar", "average", "bipolar", "laplacian")
 SCOPES = ("global", "shaft")
 
 
@@ -47,6 +51,8 @@ class MontageSpec:
     def label(self) -> str:
         if self.kind == "monopolar":
             return "单极（原样）"
+        if self.kind == "laplacian":
+            return "Laplacian：触点减同轴两邻点的平均"
         if self.kind == "average":
             return "平均：" + ("手动分组" if self.groups else "全部触点" if self.scope == "global" else "同轴")
         return "双极：" + ("手动配对" if self.pairs is not None else "同轴相邻")
@@ -59,9 +65,26 @@ class Montage:
     inputs: list[str]  # the input contacts (kept ones, in record order)
     dropped: list[str] = field(default_factory=list)  # what gave no row, and why (text)
     groups: dict[str, list[str]] = field(default_factory=dict)  # average: group -> members (those that were used)
+    kind: str = ""
+    member_rows: dict[str, list[int]] = field(default_factory=dict)  # average: group -> indices of its members among the inputs (rows are in this order)
 
-    def apply(self, x: np.ndarray) -> np.ndarray:
-        return self.matrix @ x
+    def apply(self, x: np.ndarray, treated: np.ndarray | None = None) -> np.ndarray:
+        """``x``: (inputs, samples). ``treated`` (bool, same shape): moments at which an input contact is zeroed (S2 ``zero``): a row that needs such a contact is 0 there, and an
+        average does not contain it (the mean is over the contacts that are there; a contact with nothing to be averaged against is 0)."""
+        if treated is None or not treated.any():
+            return self.matrix @ x
+        if self.kind == "average":
+            out = np.empty((len(self.names), x.shape[1]))
+            r = 0
+            for idx in self.member_rows.values():
+                ok = (~treated[idx]).astype(float)
+                mean = (x[idx] * ok).sum(axis=0) / np.maximum(ok.sum(axis=0), 1.0)
+                out[r:r + len(idx)] = (x[idx] - mean) * ok
+                r += len(idx)
+            return out
+        y = self.matrix @ x
+        y[((np.abs(self.matrix) > 0).astype(float) @ treated.astype(float)) > 0] = 0.0
+        return y
 
 
 def build(spec: MontageSpec, contacts: list[str], shafts: list[Shaft], left_out: set[str] | frozenset[str] = frozenset()) -> Montage:
@@ -72,7 +95,20 @@ def build(spec: MontageSpec, contacts: list[str], shafts: list[Shaft], left_out:
     n = len(inputs)
     dropped = [f"{c}（已去掉的触点）" for c in contacts if c in left]
     if spec.kind == "monopolar":
-        return Montage(list(inputs), np.eye(n), inputs, dropped)
+        return Montage(list(inputs), np.eye(n), inputs, dropped, kind="monopolar")
+    if spec.kind == "laplacian":
+        around = laplacian_neighbours(shafts, left)
+        rows, names = [], []
+        for c in inputs:
+            if c not in around:
+                dropped.append(f"{c}（没有两个邻点）")
+                continue
+            a, b = around[c]
+            r = np.zeros(n)
+            r[at[c]], r[at[a]], r[at[b]] = 1.0, -0.5, -0.5
+            rows.append(r)
+            names.append(c)
+        return Montage(names, np.array(rows).reshape(len(rows), n), inputs, dropped, kind="laplacian")
     if spec.kind == "bipolar":
         pairs = [tuple(p) for p in spec.pairs] if spec.pairs is not None else adjacent_pairs(shafts, left)
         rows, names = [], []
@@ -89,7 +125,7 @@ def build(spec: MontageSpec, contacts: list[str], shafts: list[Shaft], left_out:
             names.append(pair_name(a, b))
         used = {c for p in pairs for c in p}
         dropped += [f"{c}（没有邻点，不成对）" for c in inputs if c not in used and spec.pairs is None]
-        return Montage(names, np.array(rows).reshape(len(rows), n), inputs, dropped)
+        return Montage(names, np.array(rows).reshape(len(rows), n), inputs, dropped, kind="bipolar")
     # average
     groups: dict[str, list[str]] = {}
     for c in inputs:
@@ -112,7 +148,28 @@ def build(spec: MontageSpec, contacts: list[str], shafts: list[Shaft], left_out:
             r[at[c]] += 1.0
             rows.append(r)
             names.append(c)
-    return Montage(names, np.array(rows).reshape(len(rows), n), inputs, dropped, used)
+    return Montage(names, np.array(rows).reshape(len(rows), n), inputs, dropped, used, "average", {g: [at[m] for m in members] for g, members in used.items()})
+
+
+def laplacian_neighbours(shafts: list[Shaft], left_out: set[str] | frozenset[str] = frozenset()) -> dict[str, tuple[str, str]]:
+    """contact -> (contact n-1, contact n+1) of the same shaft, for the contacts that have both (neither removed)."""
+    out = {}
+    for s in shafts:
+        have = {k: n for k, n in zip(s.numbers, s.contacts) if n not in left_out}
+        for k, c in have.items():
+            if k - 1 in have and k + 1 in have:
+                out[c] = (have[k - 1], have[k + 1])
+    return out
+
+
+def neighbours_of(shafts: list[Shaft], contact: str) -> list[str]:
+    """The contacts with the numbers n-1 and n+1 on the shaft of ``contact`` (whichever exist), removed or not."""
+    for s in shafts:
+        if contact in s.contacts:
+            k = s.numbers[s.contacts.index(contact)]
+            by = dict(zip(s.numbers, s.contacts))
+            return [by[j] for j in (k - 1, k + 1) if j in by]
+    return []
 
 
 # ---------------------------------------------------------------------------------------------------- manual editing (the window's point-and-click)

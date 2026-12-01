@@ -5,11 +5,11 @@ import sys
 from pathlib import Path
 
 from .montage import MontageSpec
-from .process import ProcessParams
+from .process import ProcessParams, apply_preset
 from .record import SeegRecord, list_records
 from .session import DecisionError, SeegSession
 
-MONTAGES = {"monopolar": MontageSpec("monopolar"), "bipolar": MontageSpec("bipolar"), "average-shaft": MontageSpec("average", "shaft"),
+MONTAGES = {"laplacian": MontageSpec("laplacian"), "monopolar": MontageSpec("monopolar"), "bipolar": MontageSpec("bipolar"), "average-shaft": MontageSpec("average", "shaft"),
             "average-global": MontageSpec("average", "global")}
 
 
@@ -57,8 +57,13 @@ def cmd_remove(a) -> int:
 
 def cmd_process(a) -> int:
     ses = open_session(a.record, a.work, a.operator)
-    p = ProcessParams(highpass_hz=a.highpass, notch_hz=a.notch, notch_harmonics=a.notch_harmonics, lowpass_hz=a.lowpass, out_fs=a.out_fs, montage=MONTAGES[a.montage],
-                      main_filter=a.filter, stim_handling=a.stim_handling, stim_scope=a.stim_scope, bad_handling=a.bad_handling)
+    p = ProcessParams(montage=MONTAGES[a.montage])
+    if a.preset:  # the preset's filters, band, sampling and S2 choices; the options given explicitly win over it
+        p = apply_preset(p, a.preset)
+    p.highpass_hz, p.lowpass_hz, p.out_fs, p.notch_hz, p.notch_harmonics = a.highpass, a.lowpass, a.out_fs, a.notch, a.notch_harmonics
+    for key, val in (("main_filter", a.filter), ("hfo_filter", a.hfo_filter), ("stim_handling", a.stim_handling), ("stim_scope", a.stim_scope), ("bad_handling", a.bad_handling)):
+        if val:
+            setattr(p, key, val)
     if a.hfo:
         p.hfo_enabled = True
         if a.hfo in ("ripple", "fast_ripple"):
@@ -162,10 +167,12 @@ def add_parsers(sub) -> None:
     pr.add_argument("--notch", type=float, default=None, help="notch frequency (off by default; the contacts of the 5-6 data carry no line)")
     pr.add_argument("--notch-harmonics", action="store_true")
     pr.add_argument("--hfo", help="also the HFO band, stored: ripple | fast_ripple | LO-HI (Hz, custom)")
-    pr.add_argument("--filter", choices=["iir", "fir"], default="iir", help="main band: causal Butterworth, or linear-phase FIR (delay taken out: retrospective)")
-    pr.add_argument("--stim-handling", choices=["keep", "bridge"], default="keep", help="S2, stimulation marks: keep (only marked) or bridge (a straight line between the neighbours, before the filters)")
-    pr.add_argument("--stim-scope", choices=["marked", "near2", "all"], default="marked", help="which contacts a bridged stimulation treats: those marked, + same shaft within 2, all")
-    pr.add_argument("--bad-handling", choices=["keep", "bridge"], default="keep", help="S2, the other marks (saturation, flat, the person's own)")
+    pr.add_argument("--preset", choices=["causal", "retro"], help="start from a preset of defaults (causal: IIR + causal HFO FIR; retro: linear-phase FIR + aligned HFO FIR); the options below then change single choices")
+    pr.add_argument("--filter", choices=["iir", "iir_zp", "fir"], help="main band: causal Butterworth | zero-phase Butterworth (non-causal) | linear-phase FIR (non-causal); default iir")
+    pr.add_argument("--hfo-filter", choices=["fir", "fir_causal", "iir_zp", "iir"], help="HFO band: aligned FIR (non-causal) | FIR with its delay kept (causal) | zero-phase Butterworth (non-causal) | Butterworth (causal)")
+    pr.add_argument("--stim-handling", choices=["keep", "zero", "hold", "neighbours", "linear"], help="S2, stimulation marks: keep (only marked), zero, hold the last value, neighbours (shaft neighbours), linear (a straight line); default keep")
+    pr.add_argument("--stim-scope", choices=["marked", "near2", "all"], help="which contacts a treated stimulation reaches: those marked, + same shaft within 2, all; default marked")
+    pr.add_argument("--bad-handling", choices=["keep", "zero", "hold", "neighbours", "linear"], help="S2, the other marks (saturation, flat, the person's own); default keep")
     pr.add_argument("--quiet", action="store_true")
     pr.set_defaults(fn=cmd_process)
     ex = sub.add_parser("seeg-export", help="export processed sEEG records (EDF+ / NPZ) with labels, stimulation marks and masks; --eeg-export merges an EEG export folder")

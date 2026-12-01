@@ -12,8 +12,20 @@
 The numbers of ``saturation`` / ``flat`` are the rules of the quality aids (``seeg.quality``, one streaming pass), the thresholds are an engineering choice (there is no
 sEEG literature for them): the person looks at every mark in the viewer and may dismiss it.
 
-**S2 handling** (``handled_intervals``): per kind of mark the person chooses ``keep`` (nothing changes, the marks go to the export) or ``bridge`` (the raw samples of the
-stretch are replaced by the straight line between the samples next to it, before any filter: no step enters the filters and no saturated sample drives them).
+**S2 handling** (``handled_intervals``): per kind of mark the person chooses what is done with those stretches (``HANDLING``):
+
+* ``keep``        nothing changes (the marks go to the export);
+* ``zero``        the output of the stretch is exactly 0 and the contact leaves the reference for that time (an average does not contain it, a bipolar pair / a Laplacian row that
+                  needs it is 0). Before the filters the raw stretch is held at its last good value, so no step and no saturated sample drives them;
+* ``hold``        the raw stretch is replaced by the last good value (sample and hold), before the filters;
+* ``neighbours``  the raw stretch is replaced by the mean of the neighbouring contacts of the shaft (numbers n-1, n+1; those that are themselves marked at that moment are left out; none
+                  left: hold), at the same moments, shifted so that it continues the contact's own level just before the stretch (the contacts have different offsets);
+* ``linear``      the raw stretch is replaced by the straight line between the samples next to it (before the filters).
+
+**Causality** (``CAUSALITY``): ``keep`` is causal. ``zero``, ``hold`` and ``neighbours`` take their values from the past (or from the same moment of other contacts) only, but WHICH
+stretches are treated was decided with hindsight (a flat stretch is known to be flat only after a second, a saturation run is merged over 0.25 s, a stimulation window starts 1 s
+before its log mark): ``range`` = the values are causal, the range is not. ``linear`` uses the sample after the stretch: not causal.
+
 For a stimulation the person also chooses the *reach*: ``marked`` (the contacts with a mark), ``near2`` (+ the contacts of the same shaft within two positions of a
 stimulated contact), ``all`` (every contact). Measured on the development records (``spikes/seeg_stim_reach.py``): the stimulated pair saturates in ~95 % of the
 stimulations, contacts within two positions on the shaft have >3x the usual standard deviation in 15-50 % of them (without saturation), other shafts are mostly
@@ -36,9 +48,13 @@ FLAT_MIN_S = 1.0
 STIM_MARGIN = (1.0, 5.0)  # seconds before the start / after the end of a stimulation that belong to it
 STIM_OPEN = 10.0  # a stimulation with only one of its two marks: this long from (to) the mark
 KINDS = ("saturation", "flat")
-STIM_HANDLING = ("keep", "bridge")
+HANDLING = ("keep", "zero", "hold", "neighbours", "linear")
+STIM_HANDLING = BAD_HANDLING = HANDLING
+LEGACY_HANDLING = {"bridge": "linear"}  # (the first version called the straight line a bridge)
 STIM_SCOPE = ("marked", "near2", "all")
-BAD_HANDLING = ("keep", "bridge")
+CAUSALITY = {"keep": "causal", "zero": "range", "hold": "range", "neighbours": "range", "linear": "noncausal"}
+HANDLING_TEXT = {"keep": "保留", "zero": "置零", "hold": "保持上一个值", "neighbours": "邻点插值", "linear": "线性插值"}
+HOLD_S = 0.05  # the level before a stretch (neighbours method): the median of this many seconds
 
 
 # ------------------------------------------------------------------------------------------------ runs (numbers)
@@ -161,67 +177,113 @@ def counts(marks: list[dict]) -> dict:
 
 
 # ------------------------------------------------------------------------------------------------ S2: what is treated
-def handled_intervals(record: SeegRecord, marks: list[dict], *, stim: str = "keep", scope: str = "marked", bad: str = "keep") -> dict[str, list[tuple[int, int]]]:
-    """{contact: [(start sample, stop sample), ...]} to be treated under the chosen handling (disjoint, sorted). Empty when everything is ``keep``."""
-    if stim not in STIM_HANDLING or scope not in STIM_SCOPE or bad not in BAD_HANDLING:
+Intervals = dict  # contact -> [(start sample, stop sample, method)], disjoint and sorted
+
+
+def _samples(items: list[tuple[float, float]], fs: float, n: int) -> list[tuple[int, int]]:
+    out: list[list[int]] = []
+    for a, b in union(items):
+        sa, sb = max(int(np.floor(a * fs)), 0), min(int(np.ceil(b * fs)), n)
+        if sb > sa:
+            if out and sa <= out[-1][1]:
+                out[-1][1] = max(out[-1][1], sb)
+            else:
+                out.append([sa, sb])
+    return [(a, b) for a, b in out]
+
+
+def handled_intervals(record: SeegRecord, marks: list[dict], *, stim: str = "keep", scope: str = "marked", bad: str = "keep") -> Intervals:
+    """{contact: [(start sample, stop sample, method), ...]} to be treated under the chosen handling. Empty when everything is ``keep``. Where a stimulation stretch and another
+    mark overlap, the stimulation's method is the one used."""
+    stim, bad = LEGACY_HANDLING.get(stim, stim), LEGACY_HANDLING.get(bad, bad)
+    if stim not in HANDLING or scope not in STIM_SCOPE or bad not in HANDLING:
         raise ValueError(f"unknown handling {stim!r}/{scope!r}/{bad!r}")
-    per: dict[str, list[tuple[float, float]]] = {}
+    per_stim: dict[str, list[tuple[float, float]]] = {}
+    per_bad: dict[str, list[tuple[float, float]]] = {}
     for m in marks:
         reasons = {r for r in str(m.get("reason", "")).split(";") if r}
-        take = ("stim" in reasons and stim == "bridge") or (bool(reasons - {"stim"}) and bad == "bridge")
-        if take:
-            per.setdefault(m["channel"], []).append((m["start"], m["end"]))
-    if stim == "bridge" and scope != "marked":
+        if "stim" in reasons and stim != "keep":
+            per_stim.setdefault(m["channel"], []).append((m["start"], m["end"]))
+        elif reasons - {"stim"} and bad != "keep":
+            per_bad.setdefault(m["channel"], []).append((m["start"], m["end"]))
+    if stim != "keep" and scope != "marked":
         for w in stim_windows(record):  # (contacts the person removed are not in the chain: their intervals are never used)
             pos = [parse_contact(c) for c in w["contacts"] if parse_contact(c)]
             for c in record.contacts:
                 p = parse_contact(c)
                 near = p is not None and any(p[0] == q[0] and abs(p[1] - q[1]) <= 2 for q in pos)
                 if scope == "all" or near:
-                    per.setdefault(c, []).append((w["start"], w["end"]))
+                    per_stim.setdefault(c, []).append((w["start"], w["end"]))
     fs, n = record.fs, record.samples
-    out = {}
-    for c, items in per.items():
-        segs = []
-        for a, b in union(items):
-            sa, sb = max(int(np.floor(a * fs)), 0), min(int(np.ceil(b * fs)), n)
-            if sb > sa:
-                segs.append((sa, sb))
-        merged: list[list[int]] = []
-        for sa, sb in segs:
-            if merged and sa <= merged[-1][1]:
-                merged[-1][1] = max(merged[-1][1], sb)
-            else:
-                merged.append([sa, sb])
-        if merged:
-            out[c] = [(a, b) for a, b in merged]
+    out: Intervals = {}
+    for c in set(per_stim) | set(per_bad):
+        st = _samples(per_stim.get(c, []), fs, n)
+        cuts = [(float(a), float(b)) for a, b in st]
+        rows = [(a, b, stim) for a, b in st]
+        for a, b in _samples(per_bad.get(c, []), fs, n):
+            rows += [(int(x), int(y), bad) for x, y in subtract(a, b, cuts)]
+        rows.sort()
+        if rows:
+            out[c] = rows
     return out
 
 
-def intervals_signature(intervals: dict[str, list[tuple[int, int]]]) -> str:
+def intervals_signature(intervals: Intervals) -> str:
     if not intervals:
         return ""
     return hashlib.sha1(json.dumps(sorted((c, v) for c, v in intervals.items())).encode()).hexdigest()[:12]
 
 
-def bridge_chunk(record: SeegRecord, x: np.ndarray, a: int, names: list[str], intervals: dict[str, list[tuple[int, int]]]) -> int:
-    """Replace, in ``x`` (rows = ``names``, uV, samples ``a`` ...), the treated stretches by the straight line between the samples next to them (read from the record: the
-    neighbours may lie outside the chunk). The stretch at the start (end) of the record is held at the value of its only neighbour. Returns the number of stretches."""
+def zero_intervals(intervals: Intervals) -> dict[str, list[tuple[int, int]]]:
+    """The stretches whose OUTPUT is set to 0 (method ``zero``)."""
+    return {c: [(s, e) for s, e, m in v if m == "zero"] for c, v in intervals.items() if any(m == "zero" for _, _, m in v)}
+
+
+def treat_chunk(record: SeegRecord, x: np.ndarray, a: int, names: list[str], intervals: Intervals, shafts=None) -> int:
+    """Change, in ``x`` (rows = ``names``, uV, samples ``a`` ...), the treated stretches before any filter, by their method (see the module's description). The samples next to a
+    stretch are read from the record (they may lie outside the chunk). Returns the number of stretches treated."""
+    from .montage import neighbours_of
     n, b = record.samples, a + x.shape[1]
+    src = x.copy()  # (the neighbours' values as they were, not as they are after their own treatment)
+    row_of = {c: i for i, c in enumerate(names)}
+    marked = np.zeros(x.shape, bool)  # every treated moment of every contact: a neighbour that is treated then is not used
+    for c, items in intervals.items():
+        i = row_of.get(c)
+        for s, e, _ in items:
+            if i is not None and e > a and s < b:
+                marked[i, max(s, a) - a:min(e, b) - a] = True
+    hold_n = max(int(round(HOLD_S * record.fs)), 1)
     done = 0
     for row, c in enumerate(names):
-        for s, e in intervals.get(c, ()):
-            if e <= a or s >= b:
+        for s, e, method in intervals.get(c, ()):
+            if e <= a or s >= b or method == "keep":
                 continue
-            left = float(record.read_uv(s - 1, s, [c])[0, 0]) if s > 0 else None
-            right = float(record.read_uv(e, e + 1, [c])[0, 0]) if e < n else None
-            if left is None:
-                left = right if right is not None else 0.0
-            if right is None:
-                right = left
-            i = np.arange(s, e)
-            line = left + (right - left) * (i - (s - 1)) / (e - (s - 1))
             lo, hi = max(s, a), min(e, b)
-            x[row, lo - a:hi - a] = line[lo - s:hi - s]
+            left = float(record.read_uv(s - 1, s, [c])[0, 0]) if s > 0 else None
+            if method == "linear":
+                right = float(record.read_uv(e, e + 1, [c])[0, 0]) if e < n else None
+                left = left if left is not None else (right if right is not None else 0.0)
+                right = right if right is not None else left
+                i = np.arange(s, e)
+                line = left + (right - left) * (i - (s - 1)) / (e - (s - 1))
+                x[row, lo - a:hi - a] = line[lo - s:hi - s]
+            else:
+                if left is None:  # (the stretch begins with the record: there is no past; its first neighbour, or 0)
+                    left = float(record.read_uv(e, e + 1, [c])[0, 0]) if e < n else 0.0
+                x[row, lo - a:hi - a] = left  # hold (also the base of ``zero``: the output is zeroed afterwards)
+                if method == "neighbours":
+                    near = [m for m in neighbours_of(shafts or record.shafts, c) if m in row_of]
+                    if near:
+                        nb = [row_of[m] for m in near]
+                        pre0 = max(s - hold_n, 0)
+                        if s > pre0:  # the levels just before the stretch (raw, from the record): the contact's own, and every neighbour's
+                            own = float(np.median(record.read_uv(pre0, s, [c])[0]))
+                            lev = np.median(record.read_uv(pre0, s, near), axis=1)
+                        else:  # (the stretch begins with the record: the levels of the first samples of the chunk)
+                            own, lev = float(left), np.median(src[nb, :hold_n], axis=1)
+                        vals = src[nb, lo - a:hi - a] - lev[:, None]
+                        ok = ~marked[nb, lo - a:hi - a]
+                        cnt = ok.sum(axis=0)
+                        x[row, lo - a:hi - a] = np.where(cnt > 0, (vals * ok).sum(axis=0) / np.maximum(cnt, 1) + own, left)
             done += 1
     return done

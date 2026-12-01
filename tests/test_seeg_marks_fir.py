@@ -108,22 +108,22 @@ def test_handled_intervals_follow_the_choices_and_the_reach(tmp_path):
     from eegstudio.seeg.quality import Quality
     marks = mk.auto_marks(rec, Quality(tmp_path / "q"))
     assert mk.handled_intervals(rec, marks) == {}  # everything 'keep': nothing is touched
-    only_bad = mk.handled_intervals(rec, marks, bad="bridge")
-    assert set(only_bad) == {"B'1", "H'2"} and only_bad["B'1"] == [(40000, 43000)]
-    st = mk.handled_intervals(rec, marks, stim="bridge")
-    assert set(st) == {"A'2", "A'3"} and st["A'2"] == [(19000, 30000)]
-    near = mk.handled_intervals(rec, marks, stim="bridge", scope="near2")
+    only_bad = mk.handled_intervals(rec, marks, bad="linear")
+    assert set(only_bad) == {"B'1", "H'2"} and only_bad["B'1"] == [(40000, 43000, "linear")]
+    st = mk.handled_intervals(rec, marks, stim="linear")
+    assert set(st) == {"A'2", "A'3"} and st["A'2"] == [(19000, 30000, "linear")]
+    near = mk.handled_intervals(rec, marks, stim="linear", scope="near2")
     assert set(near) == {"A'1", "A'2", "A'3", "A'4", "A'5"}  # +-2 positions of the pair on shaft A (A'6 is 3 away from A'3)
-    allc = mk.handled_intervals(rec, marks, stim="bridge", scope="all")
-    assert set(allc) == set(NAMES) and allc["H'4"] == [(19000, 30000)]
+    allc = mk.handled_intervals(rec, marks, stim="linear", scope="all")
+    assert set(allc) == set(NAMES) and allc["H'4"] == [(19000, 30000, "linear")]
     with pytest.raises(ValueError):
-        mk.handled_intervals(rec, marks, stim="zero")
+        mk.handled_intervals(rec, marks, stim="smooth")
     assert mk.intervals_signature({}) == "" and mk.intervals_signature(near) != mk.intervals_signature(st)
 
 
 def test_bridging_replaces_the_stretch_by_a_line_and_leaves_the_rest_bit_identical(tmp_path):
     rec = make(tmp_path, rail=[("B'1", 40, 43)])
-    iv = {"B'1": [(40000, 43000)]}
+    iv = {"B'1": [(40000, 43000, "linear")]}
     p = pr.ProcessParams(highpass_hz=0.5, lowpass_hz=100.0, out_fs=250.0, montage=pr.MontageSpec("monopolar"))
     kept = rec.contacts
     plain = pr.process_record(rec, p, set(), tmp_path / "r_plain", chunk_s=7.0)
@@ -139,13 +139,13 @@ def test_bridging_replaces_the_stretch_by_a_line_and_leaves_the_rest_bit_identic
     x = rec.read_uv(0, rec.samples, ["B'1"])[0].astype(np.float64)
     xb = x.copy()
     chunk = np.array([xb])
-    mk.bridge_chunk(rec, chunk, 0, ["B'1"], iv)
+    mk.treat_chunk(rec, chunk, 0, ["B'1"], iv)
     left, right = x[39999], x[43000]
     np.testing.assert_allclose(chunk[0, 40000:43000], np.linspace(left, right, 3002)[1:-1], atol=1e-9)
     np.testing.assert_array_equal(chunk[0, :40000], x[:40000])
     # a stretch that straddles chunks gives the same as one chunk
     ch1 = np.array([x[30000:50000].copy()])
-    mk.bridge_chunk(rec, ch1, 30000, ["B'1"], iv)
+    mk.treat_chunk(rec, ch1, 30000, ["B'1"], iv)
     np.testing.assert_allclose(ch1[0], chunk[0, 30000:50000])
     del a, b
     gc.collect()
@@ -155,7 +155,7 @@ def test_bridge_at_the_ends_of_the_record_holds_the_neighbour(tmp_path):
     rec = make(tmp_path, seconds=20)
     x = rec.read_uv(0, rec.samples, ["A'1"]).astype(np.float64)
     y = x.copy()
-    mk.bridge_chunk(rec, y, 0, ["A'1"], {"A'1": [(0, 500), (19500, 20000)]})
+    mk.treat_chunk(rec, y, 0, ["A'1"], {"A'1": [(0, 500, "linear"), (19500, 20000, "linear")]})
     assert np.all(y[0, :500] == x[0, 500]) and np.all(y[0, 19500:] == x[0, 19499])
 
 
@@ -169,7 +169,7 @@ def test_session_marks_intervals_and_the_result_key(tmp_path):
     ses.save_overrides([QcOverride("add", "H'1", 5.0, 6.0, by="op")])
     assert ses.result_key() == key0
     p = pr.ProcessParams.from_json(ses.params.to_json())
-    p.bad_handling = "bridge"
+    p.bad_handling = "linear"
     assert ses.set_params(p) == [] and ses.result_key() != key0
     assert set(ses.intervals()) == {"B'1", "H'1"}
     k1 = ses.result_key()
@@ -279,11 +279,11 @@ def test_command_line_marks_and_the_s2_options(tmp_path, capsys):
     assert main(["seeg-marks", str(rec.path), "--work", work, "--list", "3"]) == 0
     out = capsys.readouterr().out
     assert all(any(ln.startswith(k + " ") for ln in out.splitlines()) for k in ("saturation", "flat", "stim")) and "only the stimulation" not in out
-    assert main(["seeg-process", str(rec.path), "--work", work, "--filter", "fir", "--stim-handling", "bridge", "--stim-scope", "near2", "--bad-handling", "bridge",
+    assert main(["seeg-process", str(rec.path), "--work", work, "--filter", "fir", "--stim-handling", "linear", "--stim-scope", "near2", "--bad-handling", "linear",
                  "--out-fs", "250", "--lowpass", "100", "--quiet"]) == 0
     ses = SeegSession(SeegRecord(rec.path), tmp_path / "work" / "seeg" / "REC")
     info = ses.result_info()
-    assert info["main"]["causal"] is False and info["handling"]["stim"] == "bridge" and info["handling"]["scope"] == "near2" and info["handling"]["contacts"] >= 7
+    assert info["main"]["causal"] is False and info["handling"]["stim"] == "linear" and info["handling"]["scope"] == "near2" and info["handling"]["contacts"] >= 7
     capsys.readouterr()
     assert main(["seeg-marks", str(rec.path), "--work", work]) == 0
     assert "S2 would bridge" in capsys.readouterr().out

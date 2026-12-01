@@ -115,7 +115,7 @@ def test_the_stage_labels(tmp_path):
     res = ses.run()
     lab = stage_labels(res)
     assert lab["S0"].startswith("原始") and lab["S1"].startswith("标出") and lab["S2"].startswith("处理后 主频带 0.5–120 Hz · 双极") and lab["S3"].startswith("HFO 250–490 Hz")
-    ses.set_params(pr.ProcessParams(main_filter="fir", bad_handling="bridge", highpass_hz=0.5, lowpass_hz=100.0, out_fs=250.0))
+    ses.set_params(pr.ProcessParams(main_filter="fir", bad_handling="linear", highpass_hz=0.5, lowpass_hz=100.0, out_fs=250.0))
     assert "FIR" in stage_labels(ses.run())["S2"]
 
 

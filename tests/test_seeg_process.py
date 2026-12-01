@@ -129,7 +129,7 @@ def test_hfo_branch_passes_its_band_blocks_the_rest_and_keeps_the_timing(tmp_pat
     burst = np.where((t >= 8.0) & (t < 8.2), 50 * np.sin(2 * np.pi * 150 * t), 0.0)
     base = 100 * np.sin(2 * np.pi * 30 * t) + 20 * np.sin(2 * np.pi * 400 * t) + 700.0 + burst
     rec = _record(tmp_path, lambda i: base, names=NAMES[:6])
-    p = pr.ProcessParams(montage=mt.MontageSpec("monopolar"), hfo_enabled=True, hfo_preset="ripple")
+    p = pr.ProcessParams(montage=mt.MontageSpec("monopolar"), hfo_enabled=True, hfo_filter="fir", hfo_preset="ripple")
     res = pr.process_record(rec, p, set(), tmp_path / "out", store_dtype=np.float64)
     h = np.load(tmp_path / "out" / "hfo.npy")
     assert h.shape == (6, 20000) and res["hfo"]["out_fs"] == 1000.0 and res["hfo"]["causal"] is False and res["hfo"]["taps"] % 2 == 1
@@ -140,7 +140,7 @@ def test_hfo_branch_passes_its_band_blocks_the_rest_and_keeps_the_timing(tmp_pat
     assert 40 < env[(th > 8.05) & (th < 8.15)].mean() < 60  # passband gain ~1
     quiet = h[0][(th < 7.5)]
     assert np.abs(quiet[1500:]).max() < 0.5  # 30 Hz and 400 Hz (and the DC offset) are far down: > 40 dB
-    res_fr = pr.process_record(rec, pr.ProcessParams(montage=mt.MontageSpec("monopolar"), hfo_enabled=True, hfo_preset="fast_ripple"), set(), tmp_path / "out2", store_dtype=np.float64)
+    res_fr = pr.process_record(rec, pr.ProcessParams(montage=mt.MontageSpec("monopolar"), hfo_enabled=True, hfo_filter="fir", hfo_preset="fast_ripple"), set(), tmp_path / "out2", store_dtype=np.float64)
     h2 = np.load(tmp_path / "out2" / "hfo.npy")
     rms400 = np.sqrt((h2[0][3000:17000] ** 2).mean())
     assert rms400 > 0.6 * 20 / np.sqrt(2) and res_fr["hfo"]["passband"] == [250.0, 490.0]  # the 400 Hz wave is inside the fast-ripple band (~-1.1 dB at most)
@@ -163,11 +163,11 @@ def test_hfo_chunking_and_the_end_of_the_record(tmp_path):
     rec = SeegRecord(write_seeg_record(tmp_path, "R", fs=fs, seconds=secs, signal_uv=x, names=NAMES[:6]))
     outs = {}
     for cs in (0.9, 30.0):
-        pr.process_record(rec, pr.ProcessParams(montage=mt.MontageSpec("bipolar"), hfo_enabled=True, hfo_preset="fast_ripple"), set(), tmp_path / f"h{cs}", chunk_s=cs, store_dtype=np.float64)
+        pr.process_record(rec, pr.ProcessParams(montage=mt.MontageSpec("bipolar"), hfo_enabled=True, hfo_filter="fir", hfo_preset="fast_ripple"), set(), tmp_path / f"h{cs}", chunk_s=cs, store_dtype=np.float64)
         outs[cs] = np.load(tmp_path / f"h{cs}" / "hfo.npy")
     np.testing.assert_allclose(outs[0.9], outs[30.0], atol=1e-8)
     # reference: zero-phase-like one-shot (full convolution, centred) of the same taps, offset by the first sample, then decimated
-    p = pr.ProcessParams(hfo_enabled=True, hfo_preset="fast_ripple")
+    p = pr.ProcessParams(hfo_enabled=True, hfo_filter="fir", hfo_preset="fast_ripple")
     pb, sb = pr.hfo_bands(p)
     taps = pr.design_hfo_fir(fs, pb, sb)
     xr = rec.read_uv(0, rec.samples).astype(np.float64)

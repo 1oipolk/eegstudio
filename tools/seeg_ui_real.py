@@ -113,9 +113,9 @@ def main(argv):
         def _():
             ui.item("pages").setProperty("currentIndex", 1)
             u.pump(app, 200)
-            ui.click("stimBridge")
+            ui.click("stim_linear")
             ui.click("scopeNear")
-            ui.click("badBridge")
+            ui.click("bad_linear")
             ui.click("mainFir")
             seeg.setParam("outFs", 500.0)
             t = time.time()

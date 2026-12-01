@@ -175,7 +175,8 @@ def export_records(entries: list[tuple[SeegRecord, SeegSession]], out_dir: str |
                          contacts_removed=info["left_out"], rows_without=info["dropped"], reference=info["montage"], uv_per_count=gains, gain_rule=rec.meta.get("gain_rule"),
                          parameters=info["params"], start_local=rec.start_local, result_state=ses.result_state(), seizure_status=lab["seizure_status"],
                          review_complete=lab["review_complete"], final_segments=len(lab["finals"]), unfinished_segments=lab["unfinished"],
-                         causal=dict(main=info["main"]["causal"], hfo=None if not info.get("hfo") else info["hfo"]["causal"]), handling=hd))
+                         causal=dict(main=info["main"]["causal"], hfo=None if not info.get("hfo") else info["hfo"]["causal"], overall=info.get("causal_overall")), causality=info.get("causality"),
+                         preset=info.get("preset", ""), handling=hd))
     _write_labels(out_dir / "labels.csv", rows)
     summary = dict(format="eegstudio_export_v1", branch="seeg", file_format=fmt, created=datetime.now(timezone.utc).isoformat(timespec="seconds"), operator=operator, records=done,
                    skipped=skipped, contents=dict(signals=list(signals), doctor=doctor, masks=masks, stim=stim, channels=[c for c in (channels or []) if c.strip()] or "all"),
@@ -188,10 +189,16 @@ def export_records(entries: list[tuple[SeegRecord, SeegSession]], out_dir: str |
 
 
 def _treatment(m: dict, handling: dict) -> str:
-    """What the processing did with a mark: ``bridged`` (S2 replaced it by a line, before the filters) or ``kept`` (marked only)."""
+    """What the processing did with a mark: the S2 method (``zero``, ``hold``, ``neighbours``, ``linear``) or ``kept`` (marked only). A stimulation's method wins where both apply."""
     reasons = {r for r in str(m.get("reason", "")).split(";") if r}
-    on = ("stim" in reasons and handling.get("stim") == "bridge") or (bool(reasons - {"stim"}) and handling.get("bad") == "bridge")
-    return "bridged" if on else "kept"
+    stim, bad = handling.get("stim", "keep"), handling.get("bad", "keep")
+    if "stim" in reasons and stim not in ("keep", "bridge"):
+        return stim
+    if "stim" in reasons and stim == "bridge":
+        return "linear"
+    if reasons - {"stim"} and bad != "keep":
+        return "linear" if bad == "bridge" else bad
+    return "kept"
 
 
 LABEL_COLUMNS = ["record", "modality", "source", "kind", "start_clock", "end_clock", "start_s", "end_s", "contacts", "text", "score"]

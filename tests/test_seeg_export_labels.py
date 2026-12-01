@@ -58,7 +58,7 @@ def test_events_carry_their_modality_and_may_name_contacts(tmp_path):
 # ----------------------------------------------------------------------------------------------------------------- export (M4)
 def _processed(tmp_path, rid="R1", hfo=True, montage="bipolar", **kw):
     rec, ses = make(tmp_path, rid, **kw)
-    ses.set_params(pr.ProcessParams(montage=mt.MontageSpec(montage), hfo_enabled=hfo, hfo_preset="ripple", out_fs=250.0, lowpass_hz=100.0))
+    ses.set_params(pr.ProcessParams(montage=mt.MontageSpec(montage), hfo_enabled=hfo, hfo_filter="fir", hfo_preset="ripple", out_fs=250.0, lowpass_hz=100.0))
     ses.remove(["H'4"], "x")
     ses.run()
     store = make_store(rec, ses.dir / "labels")
@@ -74,7 +74,7 @@ def test_edf_export_has_both_sets_labels_stimulation_and_masks(tmp_path):
     summary = ex.export_records([(rec, ses)], out, "edf")
     r = summary["records"][0]
     assert r["files"] == ["R1.edf", "R1_hfo.edf", "R1_masks.tsv", "R1_stim.tsv"] and r["modality"] == "seeg" and r["reference"].startswith("双极")
-    assert r["contacts_removed"] == ["H'4"] and r["uv_per_count"] == [0.390625] and r["causal"] == dict(main=True, hfo=False) and r["sets"]["main"]["fs"] == 250.0 and r["sets"]["hfo"]["fs"] == 1000.0
+    assert r["contacts_removed"] == ["H'4"] and r["uv_per_count"] == [0.390625] and r["causal"] == dict(main=True, hfo=False, overall=False) and r["sets"]["main"]["fs"] == 250.0 and r["sets"]["hfo"]["fs"] == 1000.0
     e = read_edf(out / "R1.edf")
     assert e.fs[0] == 250.0 and len(e.labels) == len(ses.result_info()["rows"]) and e.labels[0] == "EEG A'1-A'2" and e.header["patient"] == "X X X X"
     texts = [a[2] for a in e.annotations]

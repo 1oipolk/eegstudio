@@ -17,6 +17,9 @@ Rectangle {
         contentItem: Text { text: chip.text; font: chip.font; color: chip.checked ? "white" : "#243746"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
         background: Rectangle { radius: 3; color: chip.checked ? chip.accent : chip.hovered ? "#dfe8ee" : "#eef2f5"; border.color: chip.checked ? chip.accent : "#c9d3db" } }
     readonly property var p: seeg.params
+    readonly property var kindColor: ({ "causal": "#2e9b5b", "range": "#c98a00", "noncausal": "#c4552b", "note": "#8795a3" })
+    // what can be done with a marked stretch: key, text, causal or not (the tag is part of the chip: the person sees it where the choice is made)
+    readonly property var handlingModel: [["keep", "保留 · 因果"], ["zero", "置零 · 范围事后定"], ["hold", "保持上一个值 · 范围事后定"], ["neighbours", "邻点插值 · 范围事后定"], ["linear", "线性插值 · 非因果"]]
     readonly property var stateColor: ({ "没有": "#9aa7b4", "最新": "#2e9b5b", "已过期": "#e0a020" })
 
     ColumnLayout { anchors.fill: parent; spacing: 0
@@ -41,6 +44,23 @@ Rectangle {
                 Flickable { anchors.fill: parent; anchors.margins: 8; contentHeight: pcol.height; clip: true
                     ScrollBar.vertical: ScrollBar { }
                     Column { id: pcol; width: parent.width - 12; spacing: 8
+                        // ---- the start: a set of defaults, causal or not; then every choice below can be changed on its own
+                        Rectangle { width: parent.width; height: pre.height + 12; color: "white"; border.color: "#c9d3db"; radius: 3
+                            Column { id: pre; x: 8; y: 6; width: parent.width - 16; spacing: 4
+                                Lbl { font.bold: true; text: "处理方式：先选一套默认参数，再单独改" }
+                                Flow { width: parent.width; spacing: 4
+                                    Repeater { model: seeg.presetInfo
+                                        Chip { objectName: "preset_" + modelData.key; text: modelData.label + (modelData.key === "causal" ? "（只用过去）" : "（回顾性，离线）"); checked: page.p.preset === modelData.key
+                                            onClicked: seeg.setPreset(modelData.key) } } }
+                                Text { objectName: "presetText"; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#41546a"
+                                    text: page.p.preset === "" ? "现在的参数不是任何一套预设（你改过单项）。" : seeg.presetInfo[page.p.preset === "causal" ? 0 : 1].text }
+                                Text { objectName: "causalOverall"; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 12; font.bold: true; color: page.p.causalOverall ? "#2e9b5b" : "#c4552b"
+                                    text: page.p.causalOverall ? "现在的处理：整体因果" : "现在的处理：含非因果的部分（见下）" }
+                                Repeater { model: seeg.causalityItems
+                                    Row { spacing: 5
+                                        Rectangle { width: 74; height: 16; radius: 3; color: page.kindColor[modelData.kind]
+                                            Text { anchors.centerIn: parent; font.pixelSize: 9; color: "white"; text: modelData.tag } }
+                                        Text { objectName: "causal_" + index; width: pre.width - 82; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#243746"; text: modelData.part + "——" + modelData.text } } } } }
                         // ---- S1: what is marked
                         Rectangle { width: parent.width; height: s1col.height + 12; color: "white"; border.color: "#c9d3db"; radius: 3
                             Column { id: s1col; x: 8; y: 6; width: parent.width - 16; spacing: 4
@@ -61,20 +81,20 @@ Rectangle {
                                 Lbl { font.bold: true; text: "S2 处理方法（对标出的段）" }
                                 Flow { width: parent.width; spacing: 4
                                     Lbl { width: 70; height: 26; text: "电刺激段" }
-                                    Chip { objectName: "stimKeep"; text: "保留"; checked: page.p.stimHandling === "keep"; onClicked: seeg.setParam("stimHandling", "keep") }
-                                    Chip { objectName: "stimBridge"; text: "线性桥接"; checked: page.p.stimHandling === "bridge"; onClicked: seeg.setParam("stimHandling", "bridge") } }
-                                Flow { width: parent.width; spacing: 4; visible: page.p.stimHandling === "bridge"
+                                    Repeater { model: page.handlingModel
+                                        Chip { objectName: "stim_" + modelData[0]; text: modelData[1]; checked: page.p.stimHandling === modelData[0]; onClicked: seeg.setParam("stimHandling", modelData[0]) } } }
+                                Flow { width: parent.width; spacing: 4; visible: page.p.stimHandling !== "keep"
                                     Lbl { width: 70; height: 26; text: "影响范围" }
                                     Chip { objectName: "scopeMarked"; text: "已标出的触点"; checked: page.p.stimScope === "marked"; onClicked: seeg.setParam("stimScope", "marked") }
                                     Chip { objectName: "scopeNear"; text: "＋同轴 ±2"; checked: page.p.stimScope === "near2"; onClicked: seeg.setParam("stimScope", "near2") }
                                     Chip { objectName: "scopeAll"; text: "全部触点"; checked: page.p.stimScope === "all"; onClicked: seeg.setParam("stimScope", "all") } }
                                 Flow { width: parent.width; spacing: 4
                                     Lbl { width: 70; height: 26; text: "其他标出段" }
-                                    Chip { objectName: "badKeep"; text: "保留"; checked: page.p.badHandling === "keep"; onClicked: seeg.setParam("badHandling", "keep") }
-                                    Chip { objectName: "badBridge"; text: "线性桥接"; checked: page.p.badHandling === "bridge"; onClicked: seeg.setParam("badHandling", "bridge") } }
+                                    Repeater { model: page.handlingModel
+                                        Chip { objectName: "bad_" + modelData[0]; text: modelData[1]; checked: page.p.badHandling === modelData[0]; onClicked: seeg.setParam("badHandling", modelData[0]) } } }
                                 Text { objectName: "handlingText"; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; font.bold: true; color: "#243746"; text: seeg.handlingText }
                                 Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"
-                                    text: "保留：信号不变，导出的 masks 表里写着“kept”。线性桥接：这一段的原始采样换成两端之间的直线（在任何滤波之前，饱和的台阶不会进滤波器）；导出里写“bridged”。刺激的影响范围按实测：被刺激的一对约 95% 限幅；同轴 ±2 以内的触点 15–50% 幅度超过 3 倍（多半不限幅）；其他轴大多不受影响（有一条记录几乎全部触点都受影响）。" } } }
+                                    text: "保留：信号不变，导出的 masks 表里写“kept”。置零：这一段的输出恒为 0，这个触点此刻不进参考（平均里不含它，含它的双极对/Laplacian 行为 0），原始段先保持上一个值，滤波器不受饱和影响。保持上一个值：原始段换成段前最后一个好值。邻点插值：换成同轴相邻触点（同一时刻，自己也被标的邻点不用）的平均，接上本触点段前的水平；邻点都不可用就保持上一个值。线性插值：换成两端采样之间的直线（用到段后的采样）。以上都在滤波之前做；导出里写所用的方法。“范围事后定”＝取值只用过去，但哪些段要处理是事后判定的（平直要看到 1 秒才知道、限幅段合并 0.25 秒、刺激窗口含开始前 1 秒）。刺激的影响范围按实测：被刺激的一对约 95% 限幅；同轴 ±2 以内的触点 15–50% 幅度超过 3 倍（多半不限幅）；其他轴大多不受影响（有一条记录几乎全部触点都受影响）。" } } }
 
                         Rectangle { width: parent.width; height: 1; color: "#c9d3db" }
                         Lbl { font.bold: true; text: "主频带（默认 0.5–120 Hz，输出 500 Hz）" }
@@ -92,11 +112,13 @@ Rectangle {
                             Lbl { text: "Hz（要能整除记录采样率）" } }
                         Flow { width: parent.width; spacing: 4
                             Lbl { width: 70; height: 26; text: "滤波器" }
-                            Chip { objectName: "mainIir"; text: "因果 IIR"; checked: page.p.mainFilter === "iir"; onClicked: seeg.setParam("mainFilter", "iir") }
-                            Chip { objectName: "mainFir"; text: "线性相位 FIR"; checked: page.p.mainFilter === "fir"; onClicked: seeg.setParam("mainFilter", "fir") } }
-                        Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"
-                            text: page.p.mainFilter === "fir" ? "FIR：线性相位，滤波器的延迟事后拿掉，棘波的时刻不被滤波器移动；代价是用到几秒的“将来”（回顾性，不能用于实时），尖锐瞬态前后都有振铃。−3 dB 点在设定频率，阻带 60 dB；高通 0.5 Hz 的过渡带约 0.5 Hz，滤波器约 3600 点（500 Hz 下）。" :
-                                  "IIR：因果 Butterworth（高通 2 阶、低通 6 阶），不用将来的信号；相位有失真，棘波会略晚。" }
+                            Chip { objectName: "mainIir"; text: "Butterworth IIR · 因果"; checked: page.p.mainFilter === "iir"; onClicked: seeg.setParam("mainFilter", "iir") }
+                            Chip { objectName: "mainIirZp"; text: "零相位 IIR · 非因果"; checked: page.p.mainFilter === "iir_zp"; onClicked: seeg.setParam("mainFilter", "iir_zp") }
+                            Chip { objectName: "mainFir"; text: "线性相位 FIR · 非因果"; checked: page.p.mainFilter === "fir"; onClicked: seeg.setParam("mainFilter", "fir") } }
+                        Text { objectName: "mainFilterText"; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"
+                            text: page.p.mainFilter === "fir" ? "FIR（非因果）：线性相位，滤波器的延迟事后拿掉，棘波的时刻不被滤波器移动；用到几秒的“将来”，不能实时，尖锐瞬态前后都有振铃。−3 dB 点在设定频率，阻带 60 dB；高通 0.5 Hz 的过渡带约 0.5 Hz，滤波器约 3600 点（500 Hz 下）。" :
+                                  page.p.mainFilter === "iir_zp" ? "零相位 IIR（非因果）：同样的 Butterworth 前后各滤一遍，没有延迟、没有相位失真；每个输出用到将来约 10 秒内的拖尾。截止频率已校正，−3 dB 点仍在设定频率。" :
+                                  "因果 IIR：Butterworth（高通 2 阶、低通 6 阶），只往前滤一遍，只用过去的信号；相位有失真，棘波会略晚。" }
                         Row { spacing: 6
                             CK { objectName: "notchOn"; text: "50 Hz 陷波"; checked: page.p.notchOn; onToggled: seeg.setParam("notchOn", checked) }
                             CK { objectName: "notchHarm"; text: "含谐波"; enabled: page.p.notchOn; checked: page.p.notchHarmonics; onToggled: seeg.setParam("notchHarmonics", checked) } }
@@ -108,6 +130,7 @@ Rectangle {
                         Flow { width: parent.width; spacing: 4
                             Chip { objectName: "refBipolar"; text: "双极（同轴相邻）"; checked: page.p.montageKind === "bipolar"; onClicked: seeg.setParam("montageKind", "bipolar") }
                             Chip { objectName: "refAverage"; text: "平均"; checked: page.p.montageKind === "average"; onClicked: seeg.setParam("montageKind", "average") }
+                            Chip { objectName: "refLaplacian"; text: "Laplacian（减两邻点平均）"; checked: page.p.montageKind === "laplacian"; onClicked: seeg.setParam("montageKind", "laplacian") }
                             Chip { objectName: "refMono"; text: "单极（不重参考）"; checked: page.p.montageKind === "monopolar"; onClicked: seeg.setParam("montageKind", "monopolar") } }
                         Row { spacing: 4; visible: page.p.montageKind === "average"
                             Lbl { text: "平均范围" }
@@ -117,7 +140,7 @@ Rectangle {
                         Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#8a5a00"; visible: seeg.montageDropped.length > 0
                             text: "没有行的：" + seeg.montageDropped.slice(0, 6).join("；") + (seeg.montageDropped.length > 6 ? " …" : "") }
                         Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"
-                            text: "手动设置：在右边触点表里勾选触点，再点——双极：勾恰好两个触点，“加入/去掉这一对”；平均：勾若干触点，“放进一个新组”或“不参与平均”。去掉的触点不参与任何参考。" }
+                            text: "手动设置：在右边触点表里勾选触点，再点——双极：勾恰好两个触点，“加入/去掉这一对”；平均：勾若干触点，“放进一个新组”或“不参与平均”。Laplacian 不能手动改（邻点由电极轴决定；轴的两端和被去掉触点旁边的触点没有行）。去掉的触点不参与任何参考。参考都是逐采样的，因果。" }
                         Flow { width: parent.width; spacing: 4
                             CB { objectName: "pairButton"; text: "加入/去掉这一对"; onClicked: seeg.toggleSelectedPair() }
                             CB { objectName: "groupButton"; text: "放进一个新组"; onClicked: seeg.groupSelected() }
@@ -130,6 +153,12 @@ Rectangle {
                         Row { spacing: 4; enabled: page.p.hfoOn
                             Repeater { model: seeg.hfoPresets
                                 Chip { objectName: "hfo_" + modelData; text: seeg.hfoPresetTexts[index]; checked: page.p.hfoPreset === modelData; onClicked: seeg.setParam("hfoPreset", modelData) } } }
+                        Flow { width: parent.width; spacing: 4; enabled: page.p.hfoOn
+                            Lbl { width: 70; height: 26; text: "滤波器" }
+                            Chip { objectName: "hfoFilter_fir_causal"; text: "FIR 延迟保留 · 因果"; checked: page.p.hfoFilter === "fir_causal"; onClicked: seeg.setParam("hfoFilter", "fir_causal") }
+                            Chip { objectName: "hfoFilter_fir"; text: "FIR 延迟拿掉 · 非因果"; checked: page.p.hfoFilter === "fir"; onClicked: seeg.setParam("hfoFilter", "fir") }
+                            Chip { objectName: "hfoFilter_iir"; text: "Butterworth · 因果"; checked: page.p.hfoFilter === "iir"; onClicked: seeg.setParam("hfoFilter", "iir") }
+                            Chip { objectName: "hfoFilter_iir_zp"; text: "零相位 Butterworth · 非因果"; checked: page.p.hfoFilter === "iir_zp"; onClicked: seeg.setParam("hfoFilter", "iir_zp") } }
                         Row { spacing: 6; visible: page.p.hfoOn && page.p.hfoPreset === "custom"
                             Lbl { text: "自定义" }
                             Num { objectName: "hfoLo"; text: page.p.hfoLo; onEditingFinished: seeg.setParam("hfoLo", parseFloat(text)) }
@@ -140,8 +169,11 @@ Rectangle {
                             Lbl { text: "输出采样率" }
                             Num { objectName: "hfoOutFs"; text: page.p.hfoOutFs; onEditingFinished: seeg.setParam("hfoOutFs", parseFloat(text)) }
                             Lbl { text: "Hz" } }
-                        Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"
-                            text: "HFO 用线性相位 FIR（IIR 在尖锐瞬态上更容易产生假涟波）；它用到将来的约半个滤波器长度，所以标记为“回顾性”。看到的 HFO 要和原波形对照（Bénar 2010）。" }
+                        Text { objectName: "hfoFilterText"; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"
+                            text: ({ "fir_causal": "因果 FIR：线性相位 FIR 不拿掉延迟，只用过去，但输出比信号晚一个滤波器延迟（约 0.2 s，处理结果里记着）。",
+                                     "fir": "非因果 FIR：线性相位，延迟事后拿掉，涟波的时刻对准信号；用到约 0.2 s 的将来（回顾性）。",
+                                     "iir": "因果 Butterworth 带通：只用过去，延迟小，但相位有失真，尖锐瞬态后振铃更大，更容易出假涟波（Bénar 2010）。",
+                                     "iir_zp": "非因果：Butterworth 带通前后各滤一遍，没有延迟和相位失真，用到将来；仍是 IIR，振铃比 FIR 的对称。" })[page.p.hfoFilter] + " 看到的 HFO 要和原波形对照（Bénar 2010）。" }
                     } } }
 
             // ---------------------------------------------------------------- the aids and the decisions

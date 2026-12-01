@@ -19,7 +19,7 @@ from ..seeg import marks as mk
 from ..seeg import montage as mt
 from ..seeg import tf as tfm
 from ..seeg.export import export_records
-from ..seeg.process import HFO_PRESETS, ProcessParams
+from ..seeg.process import FILTER_CAUSAL, FILTER_TEXT, HFO_PRESETS, PRESETS, ProcessParams, apply_preset, causality, preset_of
 from ..seeg.record import SeegRecord, list_records
 from ..seeg.session import DecisionError, SeegSession
 from .analysis_backend import Images
@@ -244,9 +244,15 @@ class SeegBackend(QObject):
         if not info:
             return "还没有处理结果"
         h = info.get("hfo")
-        return (f"{len(info['rows'])} 行 · {info['montage']} · 主频带 {info['main']['band'][0] or 0:g}–{info['main']['band'][1]:g} Hz，{info['main']['fs']:g} Hz"
-                + (f" · HFO {h['passband'][0]:g}–{h['passband'][1]:g} Hz，{h['out_fs']:g} Hz（保留延迟 {h['delay_s'] * 1000:.0f} ms 已校正，回顾性）" if h else "") +
-                (f" · 已去掉 {len(info['left_out'])} 个触点" if info["left_out"] else ""))
+        m = info["main"]
+        hf = ""
+        if h:
+            how = {"fir": f"FIR，延迟 {h.get('delay_s', 0) * 1000:.0f} ms 已校正，非因果", "fir_causal": f"因果 FIR，输出比信号晚 {h.get('lag_s', 0) * 1000:.0f} ms", "iir": "因果 IIR",
+                   "iir_zp": "零相位 IIR，非因果"}.get(h.get("filter", "fir"), "")
+            hf = f" · HFO {h['passband'][0]:g}–{h['passband'][1]:g} Hz，{h['out_fs']:g} Hz（{how}）"
+        kind = {"iir": "因果 IIR", "iir_zp": "零相位 IIR", "fir": "线性相位 FIR"}.get(m.get("filter_kind", "iir" if m.get("causal", True) else "fir"), "")
+        return (f"{len(info['rows'])} 行 · {info['montage']} · 主频带 {m['band'][0] or 0:g}–{m['band'][1]:g} Hz，{m['fs']:g} Hz，{kind}" + hf
+                + f" · {'整体因果' if info.get('causal_overall') else '含非因果部分'}" + (f" · 已去掉 {len(info['left_out'])} 个触点" if info["left_out"] else ""))
 
     @pyqtProperty(str, notify=changed)
     def operatorName(self):
@@ -338,7 +344,7 @@ class SeegBackend(QObject):
         return dict(highpass=p.highpass_hz or 0.0, highpassOn=p.highpass_hz is not None, lowpass=p.lowpass_hz, outFs=p.out_fs, notchOn=p.notch_hz is not None, notchHz=p.notch_hz or 50.0,
                     notchHarmonics=p.notch_harmonics, montageKind=p.montage.kind, montageScope=p.montage.scope, montageManual=bool(p.montage.pairs is not None or p.montage.groups),
                     hfoOn=p.hfo_enabled, hfoPreset=p.hfo_preset, hfoLo=(p.hfo_band or (100.0, 200.0))[0], hfoHi=(p.hfo_band or (100.0, 200.0))[1], hfoOutFs=p.hfo_out_fs,
-                    montageLabel=p.montage.label(), mainFilter=p.main_filter, stimHandling=p.stim_handling, stimScope=p.stim_scope, badHandling=p.bad_handling)
+                    montageLabel=p.montage.label(), mainFilter=p.main_filter, hfoFilter=p.hfo_filter, preset=preset_of(p), causalOverall=causality(p)["causal"], stimHandling=p.stim_handling, stimScope=p.stim_scope, badHandling=p.bad_handling)
 
     @pyqtProperty("QStringList", constant=True)
     def hfoPresets(self):
@@ -383,6 +389,8 @@ class SeegBackend(QObject):
                 p.hfo_out_fs = float(value)
             elif key == "mainFilter":
                 p.main_filter = str(value)
+            elif key == "hfoFilter":
+                p.hfo_filter = str(value)
             elif key == "stimHandling":
                 p.stim_handling = str(value)
             elif key == "stimScope":
@@ -401,6 +409,35 @@ class SeegBackend(QObject):
             return
         problems = self._ses.set_params(p)
         self._changed("；".join(problems) if problems else "")
+
+    # ---- causal or not, and the two presets of defaults
+    @pyqtProperty("QVariantList", constant=True)
+    def presetNames(self):
+        return list(PRESETS)
+
+    @pyqtProperty("QVariantList", constant=True)
+    def presetInfo(self):
+        return [dict(key=k, label=d["label"], text=d["text"]) for k, d in PRESETS.items()]
+
+    @pyqtSlot(str)
+    def setPreset(self, name):
+        """Start from a preset of defaults (causal / non-causal): the filters, the band, the sampling and the S2 choices change; the reference, HFO on/off and band stay."""
+        if self._ses is None or name not in PRESETS:
+            return
+        problems = self._ses.set_params(apply_preset(self._ses.params, name))
+        self._changed("；".join(problems) if problems else f"已换成“{PRESETS[name]['label']}”预设的默认参数（滤波器、频带、采样率、标出段的处理）；参考、HFO 开关和频带没变。之后可以单独改任何一项。")
+
+    @pyqtProperty("QVariantList", notify=changed)
+    def causalityItems(self):
+        """Which parts of the chain in force are causal: [{part, kind (causal | range | noncausal | note), tag, text}]."""
+        if self._ses is None:
+            return []
+        tags = dict(causal="因果", range="值因果·范围事后定", noncausal="非因果", note="事后决定")
+        return [dict(i, tag=tags[i["kind"]]) for i in causality(self._ses.params)["items"]]
+
+    @pyqtProperty("QVariantMap", constant=True)
+    def filterTags(self):
+        return {k: ("因果" if c else "非因果") for k, c in FILTER_CAUSAL.items()}
 
     # ---- S1: what is marked; S2: what will be done with it
     @pyqtProperty("QVariantList", notify=changed)
@@ -426,8 +463,13 @@ class SeegBackend(QObject):
             iv = self._ses.intervals()
         except ValueError as e:
             return f"处理方法不合法：{e}"
-        sec = sum(b - a for v in iv.values() for a, b in v) / self._ses.record.fs
-        return f"S2 会把 {len(iv)} 个触点的 {sum(len(v) for v in iv.values())} 段（共 {sec:.0f} 触点·秒）替换成两端之间的直线，滤波之前"
+        sec = sum(e - s for v in iv.values() for s, e, _ in v) / self._ses.record.fs
+        by: dict[str, int] = {}
+        for v in iv.values():
+            for _, _, m in v:
+                by[m] = by.get(m, 0) + 1
+        what = "、".join(f"{mk.HANDLING_TEXT[m]} {k} 段" for m, k in by.items())
+        return f"S2 会处理 {len(iv)} 个触点的 {sum(len(v) for v in iv.values())} 段（共 {sec:.0f} 触点·秒）：{what}" if iv else "S2 选了处理方法，但现在没有要处理的段"
 
     @pyqtSlot()
     def checkMarks(self):

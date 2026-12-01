@@ -1,27 +1,41 @@
-"""The sEEG processing chain: high-pass, (notch), low-pass + decimation, reference, and the HFO band-pass branch (Qt-free, streaming, bounded memory).
+"""The sEEG processing chain: (S2 treatment of marked stretches), high-pass, (notch), low-pass + decimation, reference, and the HFO band-pass branch (Qt-free, streaming,
+bounded memory). Every choice that changes WHEN the output is known is labelled **causal** or **non-causal** (``causality``), and there is a preset of defaults for each
+(``PRESETS``: the person picks one at the start, then may change single options).
 
 Main band (default 0.5-120 Hz, 500 Hz out, chosen with the person from the sEEG epilepsy literature, ``docs/p23_seeg_survey.md`` 2.5)::
 
-    uV  ->  high-pass 0.5 Hz (2nd order Butterworth, causal)  ->  [notch 50 Hz (+ harmonics), off by default]  ->  low-pass (6th order Butterworth, causal)
-        ->  decimate by fs/out_fs  ->  reference (``montage``: average global / per shaft, bipolar, or none)
+    uV  ->  [S2: marked stretches treated]  ->  high-pass 0.5 Hz  ->  [notch 50 Hz (+ harmonics), off by default]  ->  low-pass 120 Hz
+        ->  decimate by fs/out_fs  ->  reference (``montage``: average global / per shaft, bipolar, Laplacian, or none)
 
-The filters start in their steady state for the first sample (no start-up transient from the DC offset). The notch is off by default: the contacts of the 5-6 data
-carry no 50 Hz line (``p23`` 1.5), and ACNS / Landre advise looking at the recording without a notch first; a line is reported by the quality aids instead.
-Every contact the person removed is left out of the chain and of the reference.
+``main_filter`` (the high-pass is a 2nd order Butterworth, the low-pass a 6th order one):
 
-The main band can also be a **linear-phase FIR** (``main_filter = "fir"``; the person's choice): a Kaiser-window low-pass (the anti-alias filter, applied before the
-decimation) and a Kaiser-window high-pass at the decimated rate, each tuned so that its -3 dB point is at the requested corner (the convention of the Butterworth
-filters), 60 dB stop-band attenuation, transition width = the corner for the high-pass and a quarter of it (>= 4 Hz) for the low-pass. Its delay is taken out afterwards, so
-the band is **retrospective** (uses up to a few seconds of the future; ``result.json`` says so): the timing of spikes is not shifted by the filter, at the price of
-ringing before as well as after a sharp transient. The ends of the record are extended with the first / last value. A notch, when on, stays the causal IIR notch.
+* ``iir``     **causal**: the Butterworth filters run forward once; they start in the steady state of the first sample (no start-up transient from the DC offset); the phase
+              is distorted (a spike comes out a little later, and not by the same time at every frequency).
+* ``iir_zp``  **non-causal**: the same filters run forward and backward over the record (zero phase, like ``filtfilt``): no delay, no phase distortion, the amplitude response
+              is squared, so the cut-offs are moved to make the -3 dB points land on the corners you asked for. Done block by block with a margin of ``max(10 s, 12 / high-pass)``
+              on both sides (the transients of the block ends die out inside the margin; tested against the one-shot ``sosfiltfilt``); the record's own ends are padded as
+              ``sosfiltfilt`` does.
+* ``fir``     **non-causal**: a linear-phase Kaiser-window low-pass (the anti-alias filter, applied before the decimation) and a Kaiser-window high-pass at the decimated rate,
+              each tuned so that its -3 dB point is at the requested corner, 60 dB stop band, transition width = the corner for the high-pass and a quarter of it (>= 4 Hz) for the
+              low-pass. Its delay is taken out afterwards (uses up to a few seconds of the future): the timing of spikes is not shifted, at the price of ringing before as well as
+              after a sharp transient. The ends of the record are extended with the first / last value.
 
-Marked stretches (``seeg.marks``): when the person chose ``bridge`` for a kind of mark, the raw samples of those stretches are replaced by the straight line between their
-neighbours before any filter (both branches see the same bridged signal).
+A notch, when on, is a causal IIR notch (zero phase with ``iir_zp``). The notch is off by default: the contacts of the 5-6 data carry no 50 Hz line (``p23`` 1.5), and ACNS /
+Landre advise looking at the recording without a notch first; a line is reported by the quality aids instead. Every contact the person removed is left out of the chain
+and of the reference.
 
-HFO branch (optional, **stored**): the ORIGINAL signal (not the main chain's output) through its own linear-phase FIR band-pass (equiripple, ripple 80-240 Hz /
-fast ripple 250-490 Hz after the multicentre protocol, or a custom band), decimated to ``hfo_out_fs`` and referenced like the main band, rows named ``<row>`` in a file of
-their own. The FIR is applied causally and its constant delay is taken out afterwards, so a sample uses up to ``delay`` (a fraction of a second) of the future: this
-branch is marked retrospective in ``result.json``. Linear-phase FIR is used because IIR filters ring more on sharp transients (Benar 2010, "false ripples").
+Marked stretches (``seeg.marks``): what the person chose for a kind of mark (``zero``, ``hold``, ``neighbours``, ``linear``) is done to the raw samples of those stretches
+before any filter (both branches see the same treated signal); ``zero`` also zeroes the output there and takes the contact out of the reference at those moments.
+
+HFO branch (optional, **stored**): the ORIGINAL signal (not the main chain's output) through its own band-pass, decimated to ``hfo_out_fs`` and referenced like the main
+band, rows named like the main band's in a file of their own. ``hfo_filter``:
+
+* ``fir``         **non-causal**: linear-phase equiripple FIR (ripple 80-240 Hz / fast ripple 250-490 Hz after the multicentre protocol, or a custom band); its constant delay is
+                  taken out afterwards, so a sample uses up to ``delay`` (a fraction of a second) of the future.
+* ``fir_causal``  **causal**: the same FIR, the delay is NOT taken out: the output lags the signal by ``lag_s`` (in ``result.json``; the viewer shows it as it is).
+* ``iir``         **causal**: a Butterworth band-pass (a 4th order high-pass and a 4th order low-pass at the band's edges), phase distorted. IIR filters ring more on sharp
+                  transients and make false ripples more likely (Benar 2010).
+* ``iir_zp``      **non-causal**: the same Butterworth band-pass forward and backward (zero phase), margin ``max(2 s, 12 / low edge)``.
 
 Chunked streaming gives the same result for any chunk size (tested against the one-shot filters).
 """
@@ -42,8 +56,12 @@ from .montage import Montage, MontageSpec, build
 from .record import SeegRecord
 
 HFO_PRESETS = {"ripple": dict(passband=(80.0, 240.0), stopband=(70.0, 250.0)), "fast_ripple": dict(passband=(250.0, 490.0), stopband=(240.0, 500.0))}
-RESULT_VERSION = 2  # 2: FIR main band, bridged stretches
-MAIN_FILTERS = ("iir", "fir")
+RESULT_VERSION = 3  # 2: FIR main band, bridged stretches; 3: zero-phase IIR, HFO filter choice, zero / hold / neighbours / linear treatments, Laplacian, causality report
+MAIN_FILTERS = ("iir", "iir_zp", "fir")
+HFO_FILTERS = ("fir", "fir_causal", "iir_zp", "iir")
+FILTER_TEXT = {"iir": "因果 IIR（Butterworth）", "iir_zp": "零相位 IIR（Butterworth 前后各滤一次）", "fir": "线性相位 FIR（延迟事后拿掉）",
+               "fir_causal": "因果 FIR（延迟保留，输出比信号晚）"}
+FILTER_CAUSAL = {"iir": True, "iir_zp": False, "fir": False, "fir_causal": True}
 FIR_ATTEN_DB = 60.0
 FIR_MAX_TAPS = 200_000
 
@@ -64,10 +82,11 @@ class ProcessParams:
     hfo_preset: str = "ripple"  # ripple | fast_ripple | custom
     hfo_band: tuple[float, float] | None = None  # custom pass band
     hfo_out_fs: float = 1000.0
-    main_filter: str = "iir"  # iir (causal Butterworth) | fir (linear phase, delay taken out)
-    stim_handling: str = "keep"  # keep | bridge   (S2, for the stimulation marks)
+    main_filter: str = "iir"  # iir (causal) | iir_zp (zero phase) | fir (linear phase, delay taken out)
+    hfo_filter: str = "fir_causal"  # fir | fir_causal | iir_zp | iir  (see the module's description)
+    stim_handling: str = "keep"  # keep | zero | hold | neighbours | linear   (S2, for the stimulation marks)
     stim_scope: str = "marked"  # marked | near2 | all
-    bad_handling: str = "keep"  # keep | bridge   (S2, for the other marks: saturation, flat, the person's own)
+    bad_handling: str = "keep"  # keep | zero | hold | neighbours | linear   (S2, for the other marks: saturation, flat, the person's own)
 
     def to_json(self) -> dict:
         d = asdict(self)
@@ -78,6 +97,10 @@ class ProcessParams:
     @classmethod
     def from_json(cls, d: dict | None) -> "ProcessParams":
         d = dict(d or {})
+        if d and "hfo_filter" not in d:
+            d["hfo_filter"] = "fir"  # (parameters saved before the choice existed: the HFO band was the delay-compensated FIR)
+        for k in ("stim_handling", "bad_handling"):
+            d[k] = marks.LEGACY_HANDLING.get(d.get(k), d.get(k, "keep"))
         d["montage"] = MontageSpec.from_json(d.get("montage"))
         if d.get("hfo_band"):
             d["hfo_band"] = tuple(d["hfo_band"])
@@ -94,6 +117,8 @@ class ProcessParams:
             out.append("高通必须低于低通")
         if self.notch_hz is not None and self.notch_hz >= fs / 2:
             out.append("陷波频率必须低于奈奎斯特频率")
+        if self.hfo_filter not in HFO_FILTERS:
+            out.append(f"HFO 滤波器 {self.hfo_filter!r} 不认识")
         if self.main_filter not in MAIN_FILTERS:
             out.append(f"主频带滤波器 {self.main_filter!r} 不认识")
         elif self.main_filter == "fir" and q >= 1:
@@ -131,6 +156,72 @@ def hfo_bands(p: ProcessParams) -> tuple[tuple[float, float], tuple[float, float
     return (lo, hi), (max(lo - 10.0, 1.0), hi + 10.0)
 
 
+PRESET_KEYS = ("main_filter", "hfo_filter", "highpass_hz", "lowpass_hz", "out_fs", "notch_hz", "notch_harmonics", "hfo_out_fs", "stim_handling", "stim_scope", "bad_handling")
+PRESETS = {
+    "causal": dict(label="因果", main_filter="iir", hfo_filter="fir_causal", highpass_hz=0.5, lowpass_hz=120.0, out_fs=500.0, notch_hz=None, notch_harmonics=False, hfo_out_fs=1000.0,
+                   stim_handling="keep", stim_scope="marked", bad_handling="keep",
+                   text="只用过去的采样：因果 IIR（Butterworth）；HFO 用因果 FIR（延迟保留，输出比信号晚）；标出的段只标出。适合要在线/前瞻使用的处理，也是最保守的看法。"),
+    "retro": dict(label="非因果", main_filter="fir", hfo_filter="fir", highpass_hz=0.5, lowpass_hz=120.0, out_fs=500.0, notch_hz=None, notch_harmonics=False, hfo_out_fs=1000.0,
+                  stim_handling="keep", stim_scope="marked", bad_handling="keep",
+                  text="离线回顾：线性相位 FIR（延迟事后拿掉，棘波和 HFO 的时刻不被滤波器移动）；标出的段只标出。用到几秒的将来，不能用于实时。"),
+}
+
+
+def apply_preset(p: "ProcessParams", name: str) -> "ProcessParams":
+    """A copy of ``p`` with the preset's filters, band, sampling and S2 choices; the reference, the HFO on/off and band, and the removed contacts are left as they are."""
+    if name not in PRESETS:
+        raise ValueError(f"unknown preset {name!r}")
+    q = ProcessParams.from_json(p.to_json())
+    for k in PRESET_KEYS:
+        setattr(q, k, PRESETS[name][k])
+    return q
+
+
+def preset_of(p: "ProcessParams") -> str:
+    """The preset whose values ``p`` has (all of ``PRESET_KEYS``), or "" when the person changed something."""
+    for name, d in PRESETS.items():
+        if all(getattr(p, k) == d[k] for k in PRESET_KEYS):
+            return name
+    return ""
+
+
+def causality(p: "ProcessParams") -> dict:
+    """Is the processing causal, part by part? {causal: bool, items: [{part, kind, text}]}. ``kind``: ``causal`` (the output at t uses inputs up to t only), ``range`` (the values
+    are causal but which stretches are treated was decided with hindsight), ``noncausal`` (uses the future), ``note`` (a decision made afterwards by the person: not counted).
+    ``causal`` is true when no item is ``range`` or ``noncausal``."""
+    items = []
+
+    def add(part, kind, text):
+        items.append(dict(part=part, kind=kind, text=text))
+
+    hp = p.highpass_hz
+    if p.main_filter == "iir":
+        add("主频带滤波", "causal", "Butterworth IIR 只往前滤一遍，只用过去的采样（相位有失真：棘波略晚，各频率晚的不一样）")
+    elif p.main_filter == "iir_zp":
+        add("主频带滤波", "noncausal", f"零相位 Butterworth：前后各滤一遍，每个输出都用到将来的采样（约 {max(10.0, 12.0 / hp) if hp else 5.0:.0f} 秒以内的拖尾）")
+    else:
+        add("主频带滤波", "noncausal", "线性相位 FIR：延迟（几秒）事后拿掉，每个输出用到这么远的将来")
+    if p.notch_hz:
+        add("陷波", "noncausal" if p.main_filter == "iir_zp" else "causal", "零相位（和主频带一起前后各滤一遍）" if p.main_filter == "iir_zp" else "因果 IIR 陷波")
+    add("参考", "causal", f"{p.montage.label()}：每个采样只用同一时刻各触点的值")
+    for what, h in (("电刺激段", p.stim_handling), ("其他标出段", p.bad_handling)):
+        if h == "keep":
+            continue
+        kind = marks.CAUSALITY[h]
+        text = {"zero": "输出置零、触点不进参考；原始段先保持上一个值。值只用过去，但哪些段要处理是事后判定的（平直要看到 1 秒才知道、限幅段合并 0.25 秒、刺激窗口含开始前 1 秒）",
+                "hold": "原始段保持上一个值。值只用过去，但哪些段要处理是事后判定的",
+                "neighbours": "原始段换成同轴邻点（同一时刻）的平均，接上本触点段前的水平。值只用过去和同一时刻，但哪些段要处理是事后判定的",
+                "linear": "原始段换成两端采样之间的直线：用到了段结束后的采样；段的范围也是事后判定的"}[h]
+        add(what + "：" + marks.HANDLING_TEXT[h], kind, text)
+    if p.hfo_enabled:
+        f = p.hfo_filter
+        text = {"fir": "线性相位 FIR，延迟事后拿掉：每个输出用到约 0.1–0.3 秒的将来", "fir_causal": "同一个 FIR，延迟保留：只用过去，但输出比信号晚（result.json 里的 lag_s）",
+                "iir": "Butterworth 带通只往前滤一遍：只用过去；相位有失真，尖锐瞬态后振铃更大，更容易出假涟波（Bénar 2010）", "iir_zp": "Butterworth 带通前后各滤一遍：用到将来的采样"}[f]
+        add("HFO 滤波：" + FILTER_TEXT[f], "causal" if FILTER_CAUSAL[f] else "noncausal", text)
+    add("去掉的触点", "note", "整段记录由人事后看时频图决定；用在线处理时要事先定好触点")
+    return dict(causal=all(i["kind"] in ("causal", "note") for i in items), items=items)
+
+
 def design_hfo_fir(fs: float, passband: tuple[float, float], stopband: tuple[float, float]) -> np.ndarray:
     """Equiripple linear-phase band-pass (Remez), odd length. ``stopband``: the two stop edges (below and above the pass band)."""
     tw = min(passband[0] - stopband[0], stopband[1] - passband[1])
@@ -149,20 +240,44 @@ def _notch_sos(p: ProcessParams, fs: float) -> np.ndarray | None:
     return np.vstack(secs) if secs else None
 
 
-def main_cascade(p: ProcessParams, fs: float) -> np.ndarray:
-    """The causal IIR cascade of the main band as second-order sections."""
+def _corner(f: float, order: int, highpass: bool, zero_phase: bool) -> float:
+    """The cut-off to give a Butterworth filter of ``order`` so that the response is -3 dB at ``f``: as it is when the filter runs once; when it runs forward and backward the
+    amplitude is the single-pass POWER gain, so the cut-off is moved (the -3 dB point of ``filtfilt`` with the same cut-off would be at -6 dB)."""
+    if not zero_phase:
+        return f
+    r = (2 ** 0.5 - 1) ** (1.0 / (2 * order))  # (0.4142 ** (1 / 2N))
+    return f * r if highpass else f / r
+
+
+def main_cascade(p: ProcessParams, fs: float, zero_phase: bool = False) -> np.ndarray:
+    """The IIR cascade of the main band as second-order sections (``zero_phase``: with the cut-offs corrected for a forward-backward pass)."""
     secs = []
     if p.highpass_hz:
-        secs.append(signal.butter(2, p.highpass_hz, "highpass", fs=fs, output="sos"))
+        secs.append(signal.butter(2, _corner(p.highpass_hz, 2, True, zero_phase), "highpass", fs=fs, output="sos"))
     if p.notch_hz:
-        f = p.notch_hz
-        while f < fs / 2 - 1.0:
-            secs.append(signal.tf2sos(*signal.iirnotch(f, 30.0, fs=fs)))
-            if not p.notch_harmonics:
-                break
-            f += p.notch_hz
-    secs.append(signal.butter(6, p.lowpass_hz, "lowpass", fs=fs, output="sos"))
+        nsos = _notch_sos(p, fs)
+        if nsos is not None:
+            secs.append(nsos)
+    secs.append(signal.butter(6, _corner(p.lowpass_hz, 6, False, zero_phase), "lowpass", fs=fs, output="sos"))
     return np.vstack(secs)
+
+
+def hfo_cascade(passband: tuple[float, float], fs: float, zero_phase: bool = False) -> np.ndarray:
+    """The Butterworth band-pass of the HFO band (4th order high-pass at the low edge + 4th order low-pass at the high edge)."""
+    lo, hi = passband
+    return np.vstack([signal.butter(4, _corner(lo, 4, True, zero_phase), "highpass", fs=fs, output="sos"), signal.butter(4, _corner(hi, 4, False, zero_phase), "lowpass", fs=fs, output="sos")])
+
+
+def margin_s(highpass: float | None, floor: float, cycles: float = 12.0) -> float:
+    """The margin on both sides of a block that is filtered forward and backward: the transients of the block's ends are gone inside it."""
+    return max(floor, cycles / highpass) if highpass else floor
+
+
+def zero_phase(sos: np.ndarray, x: np.ndarray, rows: int = 32) -> np.ndarray:
+    y = np.empty_like(x)
+    for i in range(0, x.shape[0], rows):
+        y[i:i + rows] = signal.sosfiltfilt(sos, x[i:i + rows], axis=1)
+    return y
 
 
 def fir_widths(hp: float | None, lp: float) -> tuple[float, float]:
@@ -317,9 +432,28 @@ class _Writer:
         del self.mm
 
 
+def _post_montage(tmp: Path, out: _Writer, mont: Montage, zero: dict[str, list[tuple[int, int]]], kept: list[str], q: int, shift: int, block: int = 60000) -> None:
+    """Second pass, only when some stretch is ``zero``: the electrode-domain result is read back and the reference applied with the zeroed contacts left out. An output sample
+    j belongs to input time j * q (minus ``shift`` input samples for an output that lags)."""
+    src = np.load(tmp, mmap_mode="r")
+    total = src.shape[1]
+    row_of = {c: i for i, c in enumerate(kept)}
+    at_out = {row_of[c]: [(-(-(s + shift) // q), -(-(e + shift) // q)) for s, e in v] for c, v in zero.items() if c in row_of}
+    for j0 in range(0, total, block):
+        j1 = min(total, j0 + block)
+        x = np.asarray(src[:, j0:j1], np.float64)
+        tr = np.zeros(x.shape, bool)
+        for row, ivs in at_out.items():
+            for a, b in ivs:
+                if b > j0 and a < j1:
+                    tr[row, max(a, j0) - j0:min(b, j1) - j0] = True
+        out.write(mont.apply(x, tr))
+    del src
+
+
 def process_record(record: SeegRecord, params: ProcessParams, left_out: set[str] | frozenset[str], out_dir: str | Path, *, chunk_s: float = 30.0,
                    progress=None, cancelled=lambda: False, store_dtype=np.float32, extra: dict | None = None,
-                   intervals: dict[str, list[tuple[int, int]]] | None = None) -> dict:
+                   intervals: dict[str, list[tuple[int, int, str]]] | None = None) -> dict:
     """Runs the chain over the whole record and writes ``main.npy`` (+ ``hfo.npy``) and ``result.json`` into ``out_dir`` (replaced atomically). Returns result.json's content."""
     t0 = time.time()
     fs = record.fs
@@ -337,6 +471,9 @@ def process_record(record: SeegRecord, params: ProcessParams, left_out: set[str]
     mont: Montage = build(params.montage, contacts, record.shafts, left)
     if not mont.names:
         raise ValueError("the reference gives no row (" + "; ".join(mont.dropped[:3]) + ")")
+    iv = {c: v for c, v in (intervals or {}).items() if c in kept}
+    zero_iv = marks.zero_intervals(iv)
+    post = bool(zero_iv)  # (a contact that is zeroed leaves the reference: the reference is applied in a second pass)
     n = record.samples
     q = int(round(fs / params.out_fs))
     n_main = -(-n // q)
@@ -346,71 +483,133 @@ def process_record(record: SeegRecord, params: ProcessParams, left_out: set[str]
         shutil.rmtree(part)
     part.mkdir(parents=True)
     rows = len(kept)
-    use_fir = params.main_filter == "fir"
-    if use_fir:
+    mf = params.main_filter
+    margin = 0
+    notch = iir = dec = chain = sos_zp = None
+    main_info: dict = {}
+    if mf == "fir":
         h1, h2 = design_main_fir(fs, q, params.highpass_hz, params.lowpass_hz)
         chain = _FirChain(h1, q, h2, rows)
         nsos = _notch_sos(params, fs) if params.notch_hz else None
         notch = _Iir(nsos) if nsos is not None else None
-        fir_info = dict(taps=[len(h1), len(h2) if h2 is not None else 0], delay_s=chain.f1.delay / fs + (chain.f2.delay * q / fs if chain.f2 is not None else 0.0))
-        iir = dec = None
+        main_info = dict(taps=[len(h1), len(h2) if h2 is not None else 0], delay_s=chain.f1.delay / fs + (chain.f2.delay * q / fs if chain.f2 is not None else 0.0))
+    elif mf == "iir_zp":
+        sos_zp = main_cascade(params, fs, zero_phase=True)
+        dec = _Decimate(q)
+        margin = max(margin, int(fs * margin_s(params.highpass_hz, 5.0 if not params.highpass_hz else 10.0)))
+        main_info = dict(margin_s=margin / fs)
     else:
         iir, dec = _Iir(main_cascade(params, fs)), _Decimate(q)
+    tmp_main = part / "_main_electrodes.npy"
     wm = _Writer(part / "main.npy", len(mont.names), n_main, store_dtype)
+    tm = _Writer(tmp_main, rows, n_main, store_dtype) if post else None
     hfo = None
-    if params.hfo_enabled:
+    wh = th = None
+    hf = params.hfo_filter if params.hfo_enabled else None
+    if hf:
         pb, sb = hfo_bands(params)
-        taps = design_hfo_fir(fs, pb, sb)
         q2 = int(round(fs / params.hfo_out_fs))
         n_hfo = -(-n // q2)
-        fir, drop, dec2 = _Fir(taps, rows), None, _Decimate(q2)
-        drop = _Drop(fir.delay)
+        dec2 = _Decimate(q2)
+        hfir = hdrop = hiir = hsos_zp = None
+        hinfo: dict = {}
+        if hf in ("fir", "fir_causal"):
+            taps = design_hfo_fir(fs, pb, sb)
+            hfir = _Fir(taps, rows)
+            if hf == "fir":
+                hdrop = _Drop(hfir.delay)
+                hinfo = dict(taps=len(taps), delay_s=hfir.delay / fs)
+            else:
+                hinfo = dict(taps=len(taps), lag_s=hfir.delay / fs)
+        elif hf == "iir":
+            hiir = _Iir(hfo_cascade(pb, fs))
+        else:
+            hsos_zp = hfo_cascade(pb, fs, zero_phase=True)
+            margin = max(margin, int(fs * margin_s(pb[0], 2.0)))
+            hinfo = dict(margin_s=margin_s(pb[0], 2.0))
         wh = _Writer(part / "hfo.npy", len(mont.names), n_hfo, store_dtype)
-        hfo = dict(passband=list(pb), stopband=list(sb), taps=len(taps), delay_s=fir.delay / fs, out_fs=params.hfo_out_fs, samples=n_hfo)
+        th = _Writer(part / "_hfo_electrodes.npy", rows, n_hfo, store_dtype) if post else None
+        hfo = dict(passband=list(pb), stopband=list(sb), out_fs=params.hfo_out_fs, samples=n_hfo, filter=hf, causal=FILTER_CAUSAL[hf], **hinfo)
     chunk = max(int(round(chunk_s * fs)), 1)
     first = None
-    bridged = 0
+    treated = 0
+
+    def emit(kind: str, y: np.ndarray) -> None:
+        if kind == "main":
+            (tm.write(y) if post else wm.write(mont.apply(y)))
+        else:
+            (th.write(y) if post else wh.write(mont.apply(y)))
+
     try:
         for a in range(0, n, chunk):
             if cancelled():
                 raise Cancelled(record.id)
             b = min(n, a + chunk)
-            x = record.read_uv(a, b, kept).astype(np.float64)
-            if intervals:
-                bridged += marks.bridge_chunk(record, x, a, kept, intervals)
+            a0, b0 = max(0, a - margin), min(n, b + margin)  # (the margin is only read for a zero-phase filter, which needs the signal on both sides)
+            x = record.read_uv(a0, b0, kept).astype(np.float64)
+            if iv:
+                treated += marks.treat_chunk(record, x, a0, kept, iv, record.shafts)
             if first is None:
                 first = x[:, 0].copy()
-            if use_fir:
-                y = chain.push((notch.push(x) if notch is not None else x) - first[:, None])
-                wm.write(mont.apply(y if params.highpass_hz else y + first[:, None]))
+            core = slice(a - a0, b - a0)
+            xc = x[:, core]
+            if mf == "fir":
+                y = chain.push((notch.push(xc) if notch is not None else xc) - first[:, None])
+                emit("main", y if params.highpass_hz else y + first[:, None])
+            elif mf == "iir_zp":
+                y = zero_phase(sos_zp, x - first[:, None])[:, core]
+                emit("main", dec.push(y if params.highpass_hz else y + first[:, None]))
             else:
-                wm.write(mont.apply(dec.push(iir.push(x))))
-            if hfo is not None:
-                wh.write(mont.apply(dec2.push(drop.push(fir.push(x - first[:, None])))))
+                emit("main", dec.push(iir.push(xc)))
+            if hf:
+                if hf == "fir":
+                    y2 = dec2.push(hdrop.push(hfir.push(xc - first[:, None])))
+                elif hf == "fir_causal":
+                    y2 = dec2.push(hfir.push(xc - first[:, None]))
+                elif hf == "iir":
+                    y2 = dec2.push(hiir.push(xc - first[:, None]))
+                else:
+                    y2 = dec2.push(zero_phase(hsos_zp, x - first[:, None])[:, core])
+                emit("hfo", y2)
             if progress:
-                progress(b / n)
-        if use_fir:
+                progress(b / n * (0.9 if post else 1.0))
+        if mf == "fir":
             y = chain.flush()
-            wm.write(mont.apply(y if params.highpass_hz else y + first[:, None]))
-        if hfo is not None:  # the last ``delay`` samples of the delay-compensated stream: push zeros through the filter (zero extension at the end)
-            wh.write(mont.apply(dec2.push(drop.push(fir.push(np.zeros((rows, fir.delay)))))))
+            emit("main", y if params.highpass_hz else y + first[:, None])
+        if hf == "fir":  # the last ``delay`` samples of the delay-compensated stream: push zeros through the filter (zero extension at the end)
+            emit("hfo", dec2.push(hdrop.push(hfir.push(np.zeros((rows, hfir.delay))))))
+        if post:
+            tm.close()
+            _post_montage(tmp_main, wm, mont, zero_iv, kept, q, 0)
+            if hf:
+                th.close()
+                _post_montage(part / "_hfo_electrodes.npy", wh, mont, zero_iv, kept, q2, int(round(hfo.get("lag_s", 0.0) * fs)))
+            for f in ("_main_electrodes.npy", "_hfo_electrodes.npy"):
+                (part / f).unlink(missing_ok=True)
         wm.close()
-        if hfo is not None:
+        if hf:
             wh.close()
     except BaseException:
-        wm.abort()
-        if hfo is not None:
-            wh.abort()
+        for w in (wm, tm, wh, th):
+            if w is not None:
+                w.abort()
         shutil.rmtree(part, ignore_errors=True)
         raise
+    by_method: dict[str, int] = {}
+    for v in iv.values():
+        for _, _, m in v:
+            by_method[m] = by_method.get(m, 0) + 1
+    cz = causality(params)
+    filt_text = {"iir": "Butterworth IIR (causal)", "iir_zp": "Butterworth IIR forward-backward (zero phase, non-causal)",
+                 "fir": "linear-phase FIR (Kaiser window, low-pass + decimation, high-pass), delay taken out: retrospective"}[mf]
     res = dict(version=RESULT_VERSION, record=record.id, params=params.to_json(), fs_in=fs, samples_in=n, left_out=sorted(left), kept=kept,
                rows=mont.names, montage=params.montage.label(), dropped=mont.dropped, groups=mont.groups,
                main=dict(fs=params.out_fs, samples=n_main, band=[params.highpass_hz, params.lowpass_hz], notch=None if not params.notch_hz else dict(hz=params.notch_hz, harmonics=params.notch_harmonics),
-                         **(dict(causal=False, filter="linear-phase FIR (Kaiser window, low-pass + decimation, high-pass), delay taken out: retrospective", **fir_info) if use_fir
-                            else dict(causal=True, filter="Butterworth IIR (causal)"))),
-               handling=dict(stim=params.stim_handling, scope=params.stim_scope, bad=params.bad_handling, contacts=len(intervals or {}), stretches=sum(len(v) for v in (intervals or {}).values()),
-                             seconds=round(sum(b - a for v in (intervals or {}).values() for a, b in v) / fs, 1)),
-               hfo=None if hfo is None else dict(hfo, causal=False, filter="linear-phase FIR (Remez), delay taken out: retrospective by the delay"),
+                         filter_kind=mf, filter=filt_text, causal=FILTER_CAUSAL[mf], **main_info),
+               handling=dict(stim=params.stim_handling, scope=params.stim_scope, bad=params.bad_handling, contacts=len(iv), stretches=sum(len(v) for v in iv.values()),
+                             seconds=round(sum(e - s for v in iv.values() for s, e, _ in v) / fs, 1), by_method=by_method),
+               hfo=None if hfo is None else dict(hfo, filter_text=FILTER_TEXT[hf]),
+               causality=cz, causal_overall=cz["causal"], preset=preset_of(params),
                signal_sha256=record.meta.get("extraction", {}).get("signal_sha256", ""), seconds=round(time.time() - t0, 2), **(extra or {}))
     (part / "result.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
     (part / "done.json").write_text(json.dumps(dict(done=True)), encoding="utf-8")
