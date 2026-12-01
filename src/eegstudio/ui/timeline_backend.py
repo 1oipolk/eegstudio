@@ -59,6 +59,10 @@ class TimelineBackend(QObject):
         self._started_gen = 0
         self._timeline: Timeline | None = None
 
+    def set_callbacks(self, build, apply, current=None) -> None:
+        """What builds and shows the state: the window changes them when it changes the branch it shows (EEG records / sEEG records)."""
+        self._build, self._apply, self._current = build, apply, current
+
     # ------------------------------------------------------------------ properties
     @pyqtProperty(bool, notify=changed)
     def busy(self):

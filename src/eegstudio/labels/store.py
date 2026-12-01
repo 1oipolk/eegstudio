@@ -38,6 +38,9 @@ TRACK_COLORS_AUTO = "#9c30e8"  # the model's labels, until the person gives one 
 WAVE_CATEGORIES = ("onset", "end")  # the doctor marks drawn on the waveform by default: seizure starts and ends (the rest are in the list)
 
 
+from .modality import norm as norm_modality  # noqa: E402
+
+
 class LabelStore:
     def __init__(self, folder: str | Path, duration: float, doctor_log: list[dict] | None = None, coverage=None, rules: dict | None = None, grid: float = 0.0,
                  doctor_comments: list[dict] | None = None, modality: str = ""):
@@ -830,7 +833,7 @@ class LabelStore:
         for f in self.state["finals"].values():
             out.append(dict(id=f["id"], track="final", kind=f["kind"], start=f["start"], end=f["end"], text=f["note"] or f["provenance"].get("text", "") if f.get("provenance") else f["note"],
                             status="accepted", score=None, uncertain=False, badge="model_auto" if f["decision_source"] == "model_auto" else "", editable=True,
-                            pairing=f["pairing"], by=f["by"], at=f["at"], sources=f["sources"]))
+                            pairing=f["pairing"], by=f["by"], at=f["at"], sources=f["sources"], modality=norm_modality(f.get("modality")), contacts=list(f.get("contacts") or [])))
         return out
 
     def _item(self, c: Candidate, covered: str | None, editable: bool = False) -> dict:

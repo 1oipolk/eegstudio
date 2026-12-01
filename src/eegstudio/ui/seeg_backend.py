@@ -20,6 +20,7 @@ from ..seeg import montage as mt
 from ..seeg import tf as tfm
 from ..seeg.export import export_records
 from ..seeg.process import FILTER_CAUSAL, FILTER_TEXT, HFO_PRESETS, PRESETS, ProcessParams, apply_preset, causality, preset_of
+from ..recordings import branch_used
 from ..seeg.record import SeegRecord, list_records
 from ..seeg.session import DecisionError, SeegSession
 from .analysis_backend import Images
@@ -109,7 +110,33 @@ class SeegBackend(QObject):
 
     # ------------------------------------------------------------------ records
     def _dirs(self) -> list[Path]:
-        return list_records(self.records_dir)
+        return [d for d in list_records(self.records_dir) if branch_used(self.work_root, d.name, "seeg")]  # (the person may leave a recording out of this branch)
+
+    def rebind(self, records_dir: str | Path, work_root: str | Path) -> None:
+        """Another work folder: its sEEG records, sessions and decisions replace the current ones."""
+        if self._rec is not None:
+            self._rec.close()
+        self.records_dir, self.work_root = Path(records_dir), Path(work_root)
+        self._rec = self._ses = None
+        self._selected, self._focus, self._message = [], "", ""
+        self._tf_cache.clear()
+        self._tf_range = {}
+        self._tf_req += 1
+        self._tf_info, self._tf_busy, self._tf_error = {}, False, ""
+        self.rescan()
+
+    @pyqtSlot()
+    def rescan(self) -> None:
+        """The records of the folder changed (an import, another branch choice): list them again; when none is open, open the first."""
+        if self._rec is not None and not any(d.name == self._rec.id for d in self._dirs()):
+            self._rec.close()
+            self._rec = self._ses = None
+        first = next(iter(self._dirs()), None)
+        if self._rec is None and first is not None:
+            self.open(first.name)
+        else:
+            self._put_wall()
+            self._changed()
 
     def entries(self) -> list[tuple[SeegRecord, SeegSession]]:
         return [(r, SeegSession(r, self.work_root / "seeg" / r.id, self.operator)) for r in (SeegRecord(d) for d in self._dirs())]

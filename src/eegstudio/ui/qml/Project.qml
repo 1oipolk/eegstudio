@@ -31,7 +31,6 @@ Rectangle {
                         placeholderText: "NKT 文件夹，或包含它的上级文件夹（目前只支持 NKT；只读，不会修改）"; onTextEdited: importer.setFolder(text); onAccepted: importer.scan() }
                     CB { objectName: "browseButton"; text: "浏览…"; enabled: importer.busy === ""; onClicked: sourceDialog.open() }
                     CB { objectName: "scanButton"; text: importer.busy === "scan" ? "扫描中…" : "扫描并导入"; enabled: importer.busy === ""; onClicked: importer.scan() }
-                    CB { objectName: "openSeeg"; text: "打开 sEEG 窗口"; onClicked: project.openSeegWindow() }
                     CB { objectName: "panelToggle"; text: importer.panelOpen ? "收起导入设置" : "导入设置"; visible: importer.layouts.length > 0; onClicked: importer.setPanelOpen(!importer.panelOpen) }
                 }
                 // the graphics adapter that draws the waveforms (detected at the start; the choice is used from the next start)
@@ -62,32 +61,43 @@ Rectangle {
                 ComboBox { objectName: "typeFilter"; implicitWidth: 150; implicitHeight: 26; font.pixelSize: 12; model: project.typeFilters; onActivated: project.setTypeFilter(currentText) }
                 CB { text: "刷新"; enabled: !project.busy; onClicked: project.refresh() }
             } }
-        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: project.busy || project.message !== "" ? 24 : 0; visible: Layout.preferredHeight > 0; color: "#fff7e0"
-            Text { objectName: "projectMessage"; x: 8; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 12; color: "#243746"; width: parent.width - 16; elide: Text.ElideRight; text: project.message } }
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: project.busy || project.message !== "" || shell.message !== "" ? 24 : 0; visible: Layout.preferredHeight > 0; color: "#fff7e0"
+            Text { objectName: "projectMessage"; x: 8; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 12; color: "#243746"; width: parent.width - 16; elide: Text.ElideRight; text: project.message !== "" ? project.message : shell.message } }
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 24; color: "#e9eef2"
             Row { x: 8; anchors.verticalCenter: parent.verticalCenter; spacing: 0
-                Repeater { model: [["记录", 90], ["开始时间", 130], ["类型", 150], ["采样率", 70], ["时长", 60], ["通道", 50], ["状态", 80], ["待确认", 60], ["标签", 130], ["说明", 250]]
+                Repeater { model: [["记录", 90], ["开始时间", 120], ["类型", 130], ["采样率", 62], ["时长", 52], ["EEG 支线", 168], ["sEEG 支线", 176], ["标签", 110], ["说明", 250]]
                     Text { width: modelData[1]; font.pixelSize: 11; font.bold: true; color: "#41546a"; text: modelData[0] } } } }
-        ListView { id: table; objectName: "recordTable"; Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 90; clip: true; model: project.rows
+        ListView { id: table; objectName: "recordTable"; Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 90; clip: true; model: shell.recordings
             ScrollBar.vertical: ScrollBar { }
-            delegate: Rectangle { objectName: "rec_" + modelData.id; width: table.width; height: 28; color: rowMouse.containsMouse ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "#eef2f5"
+            delegate: Rectangle { objectName: "rec_" + modelData.id; width: table.width; height: 28; color: modelData.current ? "#dbe9f6" : rowMouse.containsMouse ? "#e8f0f7" : index % 2 ? "#f7f9fb" : "#eef2f5"
                 Rectangle { width: 4; height: parent.height; color: page.typeColor[modelData.type] }
+                // a click on the row shows the recording (in the branch the window has, or the one it has)
+                MouseArea { id: rowMouse; objectName: "recMouse_" + modelData.id; anchors.fill: parent; hoverEnabled: true; enabled: modelData.processable; onClicked: shell.showRecording(modelData.id) }
                 Row { x: 8; anchors.verticalCenter: parent.verticalCenter; spacing: 0
                     Text { width: 90; font.pixelSize: 12; color: "#243746"; text: modelData.id }
-                    Text { width: 130; font.pixelSize: 11; color: "#41546a"; text: modelData.start }
-                    Text { width: 150; font.pixelSize: 11; color: page.typeColor[modelData.type]; text: modelData.typeName }
-                    Text { width: 70; font.pixelSize: 11; text: modelData.fsText }
-                    Text { width: 60; font.pixelSize: 11; text: modelData.hours.toFixed(2) + " h" }
-                    Text { width: 50; font.pixelSize: 11; text: modelData.channels }
-                    Row { width: 80; spacing: 4; Rectangle { width: 9; height: 9; radius: 5; y: 3; color: page.stateColor[modelData.state] } Text { font.pixelSize: 11; text: modelData.stateText } }
-                    Text { width: 60; font.pixelSize: 11; color: modelData.pending > 0 ? "#a06a00" : "#243746"; text: modelData.state === "none" ? "—" : modelData.pending }
-                    Text { width: 130; font.pixelSize: 11; text: modelData.labelText }
+                    Text { width: 120; font.pixelSize: 11; color: "#41546a"; text: modelData.start }
+                    Text { width: 130; font.pixelSize: 11; color: page.typeColor[modelData.type]; text: modelData.typeName }
+                    Text { width: 62; font.pixelSize: 11; text: modelData.fsText }
+                    Text { width: 52; font.pixelSize: 11; text: modelData.hours.toFixed(2) + " h" }
+                    // the EEG branch of the recording: taken in or left out, its state
+                    Row { width: 168; spacing: 2
+                        CheckBox { objectName: "useEeg_" + modelData.id; width: 24; height: 24; padding: 0; enabled: modelData.hasEeg; checked: modelData.hasEeg && modelData.useEeg
+                            ToolTip.visible: hovered; ToolTip.text: !modelData.hasEeg ? "这个录制没有 EEG 支线的记录" : "让这个录制走 EEG 支线（去掉勾：EEG 页面里不再有它）"; onClicked: shell.setUse(modelData.id, "eeg", checked) }
+                        Rectangle { width: 9; height: 9; radius: 5; y: 8; color: modelData.hasEeg && modelData.useEeg ? page.stateColor[modelData.eegState] : "#d3dbe2" }
+                        Text { width: 130; font.pixelSize: 11; color: modelData.hasEeg && modelData.useEeg ? "#243746" : "#9aa7b4"; elide: Text.ElideRight
+                            text: !modelData.hasEeg ? "—" : !modelData.useEeg ? "没用" : modelData.eegStateText + (modelData.eegState !== "none" && modelData.eegPending > 0 ? "（待确认 " + modelData.eegPending + "）" : "") } }
+                    // the sEEG branch
+                    Row { width: 176; spacing: 2
+                        CheckBox { objectName: "useSeeg_" + modelData.id; width: 24; height: 24; padding: 0; enabled: modelData.hasSeeg; checked: modelData.hasSeeg && modelData.useSeeg
+                            ToolTip.visible: hovered; ToolTip.text: !modelData.hasSeeg ? "这个录制没有 sEEG 触点的记录" : "让这个录制走 sEEG 支线（去掉勾：sEEG 页面里不再有它）"; onClicked: shell.setUse(modelData.id, "seeg", checked) }
+                        Rectangle { width: 9; height: 9; radius: 5; y: 8; color: modelData.hasSeeg && modelData.useSeeg ? page.stateColor[modelData.seegResult] : "#d3dbe2" }
+                        Text { width: 138; font.pixelSize: 11; color: modelData.hasSeeg && modelData.useSeeg ? "#243746" : "#9aa7b4"; elide: Text.ElideRight
+                            text: !modelData.hasSeeg ? "—" : !modelData.useSeeg ? "没用" : modelData.seegResultText + (modelData.seegRemoved > 0 ? "（去掉 " + modelData.seegRemoved + "）" : "") } }
+                    Text { width: 110; font.pixelSize: 11; text: modelData.labelText }
                     Text { width: 250; font.pixelSize: 10; color: "#8a5a00"; elide: Text.ElideRight; text: modelData.note }
                 }
-                // a click shows the record on the timeline
-                MouseArea { id: rowMouse; anchors.fill: parent; hoverEnabled: true; enabled: modelData.processable; onClicked: project.showRecord(modelData.id) }
             }
-            Text { visible: project.rows.length === 0; anchors.centerIn: parent; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 13; color: "#6b7a89"; text: "这个工作文件夹里还没有记录。
+            Text { visible: shell.recordings.length === 0; anchors.centerIn: parent; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 13; color: "#6b7a89"; text: "这个工作文件夹里还没有记录。
 选好数据源文件夹（NKT 或其上级），点“扫描并导入”。" } }
         Text { Layout.fillWidth: true; Layout.margins: 6; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"
             text: "这一页只看状态。所有记录按时间排好、一起预处理（② 预处理：一步一步或自动）、一起显示在 ③ 检查的时间线上；点一行就在时间线上看它。EEG（500 Hz）和 sEEG 文件里的头皮导联（2000 Hz）一起处理，输出都是 250 Hz；仅含 sEEG 触点的文件只登记。" }

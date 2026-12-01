@@ -23,6 +23,8 @@ from ..viewer_core.timeline import Segment
 from ..viewer_core.prob_curve import ProbCurve
 from ..viewer_core.viewmodel import END_COLOR, START_COLOR, TRACK_COLORS, TRACK_NAMES, LabelItem
 
+from ..labels.modality import NAMES as MODALITY_NAMES  # noqa: E402
+
 STATUS_TEXT = dict(pending="待判读", accepted="已接受", rejected="已拒绝", uncertain="不确定", covered="内部标签（无效）")
 SEIZURE_TEXT = dict(seizure="有发作（已有最终事件）", none="无发作（已审阅完成）", unknown="未知（尚未审阅完成）")
 ALL_FILTERS = {"全部": None, "医生": "doctor", "自动": "auto"}
@@ -97,6 +99,8 @@ class LabelBackend(QObject):
         path, masks and detector cache)."""
         super().__init__()
         self.viewer = viewer
+        self.branch = "eeg"  # which branch the window shows: the detectors are scalp models, a sEEG view offers none
+        self.pair_guard = lambda rid: (False, "")  # (record id) -> (can an event be about both branches?, why not): set by the window (``recordings.Recording.pairable``)
         self._drag = None  # a handle that is being dragged: dict(id, s, e) until the mouse is released
         self._mask_cache: dict = {}  # record id -> ((masks file, its stamp), mask_share.MaskIndex or None)
         self._selected: str = ""  # what the inspector shows (a candidate, a final event, or a plain doctor mark)
@@ -321,7 +325,15 @@ class LabelBackend(QObject):
                     score=-1.0 if i.get("score") is None else float(i["score"]), text=i.get("text", ""), channels=len(i.get("channels", [])), uncertain=bool(i.get("uncertain")),
                     badge=i.get("badge", ""), editable=bool(i.get("editable")), judgeable=i["track"] != "final" and i["status"] != "info", category=i.get("category", ""),
                     categoryName=i.get("categoryName", ""), candidate=bool(i.get("candidate")), record=i.get("record", ""), onWave=bool(i.get("onWave", True)),
-                    role=i.get("role", ""), **self._mask_fields(i.get("record", ""), s, e))
+                    role=i.get("role", ""), modality=i.get("modality", ""), modalityName=MODALITY_NAMES.get(i.get("modality", ""), ""), contacts=" ".join(i.get("contacts") or []),
+                    **self._both(i), **self._mask_fields(i.get("record", ""), s, e))
+
+    def _both(self, i: dict) -> dict:
+        """Can the event be set to 'both'? Only a final event of a recording whose two branches are in use and share a clock (``pair_guard``)."""
+        if i.get("track") != "final":
+            return dict(canBoth=False, bothReason="")
+        ok, why = self.pair_guard(i.get("record", ""))
+        return dict(canBoth=bool(ok), bothReason="" if ok else why)
 
     # ------------------------------------------------------------------ how much of a seizure the quality masks take away
     def _mask_index(self, rid: str):
@@ -492,6 +504,11 @@ class LabelBackend(QObject):
     @pyqtProperty("QVariantMap", notify=changed)
     def selected(self):
         return self._g("selected", {})
+
+    @pyqtProperty(str, notify=changed)
+    def branchName(self):
+        """Which branch the window shows (the detectors are scalp models: the model section is hidden in the sEEG branch)."""
+        return self.branch
 
     @pyqtProperty("QVariantList", notify=changed)
     def finals(self):
@@ -939,6 +956,23 @@ class LabelBackend(QObject):
 
         self._guard(go, "已删除人工段（可撤销）")
 
+    @pyqtSlot(str)
+    def setSelectedModality(self, modality):
+        """What the selected final event is about: eeg | seeg | both. 'both' only where the recording's two branches are both in use and share a clock."""
+        from ..labels.modality import BOTH, MODALITIES, norm
+        m = norm(modality)
+        row = next((r for r in self._g("finals", []) if r["id"] == self._selected), None)
+        if row is None:
+            self._changed("先选一个最终事件")
+            return
+        if m not in MODALITIES:
+            self._changed(f"模态要是 {MODALITIES} 之一")
+            return
+        if m == BOTH and not row.get("canBoth"):
+            self._changed("不能改成“两者”：" + (row.get("bothReason") or "这个录制不是两条支线都在用"))
+            return
+        self._guard(lambda: self.store.set_event_modality(self._selected, m), f"这个事件现在是关于：{MODALITY_NAMES[m]}（可撤销）")
+
     @pyqtSlot()
     def deleteDraft(self):  # (the old name)
         self.deleteSelected()
@@ -1063,6 +1097,9 @@ class LabelBackend(QObject):
         """scope: 'all' (every record, whole length; the model is loaded once) or 'selection' (the box selection in the viewer, inside one record, with the detector's
         own context)."""
         if self._scanning:
+            return
+        if self.branch == "seeg":
+            self._changed("sEEG 没有可用的自动检测模型（现有模型都是头皮模型，没有在触点上评估过）")
             return
         if not self.records:
             self._changed("没有可扫描的记录")

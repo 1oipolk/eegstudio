@@ -1,0 +1,194 @@
+"""The sEEG branch's hold on the shared viewer, analysis, labelling and timeline backends (Qt side, no window).
+
+The viewer, the analysis page, the labelling backend and the timeline are ONE set in the application (``PLAN_SEEG.md``: one window, EEG and sEEG side by side); a branch is what
+they show. ``SeegBinding`` knows how to show the sEEG branch in them: the state of the open recording alone (raw signal, S1 marks), the state of all of a patient's recordings on one
+timeline (stages S0 raw / S1 marks / S2 main band / S3 HFO), the label set of each recording, the person's decisions on the marks (saved per recording), and what to do when a
+recording is opened, a result is about to be replaced (the viewer must let go of the mapped files first, on Windows) or a result is ready. While the binding is not ``active``
+(the window shows the other branch) none of these touch the viewer.
+"""
+from __future__ import annotations
+
+import gc
+import json
+from pathlib import Path
+
+import numpy as np
+
+from ..labels.group import GroupLabels
+from ..seeg.labels import make_store
+from ..seeg.record import SeegRecord, list_records
+from ..seeg.session import SeegSession
+from ..seeg.viewer_state import build_record_state, build_timeline_state
+from ..viewer_core.timeline import Timeline
+
+PLACEHOLDER = "__none__"
+
+
+def make_placeholder(work_root: Path) -> SeegRecord:
+    """A minute of zeros (two contacts) that stands in while no record exists, so every page has something to bind to."""
+    d = Path(work_root) / ".placeholder_seeg"
+    if not (d / "done.json").exists():
+        d.mkdir(parents=True, exist_ok=True)
+        np.save(d / "signal.npy", np.zeros((2, 250 * 60), np.int16))
+        ch = [dict(uid=f"seeg:{i}", name=f"A'{i + 1}", original=f"A'{i + 1}", kind="seeg", source_index=i, uv_per_count=0.390625, shaft="A", contact=i + 1) for i in range(2)]
+        meta = dict(schema=1, kind="eegstudio_seeg_v1", branch="seeg", id=PLACEHOLDER, fs=250, samples=250 * 60, start_local="2000-01-01T00:00:00", record_type="seeg_only", patient_key="",
+                    channels=ch, shafts=[dict(name="A", contacts=["A'1", "A'2"], numbers=[1, 2], complete=True)], source=dict(name="", size=0), extraction=dict(signal_sha256=""))
+        (d / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        (d / "doctor_events.json").write_text(json.dumps(dict(log=[], cmt=None)), encoding="utf-8")
+        (d / "stim.json").write_text("[]", encoding="utf-8")
+        (d / "done.json").write_text('{"done": true}', encoding="utf-8")
+    return SeegRecord(d)
+
+
+class SeegBinding:
+    def __init__(self, seeg, viewer, analysis, labels, timeline, work_dir: str | Path, records_dir: str | Path):
+        self.seeg, self.viewer, self.analysis, self.labels, self.timeline = seeg, viewer, analysis, labels, timeline
+        self.work_dir, self.records_dir = Path(work_dir), Path(records_dir)
+        self.placeholder = make_placeholder(self.work_dir)
+        self.active = True
+        self.jump: str | None = None
+        self.bound: tuple | None = None
+        self._connected = False
+
+    # ------------------------------------------------------------------ what is open
+    def current(self):
+        if self.seeg.record is not None:
+            return self.seeg.record, self.seeg.session
+        return self.placeholder, None
+
+    @property
+    def analysis_cache(self) -> Path:
+        return self.work_dir / "seeg" / "_analysis_cache"
+
+    def single_state(self):
+        rec, ses = self.current()
+        return build_record_state(rec, ses)
+
+    def show_single(self) -> None:
+        """The open recording alone (raw signal + marks + the stored result): shown at once, while the timeline of the patient is being built."""
+        vm, steps = self.single_state()
+        rec, ses = self.current()
+        vm.inherit_view(self.viewer.vm) if getattr(self.viewer, "vm", None) is not None and self.viewer.vm.duration > 0 else None
+        self.viewer.rebind(vm, steps, ses.overrides() if ses else [], ses.save_overrides if ses else (lambda o: None), getattr(vm, "seeg_base_masks", None))
+        self.viewer.set_scope("record")
+        self.analysis.cache_dir = self.analysis_cache
+        self.analysis.rebind()
+        self.bound = None
+        self.labels.rebind(make_store(rec, ses.labels_dir if ses else self.work_dir / ".placeholder_work" / "labels"), str(rec.path), None, self.work_dir / "seeg" / "_no_detections", records=None,
+                           record_kind="seeg")
+
+    # ------------------------------------------------------------------ the timeline of the patient
+    def patient_entries(self):
+        rec, _ = self.current()
+        if rec.id == PLACEHOLDER:
+            return []
+        mine = rec.meta.get("patient_key", "")
+        out = []
+        for d in list_records(self.records_dir):
+            r = SeegRecord(d)
+            if r.meta.get("patient_key", "") == mine:
+                out.append((r, SeegSession(r, self.work_dir / "seeg" / r.id, self.seeg.operator)))
+            else:
+                r.close()
+        return out
+
+    def build_timeline(self, progress, cancelled):
+        entries = self.patient_entries()
+        if not entries:
+            raise ValueError("没有 sEEG 记录可显示")
+        return build_timeline_state(entries, cache_dir=self.work_dir / "seeg" / "_timeline_cache", progress=progress)
+
+    def bind_labels(self, tl: Timeline, entries_by_id: dict) -> None:
+        parts = []
+        for seg in tl.segments:
+            rec, ses = entries_by_id[seg.id]
+            parts.append((seg, make_store(rec, ses.labels_dir)))
+        key = tuple((s.id, s.offset, s.duration) for s, _ in parts)
+        if self.bound != key:
+            self.bound = key
+            self.labels.rebind(GroupLabels(parts), records=[], record_kind="seeg")
+        else:
+            self.labels._changed()
+
+    def jump_to_record(self, rid: str) -> None:
+        seg = self.viewer.vm.timeline.segment(rid)
+        if seg is not None:
+            span = min(max(self.viewer.vm.vp(0).span, 30.0), 600.0, seg.duration)
+            self.viewer.vm.jump_to(seg.offset + span / 2, span=span)
+            self.viewer.vm.cursor = None
+            self.viewer.stateChanged.emit()
+            self.viewer.refresh()
+
+    def apply_timeline(self, res: dict) -> None:
+        if not self.active:  # (built for the branch the window has left)
+            return
+        old = self.viewer.vm
+        vm2 = res["vm"]
+        vm2.inherit_view(old)
+        self.viewer.rebind(vm2, res["steps"], res["overrides"], res["save_overrides"], res["base_masks"])
+        self.viewer.set_scope("timeline")
+        self.analysis.cache_dir = self.analysis_cache
+        self.analysis.rebind()
+        entries = {r.id: (r, SeegSession(r, self.work_dir / "seeg" / r.id, self.seeg.operator)) for r, _ in self.patient_entries()}
+        self.bind_labels(res["timeline"], entries)
+        rid, self.jump = self.jump, None
+        if rid:
+            self.jump_to_record(rid)
+
+    # ------------------------------------------------------------------ events of the sEEG backend
+    def on_opened(self, rid: str) -> None:
+        if not self.active:
+            return
+        if self.viewer.scope == "timeline" and self.viewer.vm.timeline.segment(rid) is not None:
+            self.jump_to_record(rid)
+            return
+        self.jump = rid
+        self.bound = None
+        self.timeline.invalidate()
+        self.timeline.refresh()
+
+    def release_result(self) -> None:
+        """Before a run: the viewer lets go of the stored result (files that are mapped cannot be replaced on Windows) and shows the raw signal meanwhile."""
+        if not self.active:
+            return
+        self.timeline.invalidate()
+        rec, _ = self.current()
+        ses = self.seeg.session
+        vm2, steps2 = build_record_state(rec, ses, ses.cache_dir if ses else None, results=False)
+        vm2.inherit_view(self.viewer.vm)
+        self.viewer.rebind(vm2, steps2, ses.overrides() if ses else [], ses.save_overrides if ses else (lambda o: None), getattr(vm2, "seeg_base_masks", None))
+        self.viewer.set_scope("record")
+        self.analysis.rebind()  # (the analysis page also holds the state: it must follow)
+        gc.collect()
+
+    def after_result(self) -> None:
+        if not self.active:
+            return
+        self.bound = None
+        self.timeline.invalidate()
+        self.timeline.refresh()
+
+    def connect(self) -> None:
+        if self._connected:
+            return
+        self._connected = True
+        self.seeg.recordOpened.connect(self.on_opened)
+        self.seeg.aboutToProcess.connect(self.release_result)
+        self.seeg.resultReady.connect(self.after_result)
+        self.viewer.overridesChanged.connect(lambda: self.seeg.marksEdited() if self.active else None)  # a mark dismissed / added in the viewer: a result that treats it is stale
+
+    # ------------------------------------------------------------------ the branch comes and goes
+    def activate(self) -> None:
+        """The window shows the sEEG branch now: the shared backends take their state from here."""
+        self.active = True
+        self.viewer.set_seeg_mode(True)
+        self.labels.branch = "seeg"
+        self.timeline.set_callbacks(self.build_timeline, self.apply_timeline, lambda: self.current()[0].id)
+        self.timeline.invalidate()
+        self.show_single()
+        self.bound = None
+        self.timeline.refresh()
+
+    def deactivate(self) -> None:
+        self.active = False
+        self.timeline.invalidate()

@@ -346,6 +346,12 @@ class GroupLabels:
         st.revoke(cid)
         self._did(seg.id)
 
+    def set_event_modality(self, gid: str, modality: str) -> None:
+        """What a final event is about (eeg | seeg | both): the store of the record it lies in changes it."""
+        seg, st, cid = self._split(gid)
+        st.set_event_modality(cid, modality)
+        self._did(seg.id)
+
     def edit_final(self, gid: str, start: float | None, end: float | None) -> None:
         seg, st, cid = self._split(gid)
         st.edit_final(cid, self._local(seg, start), self._local(seg, end))

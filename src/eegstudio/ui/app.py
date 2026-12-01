@@ -181,36 +181,24 @@ def make_placeholder(work_root: Path) -> Path:
 WORKSPACE_LISTENERS: list = []  # called with the folder after the person opens another work folder (the packaged start remembers it)
 
 
-def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", import_folder: str = "", gpu: str | None = None):  # pragma: no cover - needs a display
-    """The window: ① records (a folder of extracted records, EEG and sEEG-file scalp records together), ② preprocessing (all records together), ③ the viewer with
-    analysis, labelling and the doctor's marks. ``path`` is either one record folder (single-record use; ``work_dir`` is that record's work folder) or a folder
-    of records (``work_dir`` is the project's work root with one sub-folder per record).
-
-    The viewer has ONE scope: every record of the patient on one timeline (one record is a timeline of one). Judging, drafting, marking bad stretches, analysing
-    and the detector scans are done on it directly; each action goes to the record it falls in (see ``labels.group``)."""
-    os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
-    import sys
-
-    from PyQt6.QtCore import QTimer, QUrl
-    from PyQt6.QtGui import QGuiApplication
-    from PyQt6.QtQuick import QQuickView
-
+def build_app(path: str, work_dir: str, operator: str = "", import_folder: str = "", with_seeg: bool = True, branch: str | None = None) -> dict:
+    """Everything of the window except the window (no display needed, tested headless): the project, the viewer with its analysis, labelling and timeline, the preprocessing
+    page's backend, the import and export backends, and the closures that connect them. Returns the pieces in a dict (``open_app`` puts them in a window).
+    ``with_seeg``: the sEEG branch is part of the same application (``shell.attach_seeg``: ``parts["shell"]``, ``parts["seeg"]``); ``branch`` is the one the window starts on.
+    ``get_project()`` is the project now (it changes when another work folder is opened)."""
     from ..labels.group import GroupLabels
     from ..pipeline.group import PROCESSABLE, GroupSession
     from ..project import Project
-    from . import wave_item  # noqa: F401  (registers the QML type)
     from .analysis_backend import AnalysisBackend
+    from .export_backend import ExportBackend
+    from .import_backend import ImportBackend
     from .label_backend import LabelBackend
     from .prep_backend import PrepBackend
-    from .import_backend import ImportBackend
     from .project_backend import ProjectBackend
     from .timeline_backend import TimelineBackend
     from .timeline_state import StateCache, build_timeline_state
     from .viewer_backend import ViewerBackend
 
-    from . import gpu as gpu_mod
-    gpu_info = gpu_mod.apply(gpu)  # which graphics adapter draws the window: before the first window exists (the discrete GPU unless the person chose otherwise)
-    app = QGuiApplication.instance() or QGuiApplication(sys.argv)
     path = Path(path)
     single = (path / "done.json").exists()
     if single:
@@ -220,6 +208,7 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
         project = Project(path, work_dir)
         first = next((e for e in project.entries() if e.record_type in ("eeg_only", "seeg_with_scalp")), None)
         rid0 = first.id if first is not None else PLACEHOLDER  # an empty project starts with the placeholder and the import page
+    hooks: dict = {"eeg_active": lambda: True, "record_requested": None, "workspace": []}  # (the window's shell: whether the EEG branch is the one shown, who gets a record asked for in the viewer, who hears of another work folder)
     cur: dict = {}
     grp: dict = {"g": None, "fitted": None}  # the group (all records of the work folder preprocessed as one); fitted: the working preview of the timeline (None: stored results)
     tl_cache = StateCache()
@@ -344,12 +333,16 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
             return
         timeline.invalidate()
         timeline.clear()
+        show_single()
+        prep.rebind(prep_session())
+
+    def show_single() -> None:
+        """The open record alone in the viewer, the analysis and the labelling page (until the timeline is built, or when there is none)."""
         vm2, steps2, ov2, saver2, base2 = state()
         vm2.inherit_view(backend.vm)
         backend.rebind(vm2, steps2, ov2, saver2, base2)
         analysis.cache_dir = cur["cache"]
         analysis.rebind()
-        prep.rebind(prep_session())
         bound["records"] = None
         labels.rebind(make_store(cur["record"], cur["work"] / "labels"), cur["path"], masks_path(), cur["work"] / "detections")
 
@@ -362,7 +355,10 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
             load(first)
             projects.set_current(first)
         elif first is None and cur["id"] != PLACEHOLDER:
-            open_record(PLACEHOLDER)
+            if hooks["eeg_active"]():
+                open_record(PLACEHOLDER)
+            else:
+                load(PLACEHOLDER)  # (the window shows the other branch: the EEG view is rebuilt when the person comes back to it)
             projects.set_current("")
         prep.rebind(prep_session())
         projects.refresh()
@@ -378,6 +374,8 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
         projects.set_current("")
         refresh_workspace()
         for fn in WORKSPACE_LISTENERS:
+            fn(folder)
+        for fn in hooks["workspace"]:
             fn(folder)
         return project
 
@@ -424,12 +422,11 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
         open_record(rid)
 
     timeline = TimelineBackend(backend, build_timeline, apply_timeline, lambda: cur["id"])
-    backend.recordRequested.connect(lambda rid: open_record(rid))
+    backend.recordRequested.connect(lambda rid: (hooks["record_requested"] or open_record)(rid))
 
     projects = ProjectBackend(project, open_record, "" if rid0 == PLACEHOLDER else rid0, start_page=1 if single else 0, switch_workspace=switch_workspace)
     projects.viewRequested.connect(view_record)
     importer = ImportBackend(project, operator)
-    from .export_backend import ExportBackend
     exporter = ExportBackend(project, make_store, operator)
     if import_folder:
         importer.setFolder(import_folder)
@@ -441,6 +438,8 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
         try:  # an exception inside a Qt slot would terminate the process: report it on the page instead
             grp["fitted"] = None
             projects.refresh()
+            if not hooks["eeg_active"]():  # (the window shows the sEEG branch: the EEG view is rebuilt when the person comes back to it)
+                return
             if prep.autoDetect:
                 after["scan"] = True
             if has_timeline():
@@ -459,6 +458,8 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
 
     def show_working(key: str, enter: bool) -> None:
         """The working preview: the steps as the parameters stand now, in the viewer, for all records on the timeline. It replaces the stored results' view until the next run."""
+        if not hooks["eeg_active"]():
+            return
         try:
             g = grp["g"]
             fitted = g.working_fitted() if g is not None else cur["session"].working_fitted()
@@ -506,26 +507,75 @@ def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", imp
     prep.operatorChanged.connect(lambda: setattr(backend, "operatorName", prep.operatorName))
     prep.operatorChanged.connect(lambda: setattr(labels, "operatorName", prep.operatorName))
     prep.operatorChanged.connect(lambda: setattr(exporter, "operator", prep.operatorName))
+    parts = dict(backend=backend, analysis=analysis, prep=prep, labels=labels, projects=projects, importer=importer, timeline=timeline, exporter=exporter, cur=cur, grp=grp,
+                bound=bound, after=after, single=single, has_timeline=has_timeline, open_record=open_record, refresh_workspace=refresh_workspace, switch_workspace=switch_workspace,
+                build_timeline=build_timeline, apply_timeline=apply_timeline, bind_labels=bind_labels, jump_to_record=jump_to_record, group_cache=group_cache, masks_path=masks_path,
+                make_store=make_store, apply_locks=apply_locks, get_project=lambda: project, operator=operator, load=load, hooks=hooks, show_single=show_single)
+    if with_seeg:
+        from .shell import attach_seeg
+        attach_seeg(parts, branch)
+    return parts
+
+
+
+def make_app_view(parts: dict, size=(1100, 680), gpu_backend=None):  # pragma: no cover - needs Qt Quick (tested by tools/seeg_ui_check.py --unified on the offscreen platform)
+    """The window's QML view for ``parts`` (from ``build_app``), not shown: the backends as context properties, the image providers, the viewer's scene-graph items."""
+    from PyQt6.QtCore import QUrl
+    from PyQt6.QtQuick import QQuickView
+
+    from . import wave_item
+
     view = QQuickView()
     view.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
     ctx = view.engine().rootContext()
-    gpu_be = gpu_mod.backend(gpu_info)
-    for name, obj in (("backend", backend), ("analysis", analysis), ("prep", prep), ("labels", labels), ("project", projects), ("importer", importer), ("timeline", timeline),
-                      ("gpu", gpu_be), ("exporter", exporter)):
-        ctx.setContextProperty(name, obj)
-    view.engine().addImageProvider("analysis", analysis.images)
-    view._keep = (backend, analysis, prep, cur, labels, projects, importer, timeline, grp, gpu_be, exporter)  # the Python objects live as long as the window
+    for name, key in (("backend", "backend"), ("analysis", "analysis"), ("prep", "prep"), ("labels", "labels"), ("project", "projects"), ("importer", "importer"), ("timeline", "timeline"),
+                      ("exporter", "exporter"), ("shell", "shell"), ("seeg", "seeg")):
+        ctx.setContextProperty(name, parts[key])
+    if gpu_backend is not None:
+        ctx.setContextProperty("gpu", gpu_backend)
+    view.engine().addImageProvider("analysis", parts["analysis"].images)
+    view.engine().addImageProvider("seeg", parts["seeg"].images)
+    view._keep = (parts["backend"], parts["analysis"], parts["prep"], parts["cur"], parts["labels"], parts["projects"], parts["importer"], parts["timeline"], parts["grp"], gpu_backend,
+                  parts["exporter"], parts)  # the Python objects live as long as the window
     view.setSource(QUrl.fromLocalFile(str(Path(__file__).parent / "qml" / "Main.qml")))
     if view.status() != QQuickView.Status.Ready:
         raise SystemExit("QML errors: " + "; ".join(e.toString() for e in view.errors()))
     view.resize(*size)
-    view.show()
     root = view.rootObject()
+    backend = parts["backend"]
     backend.set_items([[root.findChild(wave_item.WaveItem, f"wave_{p}_{l}") for l in (0, 1)] for p in (0, 1)])
     backend.set_mask_items([root.findChild(wave_item.MaskItem, f"masks_{p}") for p in (0, 1)],
                            [(root.findChild(wave_item.MaskItem, f"laneRects_{p}"), root.findChild(wave_item.MaskItem, f"lineRects_{p}")) for p in (0, 1)],
                            root.findChild(wave_item.MaskItem, "overviewRects"))
     backend.set_bad_lane_items([root.findChild(wave_item.MaskItem, f"badLane_{p}") for p in (0, 1)])
+    return view
+
+
+def open_app(path: str, work_dir: str, size=(1100, 680), operator: str = "", import_folder: str = "", gpu: str | None = None, branch: str | None = None):  # pragma: no cover - needs a display
+    """The window: ① records (a folder of extracted records, EEG and sEEG-file scalp records together), ② preprocessing (all records together), ③ the viewer with
+    analysis, labelling and the doctor's marks. ``path`` is either one record folder (single-record use; ``work_dir`` is that record's work folder) or a folder
+    of records (``work_dir`` is the project's work root with one sub-folder per record).
+
+    The viewer has ONE scope: every record of the patient on one timeline (one record is a timeline of one). Judging, drafting, marking bad stretches, analysing
+    and the detector scans are done on it directly; each action goes to the record it falls in (see ``labels.group``)."""
+    os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
+    import sys
+
+    from PyQt6.QtCore import QTimer, QUrl
+    from PyQt6.QtGui import QGuiApplication
+    from PyQt6.QtQuick import QQuickView
+
+    from . import gpu as gpu_mod
+    from . import wave_item  # noqa: F401  (registers the QML type)
+
+    gpu_info = gpu_mod.apply(gpu)  # which graphics adapter draws the window: before the first window exists (the discrete GPU unless the person chose otherwise)
+    app = QGuiApplication.instance() or QGuiApplication(sys.argv)
+    parts = build_app(path, work_dir, operator, import_folder, True, branch)
+    backend, analysis, prep, labels, projects, importer, timeline, exporter = (parts[k] for k in ("backend", "analysis", "prep", "labels", "projects", "importer", "timeline", "exporter"))
+    gpu_be = gpu_mod.backend(gpu_info)
+    view = make_app_view(parts, size, gpu_be)
+    view.show()
+    backend, timeline, prep, analysis, has_timeline = parts["backend"], parts["timeline"], parts["prep"], parts["analysis"], parts["has_timeline"]
     if has_timeline():  # the records of the work folder are one timeline: that is what the viewer shows
         QTimer.singleShot(0, timeline.refresh)
     return app, view, backend, prep, analysis

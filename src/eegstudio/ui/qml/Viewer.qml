@@ -658,12 +658,19 @@ Rectangle {
                                             CB { text: "起=光标"; onClicked: labels.setBoundaryToCursor("start") }
                                             CB { text: "止=光标"; onClicked: labels.setBoundaryToCursor("end") }
                                             CB { objectName: "deleteSegment"; text: "删除这段"; onClicked: labels.deleteSelected() } }
+                                        // what the event is about: the scalp, the contacts, or both ("both" only for a recording whose two branches are in use and share a clock)
+                                        Row { objectName: "modalityRow"; visible: labels.selected.track === "final"; spacing: 4
+                                            CL { text: "这个事件关于"; anchors.verticalCenter: parent.verticalCenter }
+                                            Chip { objectName: "modEeg"; text: "EEG"; checked: labels.selected.modality === "eeg"; onClicked: labels.setSelectedModality("eeg") }
+                                            Chip { objectName: "modSeeg"; text: "sEEG"; checked: labels.selected.modality === "seeg"; onClicked: labels.setSelectedModality("seeg") }
+                                            Chip { objectName: "modBoth"; text: "两者"; checked: labels.selected.modality === "both"; enabled: labels.selected.canBoth === true; opacity: enabled ? 1.0 : 0.45
+                                                ToolTip.visible: hovered && !enabled; ToolTip.text: labels.selected.bothReason ? labels.selected.bothReason : ""; onClicked: labels.setSelectedModality("both") } }
                                         Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: "也可以在波形上拖动这段两端的把手改起止；删错了点“撤销”。" } } }
                                 Text { visible: labels.selected.id !== undefined && labels.selected.editable !== true; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#5a6b7c"
                                     text: (labels.selected.trackName ? labels.selected.trackName + "：" : "") + (labels.selected.text ? labels.selected.text : "") + "（参考，不用处理；要记为发作就在这里加一个人工段）" }
                                 // the model (collapsed)
-                                CB { objectName: "autoToggle"; width: parent.width; text: (judgeCol.showAuto ? "▾ " : "▸ ") + "自动判别（模型）" + (labels.scanning ? " · " + Math.round(labels.scanProgress * 100) + " %" : ""); onClicked: judgeCol.showAuto = !judgeCol.showAuto }
-                                Column { visible: judgeCol.showAuto; width: parent.width; spacing: 4
+                                CB { objectName: "autoToggle"; visible: labels.branchName !== "seeg"; height: visible ? implicitHeight : 0; width: parent.width; text: (judgeCol.showAuto ? "▾ " : "▸ ") + "自动判别（模型）" + (labels.scanning ? " · " + Math.round(labels.scanProgress * 100) + " %" : ""); onClicked: judgeCol.showAuto = !judgeCol.showAuto }
+                                Column { visible: judgeCol.showAuto && labels.branchName !== "seeg"; width: parent.width; spacing: 4
                                     // which models are run (several can be ticked; the same setting as on the preprocessing page) and which one is SHOWN (one at a time)
                                     Flow { width: parent.width; spacing: 4
                                         CL { text: "运行"; height: 26; verticalAlignment: Text.AlignVCenter }

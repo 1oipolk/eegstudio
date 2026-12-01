@@ -279,7 +279,7 @@ def preview(read, samples: int, fitted: Fitted, t0: float, t1: float, keys=("S1"
 | `work/stages/S?.npz`、`work/stages.json` | 运行到此步的阶段包络与指纹 | `src/eegstudio/pipeline/session.py:351-352` |
 | `work/steps.json` | 逐步确认 | `src/eegstudio/pipeline/session.py:487-497` |
 
-新结果写完以后，旧的结果目录会被删除（尽力而为：仍被映射的目录留到下次，`src/eegstudio/pipeline/session.py:499-504`）。命令行入口有 `eegstudio process RECORD --out DIR [--reference …] [--asr] [--interpolate]`、`eegstudio batch RECORDS --work W [--jobs N] [--params FILE]`、`eegstudio ablate …`（`src/eegstudio/cli.py:320-362`，见附录）。
+新结果写完以后，旧的结果目录会被删除（尽力而为：仍被映射的目录留到下次，`src/eegstudio/pipeline/session.py:499-504`）。命令行入口有 `eegstudio process RECORD --out DIR [--reference …] [--asr] [--interpolate]`、`eegstudio batch RECORDS --work W [--jobs N] [--params FILE]`、`eegstudio ablate …`（`src/eegstudio/cli.py:321-363`，见附录）。
 
 ### 4.6 参数签名与“过期”
 
@@ -329,7 +329,7 @@ def signature(cfg: dict, upto: str) -> str:
 
 - 统一参数表：以第一条已经保存过自己参数表的记录为准，其余记录采用它的表（各自保留自己的通道列表）（`src/eegstudio/pipeline/group.py:68-79`）。
 - 改参数：先在每条记录的副本上试一遍，任何一条拒绝就一条都不改（`src/eegstudio/pipeline/group.py:99-109`）；导入参数文件也是全有或全无（`src/eegstudio/pipeline/group.py:126-141`）。
-- 并行：质量检测 + ASR 校准（`_work_job`）、运行到此步（`_step_job`）、全部运行（`project.batch_process` → `process_one` → `PrepSession.run`）都用 `concurrent.futures.ProcessPoolExecutor`。工作进程数默认 `max(1, min(6, CPU 数 − 2))`（`src/eegstudio/pipeline/group.py:27-28`、`src/eegstudio/pipeline/group.py:31-53`、`src/eegstudio/pipeline/group.py:270-281`、`src/eegstudio/pipeline/group.py:338-349`、`src/eegstudio/project.py:190-238`）。每个工作进程按记录 id 重新打开自己的会话，记录之间互不依赖。一条记录失败只记在报告里，只有全部失败才报错（`src/eegstudio/pipeline/group.py:350-352`、`src/eegstudio/pipeline/group.py:397-399`）。取消在记录之间生效。全部运行时，已是最新（fresh）的记录跳过，每完成一条就重写一次 `batch_report.json`（`src/eegstudio/project.py:201-202`、`src/eegstudio/project.py:216-220`）。
+- 并行：质量检测 + ASR 校准（`_work_job`）、运行到此步（`_step_job`）、全部运行（`project.batch_process` → `process_one` → `PrepSession.run`）都用 `concurrent.futures.ProcessPoolExecutor`。工作进程数默认 `max(1, min(6, CPU 数 − 2))`（`src/eegstudio/pipeline/group.py:27-28`、`src/eegstudio/pipeline/group.py:31-53`、`src/eegstudio/pipeline/group.py:270-281`、`src/eegstudio/pipeline/group.py:338-349`、`src/eegstudio/project.py:193-241`）。每个工作进程按记录 id 重新打开自己的会话，记录之间互不依赖。一条记录失败只记在报告里，只有全部失败才报错（`src/eegstudio/pipeline/group.py:350-352`、`src/eegstudio/pipeline/group.py:397-399`）。取消在记录之间生效。全部运行时，已是最新（fresh）的记录跳过，每完成一条就重写一次 `batch_report.json`（`src/eegstudio/project.py:204-205`、`src/eegstudio/project.py:219-223`）。
 - 逐步确认属于“这批记录 + 这张表”：签名是 `signature + sha1(记录 id 列表)[:6]`，写在 `<工作根>/group/steps.json`（`src/eegstudio/pipeline/group.py:355-380`）。
 - P12 的实测规模：23 条记录、88.7 小时，并行质量检测约 185 s，复用已看过的质量检测后全部运行 73 s（`docs/p12_findings.md` 真实数据测试表）。
 
@@ -820,7 +820,7 @@ P5 的数据：P1、P3 各两个已审核发作（每段 10 分钟），加上�
 - 高通 1 Hz 使事件和对照都降到约 94 %，整段差 0.65，所以保持 0.5 Hz。不陷波在这些记录里差别很小，但仍保留陷波。
 - 局限：只有 4 个事件，只能当线索，不能当结论；指标是 RMS，不是检测性能。
 
-命令行：`eegstudio ablate RECORD --out DIR [--start S] [--seconds 600] [--event a,b] [--variants …]`（`src/eegstudio/cli.py:330-337`）。
+命令行：`eegstudio ablate RECORD --out DIR [--start S] [--seconds 600] [--event a,b] [--variants …]`（`src/eegstudio/cli.py:331-338`）。
 
 ### 4.16 与旧引擎逐位一致
 

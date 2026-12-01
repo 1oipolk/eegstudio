@@ -19,6 +19,7 @@ from .ingest.scalp_record import KIND, ScalpRecord
 from .labels.rules import markers_from_log
 from .pipeline import cards
 from .pipeline.session import Cancelled, PrepSession
+from .recordings import branch_used
 
 TYPE_NAMES = {"eeg_only": "EEG", "seeg_with_scalp": "sEEG文件·头皮导联", "seeg_only": "仅sEEG"}
 DEFAULT_PROFILES = {"eeg_only": dict(), "seeg_with_scalp": dict()}  # flat parameter key -> value, e.g. {"processing.reference": "robust"}
@@ -103,6 +104,8 @@ class Project:
                     continue
                 if meta.get("kind") != KIND or (self.only and d.name != self.only):
                     continue
+                if self.fixed_work is None and not branch_used(self.work_root, meta["id"], "eeg"):
+                    continue  # (the person did not take this recording into the EEG branch)
                 names = [c["name"] for c in meta["channels"]]
                 try:
                     contacts = len(json.loads((d / "seeg_registry.json").read_text(encoding="utf-8")).get("contacts", []))

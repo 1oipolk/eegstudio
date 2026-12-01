@@ -20,7 +20,8 @@
 | `seeg/labels.py` | 标签库（带模态 `seeg`，事件可带触点） |
 | `seeg/export.py` | 导出 EDF+ / NPZ、刺激和掩码表、汇总 |
 | `seeg/cli_cmds.py` | 命令行 `seeg-list`、`seeg-quality`、`seeg-marks`、`seeg-remove`、`seeg-process`、`seeg-export` |
-| `ui/seeg_backend.py`、`ui/seeg_app.py`、`qml/Seeg*.qml` | sEEG 窗口：记录页、触点与处理页、导出页；检查页复用通用查看器 |
+| `recordings.py`、`labels/modality.py` | 录制（一个文件的两条支线）、每条支线用不用、同一时钟的核对；事件的模态 |
+| `ui/shell.py`、`ui/seeg_binding.py`、`ui/seeg_backend.py`、`qml/Seeg*.qml` | 一个窗口里的 sEEG：`Shell`（当前录制、分支开关、录制表）、`SeegBinding`（sEEG 在共用的查看器/分析/标签/时间线里的状态）、`SeegBackend`（触点页、处理、导出） |
 
 ### 10.2 增益：由文件头决定，不由灵敏度代码
 
@@ -135,7 +136,7 @@ Windows 上结果文件被查看器映射时不能替换：处理前窗口先让
 
 ### 10.10 窗口
 
-`eegstudio seeg-app --work <工作文件夹>`（或 EEG 窗口“① 记录”页的“打开 sEEG 窗口”，另起一个进程）：① sEEG 记录、② 触点与处理（左：S1 标出的统计和“到波形里检查”、S2 处理方法、主频带和它的滤波器 IIR/FIR、参考的点选编辑、HFO；右：**一个触点的时频图**——全记录 + 细看窗口，按钮或方向键切换触点（←→ 按表的顺序，↑↓ 同轴），点概览把细看窗口移到那里，“去掉这个触点”；谱图墙（每格有触点名，点一格看那个触点）；触点表（点一行看那个触点））、③ 检查（通用查看器 + 分析 + 标签）、④ 导出。导入页（EEG 窗口）每种布局有“EEG 支线 / sEEG 支线”两个勾选框，sEEG 记录提取到工作文件夹的 `records_seeg`。窗口没有在真实屏幕上看过，但交互在 Qt 的 offscreen 平台 + 软件渲染下用真实的 QML、真实的后端、模拟的鼠标和键盘测过（`tools/seeg_ui_check.py`，见 10.11），并能把页面抓成图（软件渲染不画波形线，但画图片、文字、列表和布局）；真实记录上同样驱动过（`tools/seeg_ui_real.py`）。
+（这一节写 sEEG 在窗口里的页面；窗口本身见 10.14。）② 触点与处理（左：S1 标出的统计和“到波形里检查”、S2 处理方法、主频带和它的滤波器 IIR/FIR、参考的点选编辑、HFO；右：**一个触点的时频图**——全记录 + 细看窗口，按钮或方向键切换触点（←→ 按表的顺序，↑↓ 同轴），点概览把细看窗口移到那里，“去掉这个触点”；谱图墙（每格有触点名，点一格看那个触点）；触点表（点一行看那个触点））、③ 检查（通用查看器 + 分析 + 标签）、④ 导出。导入页每种布局有“EEG 支线 / sEEG 支线”两个勾选框，sEEG 记录提取到工作文件夹的 `records_seeg`。窗口没有在真实屏幕上看过，但交互在 Qt 的 offscreen 平台 + 软件渲染下用真实的 QML、真实的后端、模拟的鼠标和键盘测过（`tools/seeg_ui_check.py`，见 10.11），并能把页面抓成图（软件渲染不画波形线，但画图片、文字、列表和布局）；真实记录上同样驱动过（`tools/seeg_ui_real.py`）。
 
 ### 10.11 测试
 
@@ -151,7 +152,7 @@ Windows 上结果文件被查看器映射时不能替换：处理前窗口先让
 - 主频带 FIR 的两级设计和系数个数是我定的（60 dB、过渡带 = 高通截止频率），没有与别的 FIR 设计比较过。
 - 增益规则（`0x1820`）没有厂商文档，只在 15 个文件上与转换器核对。
 - 谱图墙和触点表的数值**不是判定**；没有真值，没有评价它们。
-- 窗口的外观没有在真实屏幕上检查；`打开 sEEG 窗口` 按钮用 `python -m eegstudio.cli` 起进程，打包版是否可用没有验证。
+- 窗口的外观没有在真实屏幕上检查（只在离屏渲染里抓过图）。
 - 同一患者的 EEG 和 sEEG 不在同一时间线上（分开看）。
 
 
@@ -161,4 +162,21 @@ Windows 上结果文件被查看器映射时不能替换：处理前窗口先让
 
 **标签是录制的，不是支线的**：`<work>/<id>/labels`（EEG 支线一直用的位置）；sEEG 一侧以前写在 `<work>/seeg/<id>/labels`，现在 `SeegSession.labels_dir` 指向共享的那份，旧的在第一次用时搬过去（共享的还空时；两边都有就用共享的，旧的不动并留下 `labels_not_merged.txt`）。每个最终事件有 `modality`：`eeg`（旧的空值也是 EEG）、`seeg`、`both`；`LabelStore.set_event_modality`（可撤销，写审计）；`LabelStore.finals(branch)` 只给关于那条支线或两者的事件。医生的 LOG/CMT 标记和审阅状态整个录制只有一份。EEG 导出和 sEEG 导出各只含自己的事件（和 `both`）；合并时（`export_combined` → `merge_label_rows`）同一条事件（录制、来源、种类、起止、文字、触点都相同）只留一行：医生标记原先两边都写，现在合并后一行，`modality` 是 `both`。EEG 的 `labels.csv` 加了 `modality`、`contacts` 两列。
 
-**过渡期的限制**：窗口还是两个（EEG 窗口和 sEEG 窗口是两个进程），它们现在共用同一份标签，**不要同时在两个窗口里改同一个录制的标签**（后写的会盖掉先写的）；合成一个窗口后这个问题就没有了。
+**两个窗口的限制已经没有了**：EEG 和 sEEG 现在在同一个窗口、同一个进程里（10.14），标签库在内存里只有一份。
+
+
+### 10.14 一个窗口里的两条支线（`ui/app.py` 的 `build_app`、`ui/shell.py`、`ui/seeg_binding.py`）
+
+**结构**：`build_app(path, work)` 造出窗口的全部部件（项目、查看器、分析、标签、时间线、预处理页、导入和导出后端）而不造窗口，所以能无显示地测；`make_app_view(parts)` 把它们放进 QML 视图。sEEG 支线由 `attach_seeg(parts)` 加进去：`SeegBackend`（触点页：时频图、S1/S2、参数、导出）、`SeegBinding`、`Shell`（QML 里的名字 `shell`、`seeg`）。**只有一个查看器、一个分析后端、一个标签后端、一个时间线后端**——它们是“当前分支的东西”，`Viewer.qml` 里按名字引用 `backend`/`labels`/`analysis` 共 450 多处，放两个实例会撞名。
+
+**分支开关**：`Shell.setBranch` 把共用的几个后端换成那条支线的状态。EEG→sEEG：`SeegBinding.activate()`——查看器进 sEEG 模式（“标出”标签、sEEG 的阶段名）、标签后端的 `branch="seeg"`（没有检测模型）、时间线后端换成 sEEG 的“建”和“用”（`TimelineBackend.set_callbacks`），先用当前录制单独的状态顶上，再建病人的 sEEG 时间线。sEEG→EEG：`binding.deactivate()`，EEG 一侧用 `show_single()` 立即换回当前记录，再重建 EEG 时间线。切换约 0.5 s（39 分钟 × 162 触点的真实记录）。EEG 一侧原有的几个会动查看器的回调（处理完成后重载、预览、工作文件夹改变、查看器记录列表里选记录）都先问 `hooks["eeg_active"]()`：窗口在 sEEG 支线时它们不碰查看器，回到 EEG 时整体重建。sEEG 一侧同理（`SeegBinding.active`）：在看 EEG 时，sEEG 的处理照常跑，不碰查看器。
+
+**当前录制**：`Shell.openRecording(id)`：两条支线各自打开它（EEG：`load`/`open_record`；sEEG：`SeegBackend.open`），窗口所在的支线没有这个录制就换到有的那条（只有触点的录制 → sEEG，植入前的 EEG → EEG）。支线开关上灰掉的那条会写原因（`chips`）。**表和开关的模型只在内容变了才通知**（`recordingsChanged`/`chipsChanged`）：模型在鼠标下被重置会吃掉那一下点击（界面测试发现的）。
+
+**记录表**（① 页）：每个录制一行，EEG 和 sEEG 各有“用不用”的勾和状态（`Shell.recordings`，由 `recordings.list_recordings` 和两边的状态拼成；类型筛选沿用）。去掉一条支线的勾：`Shell.setUse` → `recording.json`；EEG 一侧 `Project.entries` 不再列它（预处理、时间线、批处理都看不到），sEEG 一侧 `SeegBackend._dirs` 同理。**至少留一条**。
+
+**标签**：一个录制一份（10.13）；窗口里标签后端的 `GroupLabels` 在切换分支时用该分支的记录列表重建（同一个文件夹，每个 `LabelStore` 刚从磁盘读，所以两条支线看到同一份）。新事件的模态是“现在看的那条支线”；选中最终事件后查看器右边“判读”页有“这个事件关于：EEG / sEEG / 两者”，“两者”只在 `Recording.pairable` 时可点（`LabelBackend.pair_guard`），灰掉时提示原因。查看器的“模型”部分在 sEEG 支线里隐藏。
+
+**命令行**：`eegstudio app <记录文件夹> --work W [--branch seeg]`；`seeg-app --work W` 是别名（= `app` + `--branch seeg`，EEG 记录在 `W/records`）。开发用 `start_seeg_dev.cmd`。
+
+**测试**：`tests/test_shell.py`（10 个，无窗口：表、开关、切换、只有一边的录制、去掉一条支线、标签共享和“两者”、sEEG 没有检测、EEG 在看时 sEEG 处理不碰查看器、标出的决定跨切换保留）；`tests/test_app_ui.py` 跑 `tools/seeg_ui_check.py --unified`（39 步：sEEG 的全部界面步骤在一个窗口里重做一遍，另外：记录表和各支线的勾、分支开关和灰掉的原因、两条支线用同一个查看器、事件在两条支线里是同一份并改成“两者”再改回、一个录制去掉 sEEG 又加回）；`tools/app_real_check.py`（真实记录，无窗口）。这一轮界面测试还发现：重复的 `objectName`（两条支线的页面都有 `runButton`，工具要找看得见的那个）、`onClicked` 里在后端改了模型之后再读 `shell` 会因为委托已被销毁而报 `ReferenceError`。

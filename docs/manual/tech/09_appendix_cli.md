@@ -146,15 +146,16 @@ open the application window: one record folder, or a folder of records (project)
 | `--import-folder` | NKT folder to put into the import field of the records page (it is only filled in, nothing is scanned) |  |
 | `--size` | window size, e.g. 1280x800 | (1280, 800) |
 | `--gpu` | graphics adapter: 'auto' (the discrete GPU if any) or its number (see the records page); default: the saved choice |  |
+| `--branch` | the branch the pages show at the start (default: EEG; sEEG when the recording has only contacts) |  |
 
 ### `seeg-app`
 
-open the sEEG branch's window (its own records, contacts and processing pages, the viewer, export)
+open the application's window with the sEEG branch chosen (EEG and sEEG are side by side in one window; same as `app`)
 
 | 参数 | 说明 | 默认 |
 |---|---|---|
-| `--work`（必填） | the same work folder as the EEG window: the sEEG records are in <work>/records_seeg, parameters and results in <work>/seeg |  |
-| `--records` | folder of sEEG records (default: <work>/records_seeg) |  |
+| `--work`（必填） | the work folder: the EEG records are in <work>/records, the sEEG records in <work>/records_seeg, sEEG parameters and results in <work>/seeg |  |
+| `--records` | (not used: the sEEG records are in <work>/records_seeg, the EEG ones in <work>/records) |  |
 | `--operator` |  |  |
 | `--size` |  | (1400, 860) |
 | `--gpu` |  |  |

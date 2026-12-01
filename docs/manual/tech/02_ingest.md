@@ -145,7 +145,7 @@ NK 文件里的定长文本字段可能是单字节/多字节编码，也可能�
 
 （字段表见 `_PNT_SPECS`，`src/eegstudio/ingest/nk_meta.py:52-57`：每项是“标签位置、标签字节、值位置、值长度”。）代码先核对每个标签字节是否就在预期位置；只要有一个对不上，就认为布局不认识（`layout_recognised=False`），不读任何患者字段，`patient_key` 为空（`src/eegstudio/ingest/nk_meta.py:72-77`）。
 
-`patient_key` 用来把同一患者的多段记录排在一起（`src/eegstudio/project.py:117`）：有姓名和出生日期时，身份串是 `"nb\0" + 姓名.casefold() + "\0" + 出生日期.casefold()`；否则用 `"id\0" + 病历号.casefold()`；取 SHA-256 十六进制的前 20 位（`src/eegstudio/ingest/nk_meta.py:78-87`）。这样，换了病历号的同一个人也能合到一起。旧目录的分组键无法复现（旧解析器自己也复现不了），所以这是新定义；在 374 个文件上，分组结果与旧目录相同（`docs/p1_p2_findings.md` §1）。注意它是**化名**而不是匿名：哈希不加盐，知道姓名和出生日期的人可以算出同一个键。
+`patient_key` 用来把同一患者的多段记录排在一起（`src/eegstudio/project.py:120`）：有姓名和出生日期时，身份串是 `"nb\0" + 姓名.casefold() + "\0" + 出生日期.casefold()`；否则用 `"id\0" + 病历号.casefold()`；取 SHA-256 十六进制的前 20 位（`src/eegstudio/ingest/nk_meta.py:78-87`）。这样，换了病历号的同一个人也能合到一起。旧目录的分组键无法复现（旧解析器自己也复现不了），所以这是新定义；在 374 个文件上，分组结果与旧目录相同（`docs/p1_p2_findings.md` §1）。注意它是**化名**而不是匿名：哈希不加盐，知道姓名和出生日期的人可以算出同一个键。
 
 #### 2.2.7 `.LOG`：事件日志
 
@@ -200,7 +200,7 @@ CMT 时间是钟面时刻，不是记录内秒数；换算在显示时做：`lab
 | 否 | 是 | `eeg_only` | 提取头皮导联 |
 | 否 | 否 | `unknown` | 能否提取取决于确认后是否有头皮通道 |
 
-界面显示名：`eeg_only` → “EEG”，`seeg_with_scalp` → “sEEG文件·头皮导联”，`seeg_only` → “仅sEEG”（`src/eegstudio/project.py:23`）。5-6 盘 374 个文件的结果是 54 个 `eeg_only`、208 个 `seeg_with_scalp`、112 个 `seeg_only`，与早先的目录分析相同（`docs/p0_findings.md` §10）。
+界面显示名：`eeg_only` → “EEG”，`seeg_with_scalp` → “sEEG文件·头皮导联”，`seeg_only` → “仅sEEG”（`src/eegstudio/project.py:24`）。5-6 盘 374 个文件的结果是 54 个 `eeg_only`、208 个 `seeg_with_scalp`、112 个 `seeg_only`，与早先的目录分析相同（`docs/p0_findings.md` §10）。
 
 #### 2.3.3 布局指纹
 
@@ -259,7 +259,7 @@ CMT 时间是钟面时刻，不是记录内秒数；换算在显示时做：`lab
 5. **复制**：`np.lib.format.open_memmap` 建一个 int16、形状（通道, 样本）的 `.npy`，按每块 2^20 = 1 048 576 个样本循环：`mm[:, a:b] = rec.read_adc(a, b, cols)`，然后 `flush()`，再写 `progress.json`（`:72-84`）。先落盘信号，后记进度，所以进度文件不会超前。每块前检查取消标志，取消时抛 `Cancelled`，`.partial` 留着。
 6. **核验**（默认开启）：再从源文件读一遍，每块 `np.array_equal(已写入, 源)`；任何一块不一致就报错，记录不会完成（`:85-93`；测试 `tests/test_extract.py:135`）。进度条前一半是复制，后一半是核验。
 7. **元数据**：每个提取通道和 sEEG 触点的增益（未知代码为 `None`），读 `.LOG`/`.CMT`，写 `meta.json`、`seeg_registry.json`、`doctor_events.json`；计算 `signal.npy` 的 SHA-256（`:96-113`）。
-8. **完成**：删 `progress.json`，写 `done.json`，最后 `os.replace(<id>.partial, <id>)` 把文件夹改名（`:114-116`）。只有改名后的文件夹才算记录；`ScalpRecord` 和 `Project.entries` 都要求 `done.json`（`src/eegstudio/ingest/scalp_record.py:19-20`、`src/eegstudio/project.py:98`）。
+8. **完成**：删 `progress.json`，写 `done.json`，最后 `os.replace(<id>.partial, <id>)` 把文件夹改名（`:114-116`）。只有改名后的文件夹才算记录；`ScalpRecord` 和 `Project.entries` 都要求 `done.json`（`src/eegstudio/ingest/scalp_record.py:19-20`、`src/eegstudio/project.py:99`）。
 
 `extract_batch`（`src/eegstudio/ingest/extract.py:169-221`）：对计划里（或 `only` 指定的）每条记录，`seeg_only` 记为 `skipped: seeg_only (registered only)`，未确认记为 `skipped: layout not confirmed`，成功记 `done`，取消记 `cancelled` 并停下；其他异常记 `failed: 类型: 信息` 后**继续下一条**——几百个文件的批次不能因为一个坏文件停下。最后在输出目录写 `ingest_manifest.json`（`root`、每条结果、计划摘要）。
 
@@ -331,7 +331,7 @@ CMT 时间是钟面时刻，不是记录内秒数；换算在显示时做：`lab
 
 ### 2.8 工作文件夹
 
-一个工作文件夹（`--work`）就是一个项目。`Project(records_dir, work_root)`（`src/eegstudio/project.py:61-73`）；窗口切换工作文件夹时用 `Project.for_workspace(work)`：记录文件夹取 `project.json` 里的 `records`，没有就是 `<work>/records`（`src/eegstudio/project.py:75-87`；命令 `app` 不给记录目录时也一样，`src/eegstudio/cli.py:236`）。典型布局：
+一个工作文件夹（`--work`）就是一个项目。`Project(records_dir, work_root)`（`src/eegstudio/project.py:62-74`）；窗口切换工作文件夹时用 `Project.for_workspace(work)`：记录文件夹取 `project.json` 里的 `records`，没有就是 `<work>/records`（`src/eegstudio/project.py:76-88`；命令 `app` 不给记录目录时也一样，`src/eegstudio/cli.py:236`）。典型布局：
 
 ```
 <work>/
@@ -350,18 +350,18 @@ CMT 时间是钟面时刻，不是记录内秒数；换算在显示时做：`lab
 
 各部分：
 
-- `project.json`：`{"records": 记录文件夹路径, "profiles": {...}}`（`src/eegstudio/project.py:89-90`）。第一次创建时写入默认 profile：`eeg_only` 和 `seeg_with_scalp` 都是空字典（`src/eegstudio/project.py:24`、`:67-72`）。
-- **类型 profile**：扁平参数键 → 值（如 `{"processing.reference": "robust"}`），只用于**新建**的工作目录，即该记录还没有 `config.json` 时；有人改过参数的工作目录永远不会被 profile 覆盖（`src/eegstudio/project.py:172-186`）。目前没有证据表明两类记录需要不同默认值，所以默认留空，机制已在（`docs/p9_findings.md` §3）。profile 目前只能改文件，没有界面（`docs/p10_findings.md` §6）。
-- **记录列表** `Project.entries()`（`src/eegstudio/project.py:93-119`）：只收记录文件夹下有 `done.json` 和 `meta.json`、`kind` 正确的子目录（`.partial` 和 `ingest_manifest.json` 自然被跳过）；每条 `Entry` 有 id、路径、类型、采样率、小时数、通道数、开始时间、`patient_key`、是否有 A1 和 A2、sEEG 触点数、LOG 里像发作起点的行数、LOG 行数（`:27-44`）；按（`patient_key`、开始时间、id）排序。
-- **每条记录的工作目录** `work_dir(id)` = `<work>/<id>`（单记录模式下是一个固定目录，`src/eegstudio/project.py:131-132`）。里面是预处理页用的同一套文件：`config.json`（参数表）、`checks.json`（检查项确认）、`current.json`（当前结果指针）、`results/<运行号>/`（`fitted.json`、`processed.npy`、`stages/` 等）、`qc_overrides.json`、`work/`（质量检查、ASR 校准等中间状态）、`labels/labels.json`（见 `src/eegstudio/pipeline/session.py:52-68`、`:139-148`、`:245-261`、`:361`，`src/eegstudio/project.py:47-58`；详见第 3、4、6 章）。所以批量处理做的事和在页面里点“运行”完全一样，随时可以单独打开某条记录（`src/eegstudio/project.py:3-4`）。
-- `group/`：`GroupSession` 把一个工作文件夹里所有可处理的记录当作一个整体（共用一张参数表、一起预览和处理）时的目录（`src/eegstudio/pipeline/group.py:64`），里面有组级步骤确认 `steps.json`（`:360`、`:379`）和查看器缓存 `viewer_cache/`（`src/eegstudio/ui/app.py:281`）。详见第 3 章。
-- **批处理** `batch_process`（`src/eegstudio/project.py:211-247`）：默认处理所有可处理记录（`eeg_only`、`seeg_with_scalp`，可按类型或 id 筛选）；结果已是最新的跳过（`--force` 强制重做）；每处理完一条就重写一次 `batch_report.json`，可以中断后重跑；一条失败只记 `error`，不影响其余（`process_one`，`:190-208`）；`jobs > 1` 时用 `ProcessPoolExecutor` 多进程并行。`seeg_only` 记录列出，但跳过，理由是“没有头皮导联（仅 sEEG）”（`:197-198`）。上一次批处理的错误会显示在记录表的状态里（`:148-158`）。
+- `project.json`：`{"records": 记录文件夹路径, "profiles": {...}}`（`src/eegstudio/project.py:90-91`）。第一次创建时写入默认 profile：`eeg_only` 和 `seeg_with_scalp` 都是空字典（`src/eegstudio/project.py:25`、`:68-73`）。
+- **类型 profile**：扁平参数键 → 值（如 `{"processing.reference": "robust"}`），只用于**新建**的工作目录，即该记录还没有 `config.json` 时；有人改过参数的工作目录永远不会被 profile 覆盖（`src/eegstudio/project.py:175-189`）。目前没有证据表明两类记录需要不同默认值，所以默认留空，机制已在（`docs/p9_findings.md` §3）。profile 目前只能改文件，没有界面（`docs/p10_findings.md` §6）。
+- **记录列表** `Project.entries()`（`src/eegstudio/project.py:94-122`）：只收记录文件夹下有 `done.json` 和 `meta.json`、`kind` 正确的子目录（`.partial` 和 `ingest_manifest.json` 自然被跳过）；每条 `Entry` 有 id、路径、类型、采样率、小时数、通道数、开始时间、`patient_key`、是否有 A1 和 A2、sEEG 触点数、LOG 里像发作起点的行数、LOG 行数（`:28-45`）；按（`patient_key`、开始时间、id）排序。
+- **每条记录的工作目录** `work_dir(id)` = `<work>/<id>`（单记录模式下是一个固定目录，`src/eegstudio/project.py:134-135`）。里面是预处理页用的同一套文件：`config.json`（参数表）、`checks.json`（检查项确认）、`current.json`（当前结果指针）、`results/<运行号>/`（`fitted.json`、`processed.npy`、`stages/` 等）、`qc_overrides.json`、`work/`（质量检查、ASR 校准等中间状态）、`labels/labels.json`（见 `src/eegstudio/pipeline/session.py:52-68`、`:139-148`、`:245-261`、`:361`，`src/eegstudio/project.py:48-59`；详见第 3、4、6 章）。所以批量处理做的事和在页面里点“运行”完全一样，随时可以单独打开某条记录（`src/eegstudio/project.py:3-4`）。
+- `group/`：`GroupSession` 把一个工作文件夹里所有可处理的记录当作一个整体（共用一张参数表、一起预览和处理）时的目录（`src/eegstudio/pipeline/group.py:64`），里面有组级步骤确认 `steps.json`（`:360`、`:379`）和查看器缓存 `viewer_cache/`（`src/eegstudio/ui/app.py:270`）。详见第 3 章。
+- **批处理** `batch_process`（`src/eegstudio/project.py:214-250`）：默认处理所有可处理记录（`eeg_only`、`seeg_with_scalp`，可按类型或 id 筛选）；结果已是最新的跳过（`--force` 强制重做）；每处理完一条就重写一次 `batch_report.json`，可以中断后重跑；一条失败只记 `error`，不影响其余（`process_one`，`:193-211`）；`jobs > 1` 时用 `ProcessPoolExecutor` 多进程并行。`seeg_only` 记录列出，但跳过，理由是“没有头皮导联（仅 sEEG）”（`:200-201`）。上一次批处理的错误会显示在记录表的状态里（`:151-161`）。
 
 注意：记录工作目录 `<work>/<id>` 和 `records/`、`import/`、`group/` 在同一层，代码没有防止某个记录 id 恰好叫 `records`、`import` 或 `group`。NK 文件名（如 `DC…`、`DT…` 开头的 8 位）一般不会这样，但这一点没有检查。
 
 ### 2.9 命令行
 
-入口是 `eegstudio = eegstudio.cli:main`（`pyproject.toml`）。与接入相关的子命令（`src/eegstudio/cli.py:292-319`、`:349-362`）：
+入口是 `eegstudio = eegstudio.cli:main`（`pyproject.toml`）。与接入相关的子命令（`src/eegstudio/cli.py:293-320`、`:350-363`）：
 
 ```
 eegstudio ingest-survey <NKT文件夹> --out plan.json
@@ -407,7 +407,7 @@ eegstudio batch <work>/records --work <work> --jobs 3
 | `pathlib.Path.rglob` | 递归找 `.EEG` | `src/eegstudio/ingest/plan.py:85` |
 | `dataclasses.asdict` + `json` | 计划、记录元数据序列化 | `src/eegstudio/ingest/plan.py:70-73`；`src/eegstudio/ingest/extract.py:140-144` |
 | `QThreadPool` / `QRunnable` / `pyqtSignal` | 导入页后台扫描和提取，结果用信号回到界面线程 | `src/eegstudio/ui/import_backend.py:28-44`、`:59-65` |
-| `concurrent.futures.ProcessPoolExecutor` | 批处理多进程 | `src/eegstudio/project.py:234-238` |
+| `concurrent.futures.ProcessPoolExecutor` | 批处理多进程 | `src/eegstudio/project.py:237-241` |
 
 ### 2.11 关键代码摘录
 

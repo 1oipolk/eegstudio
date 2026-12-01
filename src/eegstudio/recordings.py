@@ -123,6 +123,14 @@ class Recording:
                     pairable=self.pairable, pairReason=self.pair_reason(), aligned=al["aligned"])
 
 
+def branch_used(work_root: str | Path, rid: str, branch: str) -> bool:
+    """Has the person left this branch on for the recording (default: yes)? Read from ``<work>/<id>/recording.json``; cheap, for the branches' own record lists."""
+    try:
+        return bool(json.loads((Path(work_root) / rid / "recording.json").read_text(encoding="utf-8")).get("use", {}).get(branch, True))
+    except (OSError, ValueError):
+        return True
+
+
 def records_dir_of(work: Path) -> Path:
     """Where the EEG branch keeps its records: the folder named in ``project.json``, else ``<work>/records`` (as ``Project.for_workspace``)."""
     try:

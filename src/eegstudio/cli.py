@@ -234,7 +234,7 @@ def _cmd_app(a) -> int:  # pragma: no cover - needs a display
     from .ui.app import open_app
     from pathlib import Path as _P
     records = a.record or str(_P(a.work) / "records")  # without a folder: an empty project whose records come from "import NKT folder"
-    app, view, *_ = open_app(records, a.work, size=a.size, operator=a.operator, import_folder=a.import_folder or "", gpu=a.gpu)
+    app, view, *_ = open_app(records, a.work, size=a.size, operator=a.operator, import_folder=a.import_folder or "", gpu=a.gpu, branch=a.branch)
     ms = os.environ.get("EEGSTUDIO_AUTOCLOSE_MS")  # for launcher self-tests: close the window by itself
     if ms:
         from PyQt6.QtCore import QTimer
@@ -245,18 +245,19 @@ def _cmd_app(a) -> int:  # pragma: no cover - needs a display
 
 
 def _cmd_seeg_app(a) -> int:  # pragma: no cover - needs a display
+    """The application's one window, with the sEEG branch chosen (EEG and sEEG are side by side in it; this is the old command's name for it)."""
     import os
     from pathlib import Path as _P
 
-    from .ui.seeg_app import open_seeg_app
-    records = a.records or str(_P(a.work) / "records_seeg")
-    app, view, backend = open_seeg_app(records, a.work, size=a.size, operator=a.operator, gpu=a.gpu)
+    from .ui.app import open_app
+    records = str(_P(a.work) / "records")
+    app, view, *_ = open_app(records, a.work, size=a.size, operator=a.operator, gpu=a.gpu, branch="seeg")
     ms = os.environ.get("EEGSTUDIO_AUTOCLOSE_MS")  # for launcher self-tests: close the window by itself
     if ms:
         from PyQt6.QtCore import QTimer
         QTimer.singleShot(int(ms), app.quit)
     code = app.exec()
-    view._keep[0]["seeg"].wait_idle(5000)
+    view._keep[5].wait_idle(5000)
     return code
 
 
@@ -373,10 +374,11 @@ def main(argv=None) -> int:
     ap.add_argument("--import-folder", help="NKT folder to put into the import field of the records page (it is only filled in, nothing is scanned)")
     ap.add_argument("--size", type=parse_size, default=(1280, 800), help="window size, e.g. 1280x800")
     ap.add_argument("--gpu", default=None, help="graphics adapter: 'auto' (the discrete GPU if any) or its number (see the records page); default: the saved choice")
+    ap.add_argument("--branch", choices=["eeg", "seeg"], default=None, help="the branch the pages show at the start (default: EEG; sEEG when the recording has only contacts)")
     ap.set_defaults(fn=_cmd_app)
-    sa = sub.add_parser("seeg-app", help="open the sEEG branch's window (its own records, contacts and processing pages, the viewer, export)")
-    sa.add_argument("--work", required=True, help="the same work folder as the EEG window: the sEEG records are in <work>/records_seeg, parameters and results in <work>/seeg")
-    sa.add_argument("--records", help="folder of sEEG records (default: <work>/records_seeg)")
+    sa = sub.add_parser("seeg-app", help="open the application's window with the sEEG branch chosen (EEG and sEEG are side by side in one window; same as `app`)")
+    sa.add_argument("--work", required=True, help="the work folder: the EEG records are in <work>/records, the sEEG records in <work>/records_seeg, sEEG parameters and results in <work>/seeg")
+    sa.add_argument("--records", help="(not used: the sEEG records are in <work>/records_seeg, the EEG ones in <work>/records)")
     sa.add_argument("--operator", default="")
     sa.add_argument("--size", type=parse_size, default=(1400, 860))
     sa.add_argument("--gpu", default=None)

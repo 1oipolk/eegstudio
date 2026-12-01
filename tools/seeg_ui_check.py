@@ -7,6 +7,10 @@ yours is changed). Mouse clicks and key presses are sent to the window with QTes
 visible items, pictures) is checked. Prints one JSON line {"steps": [{"name", "ok", "detail"}], "ok": bool}; ``--shots`` also saves PNGs of the pages (grabbed from the
 software renderer, so the waveforms themselves are not drawn there).
 (tests/test_seeg_ui.py runs it.)
+
+``--unified``: the same scenario in the application's ONE window (EEG and sEEG side by side: ``ui.app.build_app`` + ``make_app_view``) on a work folder that also has EEG-branch
+records (a recording with both branches on one clock, and a scalp-only recording from before the implant); the steps that differ (opening a recording, the records table) are
+adapted and the steps of the two-branch window are added at the end (tests/test_app_ui.py runs it).
 """
 import json
 import os
@@ -33,12 +37,14 @@ from PyQt6.QtQuick import QQuickItem  # noqa: E402
 from PyQt6.QtTest import QTest  # noqa: E402
 
 from eegstudio.ui import wave_item  # noqa: E402,F401
+from eegstudio.ui.app import build_app, make_app_view  # noqa: E402
 from eegstudio.ui.seeg_app import build_seeg_app, make_seeg_view  # noqa: E402
 
 FS = 1000.0
 STEPS: list[dict] = []
 SHOTS: Path | None = None
 QT_MESSAGES: list[str] = []
+UI_FOR_SHOTS: list = []  # (the Ui, so that a failing step can leave a picture of the window)
 KNOWN_WARNINGS: tuple[str, ...] = ()  # (no message is tolerated: a binding loop or an undefined property is a bug)
 
 
@@ -66,16 +72,20 @@ class Ui:
         self.app, self.view, self.parts = app, view, parts
         self.root = view.rootObject()
 
-    def find(self, name, base=None):
-        """An item by objectName, searched in the visual tree (items made by a Repeater / ListView delegate are not QObject children of their parent item)."""
+    def find_all(self, name, base=None) -> list:
         base = base or self.root
+        out = []
         for c in base.childItems():
             if c.objectName() == name:
-                return c
-            got = self.find(name, c)
-            if got is not None:
-                return got
-        return None
+                out.append(c)
+            out += self.find_all(name, c)
+        return out
+
+    def find(self, name, base=None):
+        """An item by objectName, searched in the visual tree (items made by a Repeater / ListView delegate are not QObject children of their parent item). The two branches' pages
+        can use the same name (``runButton``): the one that is showing is the one meant."""
+        got = self.find_all(name, base)
+        return next((c for c in got if c.isVisible()), got[0] if got else None)
 
     def item(self, name) -> QQuickItem:
         it = self.find(name)
@@ -100,6 +110,18 @@ class Ui:
     def centre(self, it, fx=0.5, fy=0.5) -> QPoint:
         return it.mapToScene(QPointF(it.width() * fx, it.height() * fy)).toPoint()
 
+    def why_hidden(self, it) -> str:
+        """The first thing up the tree that hides an item: an invisible ancestor (its objectName or class), or a size of zero."""
+        p, chain = it, []
+        while p is not None:
+            if not p.isVisible():
+                chain.append(f"{p.objectName() or type(p).__name__} (visible={p.isVisible()}, {p.width():.0f}x{p.height():.0f})")
+            p = p.parentItem()
+        pages = self.find("pages")
+        sh = self.parts.get("shell")
+        ps = self.find("prepStack")
+        return (f"prepStack index {ps.property('currentIndex') if ps is not None else '?'}; item {it.width():.0f}x{it.height():.0f}; page {pages.property('currentIndex') if pages is not None else '?'}, branch {sh.branch if sh is not None else '-'}; hidden at: " + " <- ".join(chain[:4]))
+
     def ensure_visible(self, it):
         """Scroll the scrollable ancestors (Flickable / ListView) so that ``it`` is in view, as a person would with the wheel."""
         p = it.parentItem()
@@ -116,7 +138,7 @@ class Ui:
     def click(self, name_or_item, fx=0.5, fy=0.5):
         it = self.item(name_or_item) if isinstance(name_or_item, str) else name_or_item
         self.ensure_visible(it)
-        assert self.visible_on_screen(it), f"{name_or_item!r} is not visible"
+        assert self.visible_on_screen(it), f"{name_or_item!r} is not visible ({self.why_hidden(it)})"
         pt = self.centre(it, fx, fy)
         assert 0 <= pt.x() < self.view.width() and 0 <= pt.y() < self.view.height(), f"{name_or_item!r} is outside the window at {pt}"
         QTest.mouseClick(self.view, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pt)
@@ -168,12 +190,17 @@ def step(name):
             detail = fn()
             STEPS.append(dict(name=name, ok=True, detail="" if detail is None else str(detail), seconds=round(time.time() - t, 2)))
         except BaseException as e:  # noqa: BLE001 - reported, the next steps still run
+            if SHOTS is not None and UI_FOR_SHOTS:
+                try:
+                    UI_FOR_SHOTS[0].shot("FAIL_" + "".join(c if c.isalnum() else "_" for c in name)[:40])
+                except Exception:  # noqa: BLE001
+                    pass
             STEPS.append(dict(name=name, ok=False, detail=f"{type(e).__name__}: {e}\n{traceback.format_exc(limit=4)}", seconds=round(time.time() - t, 2)))
         return fn
     return deco
 
 
-def make_data(work: Path) -> Path:
+def make_data(work: Path, unified: bool = False) -> Path:
     from seegfile import contact_names, write_seeg_record
     names = contact_names()
     rng = np.random.default_rng(11)
@@ -190,11 +217,16 @@ def make_data(work: Path) -> Path:
             sig[names.index("A'2"), int(21 * FS):int(24 * FS)] = 32700 * 0.390625
         write_seeg_record(rec_dir, rid, fs=FS, seconds=120, signal_uv=sig, names=names, start_local=start, stim=stim, seed=k + 1,
                           log=[dict(text="REC START", time_seconds=0.0), dict(text="Sezure--on", time_seconds=60.0)])
+    if unified:  # the EEG branch's records: the scalp leads of P1A (same clock as its contacts) and a recording from before the implant
+        from test_project import make_record
+        make_record(work / "records", "E0", "eeg_only", 500, 60, "p0", "2026-01-01T08:00:00", seed=3)
+        make_record(work / "records", "P1A", "seeg_with_scalp", int(FS), 120, "p1", "2026-01-01T10:00:00", seed=2)
     return rec_dir
 
 
 def main(argv: list[str]) -> int:
     global SHOTS
+    unified = "--unified" in argv
     shots = Path(argv[argv.index("--shots") + 1]) if "--shots" in argv else None
     SHOTS = shots
     scratch = Path(tempfile.mkdtemp(prefix="seeg_ui_"))
@@ -206,14 +238,21 @@ def main(argv: list[str]) -> int:
     else:
         work = scratch / "work"
         work.mkdir()
-        recs = make_data(work)
+        recs = make_data(work, unified)
     qInstallMessageHandler(lambda mode, ctx, msg: QT_MESSAGES.append(f"{(ctx.file or '').split('/')[-1]}:{ctx.line}: {msg}"))
     app = QGuiApplication(sys.argv)
-    parts = build_seeg_app(recs, work, operator="")
-    view = make_seeg_view(parts, (1500, 900))
+    if unified:
+        parts = build_app(str(work / "records"), str(work), operator="")
+        from eegstudio.ui import gpu as gpu_mod
+        view = make_app_view(parts, (1500, 900), gpu_mod.backend(dict(adapters=[], chosen=None, choice="auto", by="none")))
+    else:
+        parts = build_seeg_app(recs, work, operator="")
+        view = make_seeg_view(parts, (1500, 900))
     view.show()
     ui = Ui(app, view, parts)
+    UI_FOR_SHOTS.append(ui)
     seeg, backend = parts["seeg"], parts["backend"]
+    shell = parts.get("shell")
     pump(app, 200)
     ids = [r["id"] for r in seeg.records]
     first = ids[0]
@@ -227,8 +266,15 @@ def main(argv: list[str]) -> int:
 
     @step("opening a record goes to the contact page and puts the first contact in focus")
     def _():
-        seeg.open(first)
-        pump(app, 100)
+        if unified:  # the recording is opened from the table's backend; the window is on EEG: the sEEG branch is chosen with its chip
+            shell.openRecording(first)
+            pump(app, 100)
+            assert shell.branch == "eeg" and ui.prop("pages", "currentIndex") == 1
+            ui.click("branch_seeg")
+            assert shell.branch == "seeg" and backend.seegMode
+        else:
+            seeg.open(first)
+            pump(app, 100)
         assert ui.prop("pages", "currentIndex") == 1
         assert seeg.focus != "" and ui.prop("focusName", "text") == seeg.focus
         assert wait(app, lambda: not seeg.tfBusy), "the picture did not come"
@@ -552,16 +598,26 @@ def main(argv: list[str]) -> int:
         assert backend.paneKeys[0] == "S0"
         assert ui.item("badLegend").property("text").startswith("标出的段")
 
-    @step("the records page: a click on a row opens that record and goes to the contact page")
+    @step("the records page: a click on a row opens that record (the table of the application's window shows it in the viewer)")
     def _():
         ui.item("pages").setProperty("currentIndex", 0)
         pump(app, 100)
-        ui.click(f"seegrec_{ids[1]}")
-        assert seeg.currentId == ids[1] and ui.prop("pages", "currentIndex") == 1
-        ui.item("pages").setProperty("currentIndex", 0)
-        pump(app, 50)
-        ui.click(f"seegrec_{ids[0]}")
-        assert seeg.currentId == ids[0] and ui.prop("pages", "currentIndex") == 1
+        if unified:
+            ui.click(f"recMouse_{ids[1]}")
+            assert seeg.currentId == ids[1] and shell.current == ids[1] and ui.prop("pages", "currentIndex") == 2 and shell.branch == "seeg"  # (P1B has only contacts)
+            ui.item("pages").setProperty("currentIndex", 0)
+            pump(app, 50)
+            ui.click(f"recMouse_{ids[0]}")
+            assert seeg.currentId == ids[0] and ui.prop("pages", "currentIndex") == 2 and shell.branch == "seeg"
+            ui.item("pages").setProperty("currentIndex", 1)
+            pump(app, 100)
+        else:
+            ui.click(f"seegrec_{ids[1]}")
+            assert seeg.currentId == ids[1] and ui.prop("pages", "currentIndex") == 1
+            ui.item("pages").setProperty("currentIndex", 0)
+            pump(app, 50)
+            ui.click(f"seegrec_{ids[0]}")
+            assert seeg.currentId == ids[0] and ui.prop("pages", "currentIndex") == 1
         assert wait(app, lambda: not parts["timeline"].busy, 120)
 
     @step("the reference chips and the manual pair: tick two contacts in the table, 'add this pair', the rows follow")
@@ -676,11 +732,112 @@ def main(argv: list[str]) -> int:
 
     @step("a second record: switching to it from the records page resets the focus and the pictures")
     def _():
-        seeg.open(ids[1])
+        if unified:
+            shell.openRecording(ids[1])
+        else:
+            seeg.open(ids[1])
         pump(app, 100)
         assert seeg.currentId == ids[1] and seeg.focus != ""
         assert wait(app, lambda: not seeg.tfBusy) and seeg.tfInfo["contact"] == seeg.focus
         assert seeg.focusInfo["total"] == 15
+
+    if unified:
+        @step("the table of recordings: every recording once, each branch's box and state; a recording from before the implant has no sEEG; P1A has both and is pairable")
+        def _():
+            ui.item("pages").setProperty("currentIndex", 0)
+            pump(app, 150)
+            got = {r["id"]: r for r in shell.recordings}
+            assert set(got) == {"E0", "P1A", "P1B"}, set(got)
+            assert (got["E0"]["hasEeg"], got["E0"]["hasSeeg"]) == (True, False) and (got["P1A"]["hasEeg"], got["P1A"]["hasSeeg"]) == (True, True) and (got["P1B"]["hasEeg"], got["P1B"]["hasSeeg"]) == (False, True)
+            assert got["P1A"]["pairable"] and not got["E0"]["pairable"] and not got["P1B"]["pairable"]
+            for rid in got:
+                assert ui.has(f"rec_{rid}") and ui.has(f"useEeg_{rid}") and ui.has(f"useSeeg_{rid}")
+            assert ui.prop("useEeg_E0", "enabled") is True and ui.prop("useSeeg_E0", "enabled") is False and ui.prop("useEeg_P1B", "enabled") is False
+            ui.shot("07_table")
+
+        @step("the branch switch: on pages ② ③ ④ with the state of each branch; a branch the recording lacks is greyed out; the pair line says why")
+        def _():
+            shell.openRecording("E0")
+            pump(app, 200)
+            assert wait(app, lambda: not parts["timeline"].busy, 120)
+            assert shell.branch == "eeg" and ui.prop("pages", "currentIndex") == 1 and ui.prop("branch_eeg", "checked") is True
+            assert ui.prop("branch_seeg", "enabled") is False and "植入前" in str(shell.chips[1]["reason"])
+            assert "只用一条支线" in ui.prop("pairText", "text") and "植入前" in ui.prop("pairText", "text")
+            assert ui.visible_on_screen(ui.item("branchBar"))
+            ui.item("pages").setProperty("currentIndex", 0)
+            pump(app, 80)
+            assert not ui.visible_on_screen(ui.item("branchBar"))  # (the records page has no switch)
+            shell.openRecording("P1A")
+            pump(app, 200)
+            assert wait(app, lambda: not parts["timeline"].busy, 120)
+            assert ui.prop("branch_seeg", "enabled") is True and "两条支线都在用" in ui.prop("pairText", "text")
+
+        @step("the EEG preprocessing page shows for the EEG branch, the contacts page for sEEG; the viewer is the same one and shows the branch")
+        def _():
+            ui.click("branch_eeg")
+            assert wait(app, lambda: not parts["timeline"].busy, 120)
+            assert shell.branch == "eeg" and not backend.seegMode and "Fp1" in backend.vm.names
+            assert ui.visible_on_screen(ui.item("globalOperator"))
+            assert not ui.visible_on_screen(ui.item("qualityButton")) if ui.has("qualityButton") else True  # (the sEEG page is not the one showing)
+            ui.click("branch_seeg")
+            assert wait(app, lambda: not parts["timeline"].busy, 120)
+            assert shell.branch == "seeg" and backend.seegMode and backend.vm.names[0] == "A'1" and ui.visible_on_screen(ui.item("qualityButton"))
+            ui.item("pages").setProperty("currentIndex", 2)
+            pump(app, 200)
+            assert ui.prop("badTabButton", "text") == "标出"
+            ui.click("branch_eeg")
+            assert wait(app, lambda: not parts["timeline"].busy, 120)
+            assert ui.prop("badTabButton", "text") == "坏道" and "Fp1" in backend.vm.names
+            ui.shot("08_viewer_eeg_branch")
+            ui.click("branch_seeg")
+            assert wait(app, lambda: not parts["timeline"].busy, 120)
+
+        @step("labels are the recording's: an event made in the sEEG branch is there in the EEG branch; 'both' is offered and set from the viewer's page, and taken back")
+        def _():
+            ui.item("pages").setProperty("currentIndex", 2)
+            pump(app, 150)
+            labels = parts["labels"]
+            labels.store.add_manual(10.0, 14.0, "seen on the contacts")
+            labels._changed()
+            assert [f["modalityName"] for f in labels.finals if f["record"] == "P1A"] == ["sEEG"]
+            ui.click("branch_eeg")
+            assert wait(app, lambda: not parts["timeline"].busy, 120)
+            fin = [f for f in labels.finals if f["record"] == "P1A"]
+            assert [f["modality"] for f in fin] == ["seeg"] and fin[0]["canBoth"] is True  # the same event, seen from the EEG branch
+            labels._selected = fin[0]["id"]
+            labels._changed()
+            assert ui.has("modalityRow")
+            ui.click("judgeTab")  # the drawer's judging page holds the editor of the selected segment
+            labels.select(fin[0]["id"])
+            pump(app, 150)
+            assert ui.visible_on_screen(ui.item("modalityRow")) and ui.prop("modEeg", "checked") is False and ui.prop("modSeeg", "checked") is True
+            assert ui.prop("modBoth", "enabled") is True
+            ui.click("modBoth")
+            assert [f["modality"] for f in labels.finals if f["record"] == "P1A"] == ["both"], labels.message
+            ui.click("modEeg")
+            assert [f["modality"] for f in labels.finals if f["record"] == "P1A"] == ["eeg"]
+            ui.click("branch_seeg")
+            assert wait(app, lambda: not parts["timeline"].busy, 120)
+            assert [f["modality"] for f in labels.finals if f["record"] == "P1A"] == ["eeg"]  # and in the sEEG branch it is the same set
+            assert not ui.has("autoToggle") or not ui.visible_on_screen(ui.item("autoToggle"))  # no model section in the sEEG branch
+
+        @step("a recording can be left out of one branch from the table: the chip goes grey with the reason, 'both' is no longer offered; taking it back restores them")
+        def _():
+            ui.item("pages").setProperty("currentIndex", 0)
+            pump(app, 150)
+            ui.click("useSeeg_P1A")
+            assert shell.recordings and next(r for r in shell.recordings if r["id"] == "P1A")["useSeeg"] is False
+            assert shell.branch == "eeg" and not shell.pairable and "sEEG 没开" in shell.pairReason, (shell.branch, shell.pairReason)
+            assert "P1A" not in [r["id"] for r in seeg.records]
+            ui.item("pages").setProperty("currentIndex", 1)
+            pump(app, 100)
+            assert ui.prop("branch_seeg", "enabled") is False and "没有让这个录制走 sEEG" in str(shell.chips[1]["reason"])
+            ui.item("pages").setProperty("currentIndex", 0)
+            pump(app, 100)
+            ui.click("useSeeg_P1A")
+            assert next(r for r in shell.recordings if r["id"] == "P1A")["useSeeg"] and shell.pairable and "P1A" in [r["id"] for r in seeg.records]
+            ui.click("branch_seeg") if ui.visible_on_screen(ui.item("branch_seeg")) else shell.setBranch("seeg")
+            assert wait(app, lambda: not parts["timeline"].busy, 120)
 
     @step("Qt reported no QML errors or warnings (binding loops, undefined properties, type errors) during all of this")
     def _():
