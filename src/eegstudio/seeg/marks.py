@@ -119,23 +119,23 @@ def subtract(a: float, b: float, cuts: list[tuple[float, float]]) -> list[tuple[
     return out
 
 
-def stim_windows(record: SeegRecord) -> list[dict]:
-    """The stimulations of the log as windows: [{start, end, contacts}] in seconds (margins included), unfinished ones with STIM_OPEN seconds."""
+def stim_windows(record: SeegRecord, margins: tuple[float, float] = STIM_MARGIN, open_s: float = STIM_OPEN) -> list[dict]:
+    """The stimulations of the log as windows: [{start, end, contacts}] in seconds (``margins`` before / after included), unfinished ones ``open_s`` seconds long."""
     out = []
     for s in record.stim_events:
         a, b = s.get("start"), s.get("end")
         if a is None and b is None:
             continue
-        lo = (a if a is not None else b - STIM_OPEN) - STIM_MARGIN[0]
-        hi = (b if b is not None else a + STIM_OPEN) + STIM_MARGIN[1]
+        lo = (a if a is not None else b - open_s) - margins[0]
+        hi = (b if b is not None else a + open_s) + margins[1]
         out.append(dict(start=max(lo, 0.0), end=min(hi, record.duration), contacts=[c for c in s.get("contacts", []) if c in record.contacts], ma=s.get("ma")))
     return [w for w in out if w["end"] > w["start"]]
 
 
 # ------------------------------------------------------------------------------------------------ S1: the marks
-def auto_marks(record: SeegRecord, quality=None) -> list[dict]:
+def auto_marks(record: SeegRecord, quality=None, margins: tuple[float, float] = STIM_MARGIN, open_s: float = STIM_OPEN) -> list[dict]:
     """The marks of the record without the person's decisions: stimulation windows, and (when the aids were computed) saturation and flat stretches."""
-    wins = stim_windows(record)
+    wins = stim_windows(record, margins, open_s)
     cuts = union([(w["start"], w["end"]) for w in wins])
     found = quality.marks() if quality is not None else None
     out: list[dict] = []

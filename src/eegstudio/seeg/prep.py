@@ -1,0 +1,487 @@
+"""The sEEG branch's preprocessing over one patient's timeline (Qt-free): the session the step page (``ui/prep_backend.py``) drives for the sEEG branch, step by step,
+like the EEG branch's ``GroupSession``.
+
+One patient, all of its recordings that use the sEEG branch, ONE parameter table (``seeg/config.py``), the steps of ``seeg/cards.py``. Stored in
+``<work>/seeg/_patients/<patient key>/``::
+
+    config.json            the table (the first time: from the first record's params.json, so a record processed before keeps its result)
+    steps.json             the confirmations of the steps (who, when, and the signature they hold for)
+    assessment.json        step ②: every record's bad stretches and the contacts' bad-time shares over the timeline (with its key)
+    contacts_decision.json step ③ in force: the contacts removed for the timeline and in each record (written when the person confirms the step)
+    contacts_trail.jsonl   every confirmation of step ③ (append-only)
+
+Each record keeps its own folder (``<work>/seeg/<id>``: aids, the person's decisions on stretches, the result), and its ``params.json`` / ``decisions.json`` are written
+from here, so the record's own session, the export and the command line see the same thing.
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import os
+import time
+from concurrent.futures import ProcessPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+
+from ..pipeline.cards import Issue
+from . import assess as asx
+from . import config as sc
+from . import marks as mk
+from .cards import SEEG, validate
+from .process import causality
+from .quality import Quality
+from .record import SeegRecord, list_records
+from .session import SeegSession
+
+ASSESS_CARDS = ("s_assess", "s_contacts", "s_stretch", "s_hp", "s_lp", "s_ref", "s_hfo", "s_audit")  # the steps that need the assessment
+AFTER_CONTACTS = ("s_stretch", "s_hp", "s_lp", "s_ref", "s_hfo", "s_audit")  # the steps that depend on the confirmed removals (and on the person's decisions on stretches)
+
+
+class Cancelled(Exception):
+    pass
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _write(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1, default=float), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _read(path: Path, default):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def patient_folder(work_root: str | Path, patient_key: str) -> Path:
+    return Path(work_root) / "seeg" / "_patients" / (hashlib.sha1(patient_key.encode()).hexdigest()[:12] if patient_key else "_none")
+
+
+def _aids_job(record_dir: str, work_dir: str, options: dict) -> str:
+    """(a worker process) The aids of one record."""
+    rec = SeegRecord(record_dir)
+    ses = SeegSession(rec, work_dir)
+    ses.aids_options = dict(options)
+    ses.compute_quality()
+    rec.close()
+    return rec.id
+
+
+class SeegGroupSession:
+    """The step page's session for the sEEG branch: one patient's timeline (see the module's description)."""
+
+    def __init__(self, work_root: str | Path, records_dir: str | Path, patient_key: str, operator: str = "", *, jobs: int | None = None, ids: list[str] | None = None):
+        from ..recordings import branch_used
+        self.work_root, self.records_dir = Path(work_root), Path(records_dir)
+        self.patient_key = patient_key
+        self.operator = operator
+        self.jobs = jobs if jobs is not None else max(1, min(4, (os.cpu_count() or 2) - 1))
+        recs = []
+        for d in list_records(self.records_dir):
+            if ids is not None and d.name not in ids:
+                continue
+            if not branch_used(self.work_root, d.name, "seeg"):
+                continue
+            r = SeegRecord(d)
+            if r.meta.get("patient_key", "") == patient_key:
+                recs.append(r)
+            else:
+                r.close()
+        self.records = sorted(recs, key=lambda r: (r.start_local, r.id))
+        self.ids = [r.id for r in self.records]
+        self.dir = patient_folder(self.work_root, patient_key)
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.sessions = {r.id: SeegSession(r, self.work_root / "seeg" / r.id, operator) for r in self.records}
+        p = self.dir / "config.json"
+        if p.exists():
+            self.cfg = SEEG.complete(_read(p, None))
+        else:  # the first time: the first record's parameters (processed before: its result stays fresh), else the defaults
+            first = next((s for s in self.sessions.values() if (s.dir / "params.json").exists()), None)
+            self.cfg = sc.from_params(first.params) if first is not None else sc.defaults()
+            self._save_cfg()
+        self._assessment = None
+        self._wire()
+
+    # ------------------------------------------------------------------ the table, written through to every record
+    def _save_cfg(self) -> None:
+        _write(self.dir / "config.json", self.cfg)
+
+    def _wire(self) -> None:
+        """Every record's session follows the table: its parameters, the aids' options, the marks of the timeline's steps, the stretches' handling."""
+        p = sc.to_params(self.cfg)
+        q = self.cfg["quality"]
+        options = dict(fine_s=float(q["fine_s"]))
+        for rid, s in self.sessions.items():
+            if not p.problems(s.record.fs):
+                if s.params.to_json() != p.to_json():
+                    s.params = sc.to_params(self.cfg)
+                    s.save_params()
+            s.aids_options = dict(options)
+            s.marks_provider = self._marks_for
+            s.handling_options = dict(pad_s=float(self.cfg["stretch"]["ref_pad_s"]), merge_gap_s=float(self.cfg["stretch"]["merge_gap_s"]))
+            s.operator = self.operator
+
+    def _changed_table(self) -> None:
+        self._save_cfg()
+        self._wire()
+
+    def set_value(self, key: str, value) -> str:
+        new = copy.deepcopy(self.cfg)
+        try:
+            SEEG.set_value(new, key, value)
+        except (ValueError, KeyError) as e:
+            return str(e)
+        self.cfg = new
+        self._changed_table()
+        return ""
+
+    def set_switch(self, card: str, on: bool) -> None:
+        SEEG.set_switch(self.cfg, card, on)
+        self._changed_table()
+
+    def set_part(self, key: str, on: bool) -> None:
+        SEEG.set_part(self.cfg, key, on)
+        self._changed_table()
+
+    def set_order(self, label: str) -> None:  # (the order of the sEEG steps is fixed)
+        return None
+
+    def set_table(self, cfg: dict) -> None:
+        """A whole table at once (a preset, an import, the reference's clicked pairs)."""
+        self.cfg = SEEG.complete(cfg)
+        self._changed_table()
+
+    def reset(self) -> None:
+        keep = copy.deepcopy(self.cfg["contacts"])
+        self.cfg = sc.defaults()
+        self.cfg["contacts"] = keep  # (the contacts are decisions, not parameters)
+        self._changed_table()
+
+    def export_params(self, path: str | Path, by: str = "") -> None:
+        _write(Path(path), dict(format="eegstudio_seeg_params_v1", by=by, at=_now(), table={k: v for k, v in self.cfg.items() if k != "contacts"}))
+
+    def import_params(self, path: str | Path) -> dict:
+        d = _read(Path(path), None)
+        if not isinstance(d, dict) or d.get("format") != "eegstudio_seeg_params_v1":
+            return dict(error="不是 sEEG 的参数文件", changed=[], ignored=[])
+        new = SEEG.complete({**d["table"], "contacts": self.cfg["contacts"]})
+        ignored = [f"{s}.{k}" for s, v in d["table"].items() if isinstance(v, dict) for k in v if s not in new or k not in new[s]]
+        changed = SEEG.changed_keys(self.cfg, new)
+        self.cfg = new
+        self._changed_table()
+        return dict(error="", changed=changed, ignored=ignored)
+
+    # ------------------------------------------------------------------ information
+    def info(self) -> str:
+        hours = sum(r.duration for r in self.records) / 3600
+        return f"病人时间线：{len(self.records)} 个记录（{'、'.join(self.ids[:4])}{' 等' if len(self.ids) > 4 else ''}），共 {hours:.2f} 小时"
+
+    def channel_names(self) -> list[str]:
+        out: list[str] = []
+        for r in self.records:
+            out += [c for c in r.contacts if c not in out]
+        return out
+
+    def final_rows(self) -> list[str]:
+        return []
+
+    def issues(self) -> list[Issue]:
+        if not self.records:
+            return [Issue("error", "s_stim", "这个病人没有在用 sEEG 支线的记录")]
+        out = validate(self.cfg, self.records[0].fs, contacts=self.channel_names())
+        if self.contacts_decision() is None:
+            out.append(Issue("warning", "s_contacts", "这一步还没有确认：后面的步骤不剔除任何触点（确认这一步时，勾着的触点才在所有记录里去掉）"))
+        elif self.contacts_stale():
+            out.append(Issue("warning", "s_contacts", "评估或阈值变了，列出的触点和上次确认的不一样：请重新看一遍并确认"))
+        return out
+
+    # ------------------------------------------------------------------ step ②: aids of every record, the assessment over the timeline
+    def aids_state(self) -> dict[str, str]:
+        return {rid: s.quality_state() for rid, s in self.sessions.items()}
+
+    def work_status(self) -> dict:
+        st = self.aids_state()
+        done = sum(1 for v in st.values() if v == "fresh")
+        dec = self.contacts_decision()
+        return dict(qc="ok" if done == len(st) and st else "none", asr="off", ready=done == len(st) and bool(st), qc_done=done, total=len(st),
+                    contacts="confirmed" if dec is not None and not self.contacts_stale() else "unconfirmed")
+
+    def work_ready(self) -> bool:
+        return self.work_status()["ready"] and self.assessment() is not None
+
+    def ensure_working(self, progress=None, cancelled=lambda: False, allow_qc: bool = True) -> bool:
+        """The aids of every record (computed when missing or stale: worker processes, one record each) and the assessment of the timeline."""
+        todo = [rid for rid, v in self.aids_state().items() if v != "fresh"]
+        if todo and not allow_qc:
+            return False
+        if todo:
+            options = dict(fine_s=float(self.cfg["quality"]["fine_s"]))
+            if progress:
+                progress(0.0, f"计算 {len(todo)} 个记录的质量辅助")
+            if self.jobs > 1 and len(todo) > 1:
+                with ProcessPoolExecutor(min(self.jobs, len(todo))) as pool:
+                    futs = [pool.submit(_aids_job, str(self.sessions[r].record.path), str(self.sessions[r].dir), options) for r in todo]
+                    for k, f in enumerate(futs):
+                        while not f.done():
+                            if cancelled():
+                                for g in futs:
+                                    g.cancel()
+                                raise Cancelled()
+                            time.sleep(0.2)
+                        f.result()
+                        if progress:
+                            progress((k + 1) / len(todo) * 0.95, f"质量辅助 {k + 1}/{len(todo)}")
+            else:
+                for k, rid in enumerate(todo):
+                    if cancelled():
+                        raise Cancelled()
+                    self.sessions[rid].compute_quality(progress=(lambda f, k=k: progress((k + f) / len(todo) * 0.95, f"质量辅助 {rid}")) if progress else None,
+                                                       cancelled=cancelled)
+        self.assessment(compute=True)
+        if progress:
+            progress(1.0, "评估完成")
+        return True
+
+    def assessment_key(self) -> str:
+        return asx.key([self.sessions[r].quality_key() for r in self.ids], self.cfg)
+
+    def assessment(self, compute: bool = False) -> dict | None:
+        """{key, items: [RecordAssessment], timeline}: the stored one when it is for the current aids and thresholds; ``compute``: made now when it is not (needs fresh aids)."""
+        k = self.assessment_key()
+        if self._assessment is not None and self._assessment["key"] == k:
+            return self._assessment
+        d = _read(self.dir / "assessment.json", None)
+        if d is not None and d.get("key") == k:
+            self._assessment = dict(key=k, items=[asx.RecordAssessment.from_json(x) for x in d["items"]], timeline=d["timeline"])
+            return self._assessment
+        if not compute or any(v != "fresh" for v in self.aids_state().values()):
+            return None
+        items = [asx.assess_record(s.record, Quality(s.quality_dir), self.cfg) for s in (self.sessions[r] for r in self.ids)]
+        tl = asx.timeline(items, self.cfg)
+        _write(self.dir / "assessment.json", dict(key=k, items=[it.to_json() for it in items], timeline=tl))
+        self._assessment = dict(key=k, items=items, timeline=tl)
+        return self._assessment
+
+    # ------------------------------------------------------------------ step ③: the contacts removed for the timeline
+    def proposed_removed(self) -> list[str]:
+        a = self.assessment()
+        return asx.removed_contacts(a["timeline"], self.cfg) if a is not None else list(self.cfg["contacts"]["extra"])
+
+    def contact_candidates(self) -> list[dict]:
+        """The rows of step ③'s list: every candidate of the assessment and every contact added by hand; ``removed`` = ticked."""
+        a = self.assessment()
+        rows = {r["name"]: r for r in a["timeline"]["contacts"]} if a is not None else {}
+        names = list(a["timeline"]["candidates"]) if a is not None else []
+        names += [n for n in self.cfg["contacts"]["extra"] if n not in names]
+        removed = set(self.proposed_removed())
+        out = []
+        for n in names:
+            r = rows.get(n, {})
+            reasons = "、".join(f"{asx.REASON_TEXT.get(k, k)} {v:.0f} s" for k, v in list(r.get("reasons", {}).items())[:3])
+            out.append(dict(name=n, share=r.get("share", 0.0), hardShare=r.get("hard_share", 0.0), why=r.get("why", "") or "手动加入", reasons=reasons,
+                            candidate=n in (a["timeline"]["candidates"] if a else []), removed=n in removed,
+                            text=f"{n} · {r.get('share', 0.0) * 100:.0f} %" + (f" · {reasons}" if reasons else "") + ("" if n in (a["timeline"]["candidates"] if a else []) else " · 手动加入")))
+        return out
+
+    def toggle_candidate(self, name: str) -> None:
+        """A click on a row of step ③'s list: a candidate is kept (unticked) or removed again; a contact that is not a candidate is added by hand or taken back."""
+        a = self.assessment()
+        cands = a["timeline"]["candidates"] if a is not None else []
+        c = self.cfg["contacts"]
+        if name in cands:
+            c["keep"] = [x for x in c["keep"] if x != name] if name in c["keep"] else c["keep"] + [name]
+        else:
+            if name not in self.channel_names():
+                raise ValueError(f"没有这个触点：{name}")
+            c["extra"] = [x for x in c["extra"] if x != name] if name in c["extra"] else c["extra"] + [name]
+        self._changed_table()
+
+    def set_exception(self, rid: str, contact: str, action: str) -> None:
+        """A record's own exception: ``keep`` (this record keeps a contact the timeline removes), ``remove`` (only this record removes it), ``clear``."""
+        if rid not in self.sessions:
+            raise KeyError(rid)
+        ex = self.cfg["contacts"]["exceptions"].setdefault(rid, dict(keep=[], remove=[]))
+        for k in ("keep", "remove"):
+            ex[k] = [x for x in ex.get(k, []) if x != contact]
+        if action in ("keep", "remove"):
+            ex[action].append(contact)
+        if not ex["keep"] and not ex["remove"]:
+            self.cfg["contacts"]["exceptions"].pop(rid, None)
+        self._changed_table()
+
+    def contacts_decision(self) -> dict | None:
+        return _read(self.dir / "contacts_decision.json", None)
+
+    def contacts_stale(self) -> bool:
+        """The confirmed removals are not what the list proposes now (the assessment, the thresholds or the person's ticks changed since)."""
+        d = self.contacts_decision()
+        if d is None:
+            return False
+        return d.get("per_record") != {rid: asx.removed_in(rid, self.proposed_removed(), self.cfg, self.sessions[rid].record.contacts) for rid in self.ids}
+
+    def removed_in(self, rid: str) -> list[str]:
+        """The contacts removed in this record in force (those of the CONFIRMED step ③; nothing before it is confirmed)."""
+        d = self.contacts_decision()
+        return list((d or {}).get("per_record", {}).get(rid, []))
+
+    def _apply_removals(self, by: str) -> dict:
+        removed = self.proposed_removed()
+        per = {rid: asx.removed_in(rid, removed, self.cfg, self.sessions[rid].record.contacts) for rid in self.ids}
+        a = self.assessment()
+        shares = {r["name"]: r["share"] for r in a["timeline"]["contacts"]} if a else {}
+        d = dict(by=by, at=_now(), removed=removed, per_record=per, shares={n: shares.get(n) for n in removed}, assessment=a["key"] if a else "",
+                 thresholds=dict(bad_share_max=self.cfg["contacts"]["bad_share_max"], hard_share_max=self.cfg["contacts"]["hard_share_max"]))
+        _write(self.dir / "contacts_decision.json", d)
+        with open(self.dir / "contacts_trail.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(d, ensure_ascii=False, default=float) + "\n")
+        for rid, s in self.sessions.items():  # every record's own decisions follow (the export and the record's own session see them)
+            s.operator = by
+            want = set(per[rid])
+            gone = sorted(s.removed - want)
+            new = sorted(want - s.removed)
+            if gone:
+                s.restore(gone, note="全时间线评估（第 ③ 步确认）")
+            if new:
+                s.remove(new, note="全时间线评估（第 ③ 步确认）")
+        return d
+
+    # ------------------------------------------------------------------ the marks of a record (stimulation of step ①, stretches of step ②, without removed contacts)
+    def _marks_for(self, s: SeegSession) -> list[dict]:
+        st = self.cfg["stim"]
+        q = s.quality()
+        out = [m for m in mk.auto_marks(s.record, q, (st["margin_before_s"], st["margin_after_s"]), st["open_s"]) if m["reason"] == "stim"]
+        a = self.assessment()
+        it = next((x for x in a["items"] if x.id == s.record.id), None) if a is not None else None
+        if it is not None:
+            out += asx.stretch_marks(it, self.removed_in(s.record.id))
+        return out
+
+    # ------------------------------------------------------------------ step confirmations
+    def _overrides_sig(self) -> str:
+        return hashlib.sha1(json.dumps([[o.__dict__ for o in self.sessions[r].overrides()] for r in self.ids], sort_keys=True, default=str).encode()).hexdigest()[:12]
+
+    def step_sig(self, card: str) -> str:
+        parts = [SEEG.signature(self.cfg, card), hashlib.sha1(json.dumps(self.ids).encode()).hexdigest()[:6]]
+        names = [c.name for c in SEEG.cards]
+        i = names.index(card)
+        if i >= names.index("s_contacts"):
+            a = self.assessment()
+            parts.append(a["key"] if a else "-")
+        if i > names.index("s_contacts"):
+            d = self.contacts_decision()
+            parts.append(hashlib.sha1(json.dumps((d or {}).get("per_record", {}), sort_keys=True).encode()).hexdigest()[:8])
+            parts.append(self._overrides_sig())
+        return "|".join(parts)
+
+    def step_rows(self) -> list[dict]:
+        return _read(self.dir / "steps.json", [])
+
+    def step_confirmation(self, card: str) -> dict | None:
+        sig = self.step_sig(card)
+        return next((r for r in reversed(self.step_rows()) if r["step"] == card and r["sig"] == sig), None)
+
+    def confirm_step(self, card: str, by: str) -> None:
+        if not by.strip():
+            raise ValueError("确认需要操作者姓名")
+        if card not in SEEG.by_name:
+            raise KeyError(card)
+        if card in ASSESS_CARDS and self.assessment() is None:
+            raise ValueError("先运行质量评估（第 ② 步）：没有评估，就没有可以确认的结果")
+        if card == "s_contacts":
+            self._apply_removals(by.strip())
+        rows = [r for r in self.step_rows() if r["step"] != card]
+        rows.append(dict(step=card, by=by.strip(), at=_now(), sig=self.step_sig(card), enabled=SEEG.is_enabled(self.cfg, card)))
+        _write(self.dir / "steps.json", rows)
+
+    # ------------------------------------------------------------------ what each step has run
+    def stage_state(self, card: str) -> str:
+        if card == "s_stim":
+            return "ran"  # (from the log: nothing to compute)
+        if card in ("s_assess", "s_contacts", "s_stretch"):
+            return "ran" if self.assessment() is not None else ("stale" if (self.dir / "assessment.json").exists() else "none")
+        if card in ("s_hp", "s_lp"):
+            return self._stage_files_state(card)
+        if card in ("s_ref", "s_hfo", "s_audit"):
+            st = self.counts()
+            return "ran" if st["fresh"] == st["total"] and st["total"] else "none" if st["none"] == st["total"] else "stale"
+        return "none"
+
+    def _stage_files_state(self, card: str) -> str:
+        from .stages import stage_state  # (step ⑤ / ⑥: their stored stages)
+        states = [stage_state(self, rid, card) for rid in self.ids]
+        return "ran" if states and all(s == "ran" for s in states) else "none" if all(s == "none" for s in states) else "stale"
+
+    def stage_counts(self, card: str) -> dict:
+        st = self.stage_state(card)
+        if card in ("s_ref", "s_hfo", "s_audit"):
+            c = self.counts()
+            return dict(ran=c["fresh"], total=c["total"])
+        return dict(ran=len(self.ids) if st == "ran" else 0, total=len(self.ids))
+
+    def run_step(self, card: str, progress=None, cancelled=lambda: False) -> dict:
+        t = time.time()
+        failed: list[str] = []
+        if card in ("s_assess", "s_contacts", "s_stretch"):
+            self.ensure_working(progress, cancelled, allow_qc=True)
+        elif card in ("s_hp", "s_lp"):
+            from .stages import run_stage
+            if self.assessment() is None:
+                self.ensure_working(progress, cancelled, allow_qc=True)
+            for k, rid in enumerate(self.ids):
+                if cancelled():
+                    raise Cancelled()
+                try:
+                    run_stage(self, rid, card, progress=(lambda f, k=k: progress((k + f) / len(self.ids), f"{rid}")) if progress else None, cancelled=cancelled)
+                except Cancelled:
+                    raise
+                except Exception as e:  # one record must not stop the others
+                    failed.append(f"{rid}：{type(e).__name__}: {e}")
+        elif card in ("s_ref", "s_hfo", "s_audit"):
+            return self.run(progress, cancelled)
+        return dict(seconds=time.time() - t, failed=failed)
+
+    # ------------------------------------------------------------------ the whole run (every record with the table, the confirmed removals and the stretches in force)
+    def counts(self) -> dict:
+        st = [s.result_state() for s in self.sessions.values()]
+        return dict(fresh=st.count("fresh"), stale=st.count("stale"), none=st.count("none"), total=len(st))
+
+    def state(self) -> str:
+        c = self.counts()
+        if not c["total"] or c["none"] == c["total"]:
+            return "none"
+        return "fresh" if c["fresh"] == c["total"] else "stale"
+
+    def run(self, progress=None, cancelled=lambda: False) -> dict:
+        t = time.time()
+        if self.assessment() is None:
+            self.ensure_working(progress, cancelled, allow_qc=True)
+        failed = []
+        todo = [rid for rid in self.ids if self.sessions[rid].result_state() != "fresh"]
+        for k, rid in enumerate(todo):
+            if cancelled():
+                raise Cancelled()
+            s = self.sessions[rid]
+            try:
+                s.run(progress=(lambda f, k=k: progress((k + f) / max(len(todo), 1), f"处理 {rid}")) if progress else None, cancelled=cancelled)
+            except Exception as e:
+                if type(e).__name__ == "Cancelled":
+                    raise Cancelled() from e
+                failed.append(f"{rid}：{type(e).__name__}: {e}")
+        return dict(seconds=time.time() - t, causal=causality(sc.to_params(self.cfg))["causal"], failed=failed, done=len(todo) - len(failed))
+
+    # ------------------------------------------------------------------ manual checks (none yet for the sEEG branch)
+    def items(self) -> list[dict]:
+        return []
+
+    def pending(self) -> int:
+        return 0
+
+    def confirm(self, item_id: str, by: str) -> None:
+        return None

@@ -48,6 +48,10 @@ class SeegSession:
         d = self.dir / "decisions.json"
         self._removed: dict[str, dict] = json.loads(d.read_text(encoding="utf-8")).get("removed", {}) if d.exists() else {}
         self._removed = {c: v for c, v in self._removed.items() if c in record.contacts}
+        # set by the patient's session (``seeg/prep.py``) when the record is processed as part of its timeline; unset, the record works on its own as before
+        self.aids_options: dict = {}  # passed to compute_quality (e.g. fine_s), part of the aids' key
+        self.marks_provider = None  # callable(session) -> the automatic marks (stimulation with the step's margins + the timeline assessment's stretches)
+        self.handling_options: dict = {}  # passed to handled_intervals (pad_s, merge_gap_s)
 
     # ------------------------------------------------------------------ locations
     @property
@@ -160,7 +164,8 @@ class SeegSession:
         return hashlib.sha1(blob.encode()).hexdigest()[:16]
 
     def quality_key(self) -> str:
-        return hashlib.sha1(json.dumps([self.record_identity(), QUALITY_VERSION]).encode()).hexdigest()[:16]
+        extra = [sorted(self.aids_options.items())] if self.aids_options else []
+        return hashlib.sha1(json.dumps([self.record_identity(), QUALITY_VERSION, *extra]).encode()).hexdigest()[:16]
 
     # ------------------------------------------------------------------ quality aids
     def quality_state(self) -> str:
@@ -175,7 +180,7 @@ class SeegSession:
         return "fresh" if info.get("key") == self.quality_key() else "stale"
 
     def compute_quality(self, progress=None, cancelled=lambda: False, **kw) -> dict:
-        return compute_quality(self.record, self.quality_dir, progress=progress, cancelled=cancelled, key=self.quality_key(), **kw)
+        return compute_quality(self.record, self.quality_dir, progress=progress, cancelled=cancelled, key=self.quality_key(), **{**self.aids_options, **kw})
 
     def quality(self) -> Quality | None:
         return Quality(self.quality_dir) if self.quality_state() != "none" else None
@@ -197,6 +202,8 @@ class SeegSession:
 
     def auto_marks(self) -> list[dict]:
         """The marks without the person's decisions (stimulation of the log; saturation and flat runs when the aids were computed, also stale aids: they are what is on disk)."""
+        if self.marks_provider is not None:
+            return self.marks_provider(self)
         q = self.quality()
         return marks.auto_marks(self.record, q)
 
@@ -209,7 +216,7 @@ class SeegSession:
         p = self.params
         if p.stim_handling == "keep" and p.bad_handling == "keep":
             return {}
-        return marks.handled_intervals(self.record, self.marks(), stim=p.stim_handling, scope=p.stim_scope, bad=p.bad_handling)
+        return marks.handled_intervals(self.record, self.marks(), stim=p.stim_handling, scope=p.stim_scope, bad=p.bad_handling, **self.handling_options)
 
     # ------------------------------------------------------------------ result
     def result_state(self) -> str:

@@ -39,7 +39,8 @@ PERSISTENT = 0.5  # fraction of segments
 RAIL_COUNT = mk.RAIL_COUNT
 HARD = dict(rail=0.001, flat=0.05)  # fraction of the record at the rail / in flat runs: a hard fault
 FLOOR = dict(std=lambda m: 0.1 * abs(m), line50=lambda m: 0.1, slope=lambda m: 0.1, hf=lambda m: 1.0, nbcorr=lambda m: 0.01)
-QUALITY_VERSION = 3  # 2: segments of a stimulation are left out of the summaries; 3: + marks.npz (saturation and flat runs to the sample, for S1)
+QUALITY_VERSION = 4  # 2: segments of a stimulation are left out of the summaries; 3: + marks.npz (saturation and flat runs to the sample, for S1); 4: + short windows
+FINE = ("fine_std", "fine_jump", "fine_nbcorr")  # per contact and short window (``fine_s``, 1 s by default): std (uV), largest step between samples (uV), best neighbour correlation
 STIM_MARGIN = mk.STIM_MARGIN
 STIM_OPEN = mk.STIM_OPEN
 
@@ -76,7 +77,22 @@ def bin_edges(fs: float, fbins: int, fmin: float = 0.5, fmax: float = 500.0) -> 
     return np.geomspace(fmin, min(fmax, fs / 2 * 0.99), fbins + 1)
 
 
-def compute_quality(record: SeegRecord, out_dir: str | Path, *, seg_s: float = 10.0, fbins: int = 48, progress=None, cancelled=lambda: False, key: str = "") -> dict:
+def _fine_corr(z: np.ndarray, nbrs: list[list[int]], nf: int) -> np.ndarray:
+    """Per row and short window: the best correlation with a neighbour (``z``: the band-passed segment, rows x samples; the segment is cut into ``nf`` windows)."""
+    nc, n = z.shape
+    w = n // nf
+    v = z[:, :w * nf].reshape(nc, nf, w)
+    v = v - v.mean(axis=2, keepdims=True)
+    v = v / (np.sqrt((v * v).mean(axis=2, keepdims=True)) + 1e-12)
+    out = np.full((nc, nf), np.nan, np.float32)
+    for i, ns in enumerate(nbrs):
+        if ns:
+            out[i] = np.max([(v[i] * v[j]).mean(axis=1) for j in ns], axis=0)
+    return out
+
+
+def compute_quality(record: SeegRecord, out_dir: str | Path, *, seg_s: float = 10.0, fbins: int = 48, fine_s: float = 1.0, progress=None, cancelled=lambda: False,
+                    key: str = "") -> dict:
     """Writes ``features.npz``, ``marks.npz``, ``spectro.npy`` and ``quality.json`` (with ``key``: what the result depends on) into ``out_dir`` (replaced as a whole: the old folder
     is renamed aside first, so a reader that still has it open (Windows) makes this fail with a reason and leaves the old result whole); returns quality.json's content."""
     t0 = time.time()
@@ -95,6 +111,9 @@ def compute_quality(record: SeegRecord, out_dir: str | Path, *, seg_s: float = 1
         shutil.rmtree(part)
     part.mkdir(parents=True)
     feats = {k: np.full((nc, nseg), np.nan, np.float32) for k in FEATURES}
+    nf = max(int(round(seg_s / fine_s)), 1)  # short windows per segment
+    wf = seg // nf
+    fine = {k: np.full((nc, nseg * nf), np.nan, np.float16) for k in FINE}
     spec = np.lib.format.open_memmap(part / "spectro.npy", mode="w+", dtype=np.float16, shape=(nc, nseg, fbins))
     nper = min(int(2 * fs), seg)
     f_axis = np.fft.rfftfreq(nper, 1 / fs)
@@ -115,6 +134,9 @@ def compute_quality(record: SeegRecord, out_dir: str | Path, *, seg_s: float = 1
             x = counts.astype(np.float64) * np.array([record.gain(c) for c in contacts])[:, None]
             x -= x.mean(axis=1, keepdims=True)
             feats["std"][:, k] = x.std(axis=1)
+            xs = x[:, :wf * nf].reshape(nc, nf, wf)
+            fine["fine_std"][:, k * nf:(k + 1) * nf] = np.minimum(xs.std(axis=2), 6e4)
+            fine["fine_jump"][:, k * nf:(k + 1) * nf] = np.minimum(np.abs(np.diff(xs, axis=2)).max(axis=2), 6e4)
             rr, ra, rb = mk.rail_runs(counts)
             fr, fa, fb = mk.flat_runs(counts, fs)
             found["rail"].append((rr, ra + a, rb + a))
@@ -133,6 +155,7 @@ def compute_quality(record: SeegRecord, out_dir: str | Path, *, seg_s: float = 1
             for i, ns in enumerate(nbrs):
                 if ns:
                     feats["nbcorr"][i, k] = max(float((z[i] * z[j]).mean()) for j in ns)
+            fine["fine_nbcorr"][:, k * nf:(k + 1) * nf] = _fine_corr(y, nbrs, nf)
             db = np.empty((nc, fbins))
             for j in range(fbins):
                 m = bidx == j
@@ -147,7 +170,7 @@ def compute_quality(record: SeegRecord, out_dir: str | Path, *, seg_s: float = 1
         raise
     del spec
     skip = stim_segments(record, nseg, seg_s)
-    np.savez(part / "features.npz", skip=skip, **feats)
+    np.savez(part / "features.npz", skip=skip, fine_s=np.float64(seg_s / nf), seg_s=np.float64(seg_s), **feats, **fine)
     _save_marks(part / "marks.npz", found, fs)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)  # (all-NaN slices: contacts without any usable segment)
@@ -247,6 +270,14 @@ class Quality:
             return z["skip"]
 
     @property
+    def fine(self) -> dict | None:
+        """The short-window features {fine_std, fine_jump, fine_nbcorr, fine_s} (None for aids computed before they existed)."""
+        with np.load(self.dir / "features.npz") as z:
+            if "fine_jump" not in z.files:
+                return None
+            return {k: z[k] for k in (*FINE, "fine_s")}
+
+    @property
     def spectro(self) -> np.ndarray:
         if self._spec is None:
             self._spec = np.load(self.dir / "spectro.npy", mmap_mode="r")
@@ -256,7 +287,7 @@ class Quality:
     def features(self) -> dict:
         if self._feats is None:
             with np.load(self.dir / "features.npz") as z:
-                self._feats = {k: z[k] for k in z.files if k != "skip"}
+                self._feats = {k: z[k] for k in FEATURES if k in z.files}
         return self._feats
 
     def table(self, sort: str = "score") -> list[dict]:
