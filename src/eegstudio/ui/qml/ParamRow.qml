@@ -6,6 +6,7 @@ import QtQuick.Layouts
 Item {
     id: row
     property var p
+    property var be: prep  // the step backend the edits go to
     property bool compact: false
     property bool showHelp: false  // the folded-away parameters: the one-line explanation is written under the row (no need to hover)
     readonly property string err: p.error
@@ -33,30 +34,30 @@ Item {
                         text: modelData; font.pixelSize: 11; implicitHeight: 24; topPadding: 1; bottomPadding: 1; leftPadding: 7; rightPadding: 7
                         contentItem: Text { text: chan.text; font.pixelSize: 11; font.strikeout: chan.off; color: chan.off ? "white" : "#243746"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                         background: Rectangle { radius: 3; color: chan.off ? "#d0364a" : chan.hovered ? "#dfe8ee" : "#eef2f5"; border.color: chan.off ? "#8a1c2c" : "#c9d3db" }
-                        onClicked: prep.toggleChannel(row.p.key, modelData) } } }
+                        onClicked: row.be.toggleChannel(row.p.key, modelData) } } }
             Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"
                 text: row.p.chosen.length === 0 ? "点一下通道＝不让它进入下一步；全部进入时不用点" : "红色划掉的不进入下一步：" + row.p.chosen.join("、") + "（再点一下恢复）" } } }
     Component { id: boolEdit
-        CheckBox { objectName: "param_" + row.p.key; checked: row.p.value; onToggled: prep.setParam(row.p.key, checked) } }
+        CheckBox { objectName: "param_" + row.p.key; checked: row.p.value; onToggled: row.be.setParam(row.p.key, checked) } }
     Component { id: choiceEdit
         ComboBox { objectName: "param_" + row.p.key; implicitWidth: row.compact ? Math.min(row.width, 220) : 190; implicitHeight: 26; font.pixelSize: 12; model: row.p.choiceLabels; currentIndex: row.p.currentIndex
-            onActivated: prep.setParam(row.p.key, row.p.choices[currentIndex]) } }
+            onActivated: row.be.setParam(row.p.key, row.p.choices[currentIndex]) } }
     // a list of electrode pairs as text ("Fp1-F3, F3-C3"): applied when the field is left or Ctrl+Enter is pressed
     Component { id: pairsEdit
         ScrollView { width: row.compact ? row.width : Math.max(row.width - 215, 240); height: 40
             TextArea { id: pairsText; objectName: "param_" + row.p.key; font.pixelSize: 12; wrapMode: TextArea.Wrap; selectByMouse: true; text: row.p.value
                 placeholderText: row.p.kind === "channels" ? "C3, T3 …（留空＝全部进入）" : "Fp1-F3, F3-C3 …"
                 background: Rectangle { color: "white"; border.color: row.err !== "" ? "#d0364a" : "#9fb0bf"; radius: 2 }
-                onEditingFinished: { prep.setParam(row.p.key, text); text = row.p.value }
-                Keys.onPressed: (e) => { if ((e.key === Qt.Key_Return || e.key === Qt.Key_Enter) && (e.modifiers & Qt.ControlModifier)) { prep.setParam(row.p.key, text); e.accepted = true } } } } }
+                onEditingFinished: { row.be.setParam(row.p.key, text); text = row.p.value }
+                Keys.onPressed: (e) => { if ((e.key === Qt.Key_Return || e.key === Qt.Key_Enter) && (e.modifiers & Qt.ControlModifier)) { row.be.setParam(row.p.key, text); e.accepted = true } } } } }
     Component { id: numberEdit
         Row { spacing: 4
-            CB { text: "−"; onClicked: prep.setParam(row.p.key, row.p.value - row.p.step) }
+            CB { text: "−"; onClicked: row.be.setParam(row.p.key, row.p.value - row.p.step) }
             TextField { id: tf; objectName: "param_" + row.p.key; width: row.compact ? 90 : 80; height: 26; font.pixelSize: 12; topPadding: 2; bottomPadding: 2; horizontalAlignment: Text.AlignHCenter
                 text: Number(row.p.value).toString(); selectByMouse: true
                 background: Rectangle { color: "white"; border.color: row.err !== "" ? "#d0364a" : "#9fb0bf"; radius: 2 }
-                onEditingFinished: { prep.setParam(row.p.key, text); text = Number(row.p.value).toString() } }
-            CB { text: "＋"; onClicked: prep.setParam(row.p.key, row.p.value + row.p.step) } } }
+                onEditingFinished: { row.be.setParam(row.p.key, text); text = Number(row.p.value).toString() } }
+            CB { text: "＋"; onClicked: row.be.setParam(row.p.key, row.p.value + row.p.step) } } }
     Text { id: helpText; objectName: "paramHelp"; visible: row.helpH > 0; x: 0; y: row.base + row.extraH - 2; width: row.width; font.pixelSize: 10; color: "#6b7a89"; wrapMode: Text.WordWrap; text: row.p.help }
     Text { visible: row.err !== ""; x: row.compact ? 0 : 210; y: row.base + row.extraH + row.helpH; width: row.width - (row.compact ? 0 : 210); font.pixelSize: 10; color: "#d0364a"; wrapMode: Text.WordWrap; text: row.err }
 }

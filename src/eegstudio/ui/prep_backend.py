@@ -1,5 +1,6 @@
 """Qt side of the preprocessing page: exposes the step cards (key parameters, folded advanced ones, manual-check items), validation,
-and runs the pipeline on a worker thread with progress and cancel."""
+and runs the pipeline on a worker thread with progress and cancel. The steps are a ``pipeline.cards.CardSet`` (the EEG branch's by default; the sEEG branch
+has its own, ``seeg/cards.py``, with a session that speaks the same protocol)."""
 from __future__ import annotations
 
 import json
@@ -8,11 +9,9 @@ from pathlib import Path
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, QTimer, pyqtProperty, pyqtSignal, pyqtSlot
 
 from ..pipeline import cards as cd
-from ..pipeline import montage as mt
 from ..pipeline.session import Cancelled, PrepSession
 
-CHOICE_LABELS = {"preserve": "保留系统参考", "average": "平均参考（健康通道）", "robust": "稳健平均参考（因果）", "bipolar": "双极（输出电极对）",
-                 **{k: v[0] for k, v in mt.PRESETS.items()}}
+CHOICE_LABELS = cd.CHOICE_LABELS  # (kept for older imports)
 STATE_TEXT = {"none": "尚无处理结果", "fresh": "结果与当前参数一致", "stale": "参数已修改，结果已过期（需重新运行）"}
 
 
@@ -165,9 +164,10 @@ class PrepBackend(QObject):
             return
         self.scanRequested.emit()
 
-    def __init__(self, session: PrepSession, operator: str = ""):
+    def __init__(self, session: PrepSession, operator: str = "", cs: cd.CardSet | None = None):
         super().__init__()
         self.session = session
+        self.cs = cs or cd.EEG
         self._operator = operator
         self._running = False
         self._run_card = ""  # the step a running "run up to this step" is for ("" = the whole run)
@@ -181,7 +181,7 @@ class PrepBackend(QObject):
         self._sig.failed.connect(self._on_failed)
         self._sig.cancelled.connect(self._on_cancelled)
         self._sig.work_done.connect(self._on_work_done)
-        self._selected = "qc_mask"
+        self._selected = self.cs.first
         self._queued = ""  # a preview asked for while the quiet refresh was still running
         self._work_active = False  # the viewer shows the working preview (not a stored result)
         self._working = ""  # "" | "preview" (a worker is making the working state)
@@ -202,11 +202,12 @@ class PrepBackend(QObject):
         try:
             issues = self.session.issues()
             items = self.session.items()
-            self._snap = dict(cards=[self._card_dict(c, issues, items) for c in cd.CARDS],
-                              issues=[dict(level=i.level, card=cd.CARD_BY_NAME[i.card].title, text=i.text) for i in issues],
+            by = self.cs.by_name
+            self._snap = dict(cards=[self._card_dict(c, issues, items) for c in self.cs.cards],
+                              issues=[dict(level=i.level, card=by[i.card].title if i.card in by else i.card, text=i.text) for i in issues],
                               can_run=not cd.has_errors(issues), state=self.session.state(), pending=self.session.pending(),
                               work=self.session.work_status(), counts=self.session.counts() if hasattr(self.session, "counts") else None,
-                              reviewed=sum(1 for c in cd.CARDS if self.session.step_confirmation(c.name) is not None))
+                              reviewed=sum(1 for c in self.cs.cards if self.session.step_confirmation(c.name) is not None))
             self._snap["locked"] = self._locked_stages()
         except Exception as e:  # pragma: no cover - defensive
             self._message = f"读取状态失败：{type(e).__name__}: {e}"
@@ -218,7 +219,7 @@ class PrepBackend(QObject):
         sel = next((i for i, c in enumerate(cs) if c["name"] == self._selected), 0)
         frontier = next((i for i, c in enumerate(cs) if c["enabled"] and not c["confirmed"]), len(cs))
         reach = max(sel, frontier)
-        return [c["snapshot"] for i, c in enumerate(cs) if i > reach and c["enabled"] and c["snapshot"] != "S7"]
+        return [c["snapshot"] for i, c in enumerate(cs) if i > reach and c["enabled"] and c["snapshot"] not in self.cs.never_locked]
 
     def external_change(self) -> None:
         """Something outside the page changed what the preview depends on (a stretch marked bad in the viewer): refresh the status and the preview."""
@@ -235,16 +236,12 @@ class PrepBackend(QObject):
         cfg = self.session.cfg
         mine = [i for i in issues if i.card == card.name]
         its = [i for i in items if i["card"] == card.name]
-        params = cd.card_values(cfg, card.name)
+        params = self.cs.card_values(cfg, card.name)
         for p in params:
             p["error"] = self._param_errors.get(p["key"], "")
-            if p["kind"] == "channels":  # buttons: the electrodes of the records, and which of them are left out (names the records do not have stay in the list, to be clicked off)
-                chosen = cd.parse_channels(p["value"])
-                have = {c.upper() for c in self.session.channel_names()}
-                p["options"] = self.session.channel_names() + [c for c in chosen if c.upper() not in have]
-                p["chosen"] = [o for o in p["options"] if o.upper() in {c.upper() for c in chosen}]
+            self.cs.decorate(p, self.session)
             if p["kind"] == "choice":
-                p["choiceLabels"] = [CHOICE_LABELS.get(c, f"{c:g} Hz" if isinstance(c, (int, float)) else str(c)) for c in p["choices"]]
+                p["choiceLabels"] = [self.cs.choice_label(p["key"], c) for c in p["choices"]]
                 p["currentIndex"] = max(0, [str(c) for c in p["choices"]].index(str(p["value"]))) if str(p["value"]) in [str(c) for c in p["choices"]] else 0
         pending = sum(1 for i in its if i["needs"])
         level = "error" if any(i.level == "error" for i in mine) else "pending" if pending else "ok" if its else "none"
@@ -254,7 +251,8 @@ class PrepBackend(QObject):
         ran_text = {"ran": f"已运行（{counts['ran']}/{counts['total']} 个记录）", "stale": f"参数或数据变了，需要重新运行（{counts['ran']}/{counts['total']} 个记录是新的）",
                     "none": "未运行"}[ran]
         return dict(name=card.name, title=card.title, short=card.title.split(" ", 1)[-1], ranState=ran, ranText=ran_text, confirmed=conf is not None, confirmedBy="" if conf is None else conf["by"],
-                    confirmedAt="" if conf is None else conf["at"][:16].replace("T", " "), summary=card.summary, snapshot=card.snapshot, hasSwitch=bool(card.parts) or card.name == "reref", parts=cd.part_values(cfg, card.name), enabled=cd.is_enabled(cfg, card.name),
+                    confirmedAt="" if conf is None else conf["at"][:16].replace("T", " "), summary=card.summary, snapshot=card.snapshot, hasSwitch=self.cs.has_switch(card), parts=self.cs.part_values(cfg, card.name), enabled=self.cs.is_enabled(cfg, card.name),
+                    runLabel=self.cs.run_label(card.name),
                     key=[p for p in params if not p["advanced"]], advanced=[p for p in params if p["advanced"]],
                     issues=[dict(level=i.level, text=i.text) for i in mine], items=its, pending=pending, level=level)
 
@@ -281,15 +279,11 @@ class PrepBackend(QObject):
 
     @pyqtProperty(int, notify=changed)
     def stepCount(self):
-        return len(cd.CARDS)
+        return len(self.cs.cards)
 
     @pyqtProperty(str, notify=changed)
     def workText(self):
-        w = self._snap["work"]
-        n = f"（{w['qc_done']}/{w['total']} 个记录）" if w.get("total", 1) > 1 else ""
-        qc = {"ok": "质量检测：已做" + n, "none": "质量检测：未做" + n + "（或质量参数已改，点“预览”重新检测）"}[w["qc"]]
-        asr = {"off": "", "ok": " · 去伪迹校准：已做", "none": " · 去伪迹校准：未做（预览时自动进行）", "insufficient": " · 去伪迹校准：干净数据不足"}[w["asr"]]
-        return qc + asr
+        return self.cs.work_text(self._snap["work"])
 
     @pyqtProperty("QVariantList", notify=changed)
     def issues(self):
@@ -337,12 +331,12 @@ class PrepBackend(QObject):
 
     @pyqtProperty("QStringList", constant=True)
     def orderLabels(self):
-        return list(cd.ORDERS)
+        return list(self.cs.orders)
 
     @pyqtProperty(int, notify=changed)
     def orderIndex(self):
-        label = cd.order_label(self.session.cfg)
-        return list(cd.ORDERS).index(label) if label in cd.ORDERS else 0
+        label = self.cs.order_label(self.session.cfg)
+        return list(self.cs.orders).index(label) if label in self.cs.orders else 0
 
     @pyqtProperty(str, notify=changed)
     def recordInfo(self):
@@ -350,7 +344,7 @@ class PrepBackend(QObject):
 
     @pyqtProperty(bool, notify=changed)
     def causal(self):
-        return cd.causal(self.session.cfg)
+        return self.cs.causal(self.session.cfg)
 
     @pyqtProperty(str, notify=operatorChanged)
     def operatorName(self):
@@ -379,7 +373,7 @@ class PrepBackend(QObject):
         """A click on a channel button of a "channels" parameter: it is left out, or put back."""
         if self._running:
             return
-        now = cd.parse_channels(cd.get_value(self.session.cfg, key))
+        now = cd.parse_channels(self.cs.get_value(self.session.cfg, key))
         mine = {c.upper() for c in now}
         new = [c for c in now if c.upper() != name.upper()] if name.upper() in mine else now + [name]
         self.setParam(key, ", ".join(new))
@@ -398,7 +392,7 @@ class PrepBackend(QObject):
 
     @pyqtSlot(str)
     def select(self, name):
-        if name in cd.CARD_BY_NAME and name != self._selected:
+        if name in self.cs.by_name and name != self._selected:
             self._selected = name
             self._refresh()
             self.changed.emit()
@@ -406,7 +400,7 @@ class PrepBackend(QObject):
     @pyqtSlot(str)
     def preview(self, name):
         """Show this step against the one before it, with the parameters as they stand now (runs the quality check and the ASR calibration first when needed)."""
-        if name not in cd.CARD_BY_NAME:
+        if name not in self.cs.by_name:
             return
         if self._running:
             self._message = "正在处理，请稍等或先取消"
@@ -424,7 +418,7 @@ class PrepBackend(QObject):
             self.changed.emit()
             return
         if self.session.work_ready():
-            self._work_key = cd.CARD_BY_NAME[name].snapshot
+            self._work_key = self.cs.by_name[name].snapshot
             self._work_active = True
             self._message = ""
             self._refresh()
@@ -435,7 +429,7 @@ class PrepBackend(QObject):
 
     def _start_work(self, name: str, enter: bool, allow_qc: bool) -> None:
         self._working = "preview" if enter else "refresh"
-        self._work_key = cd.CARD_BY_NAME[name].snapshot
+        self._work_key = self.cs.by_name[name].snapshot
         self._progress, self._label, self._message = 0.0, "准备预览", ""
         self._flag["cancel"] = False
         self.changed.emit()
@@ -467,7 +461,7 @@ class PrepBackend(QObject):
             self._work_active = True
             self._refresh()
             self.changed.emit()
-            self.workingReady.emit(cd.CARD_BY_NAME[info["card"]].snapshot, bool(info["enter"]))
+            self.workingReady.emit(self.cs.by_name[info["card"]].snapshot, bool(info["enter"]))
             return
         elif not info["enter"]:
             self._message = "质量检测的参数改过了：预览前要重新做质量检测（点“预览”）"
@@ -486,15 +480,15 @@ class PrepBackend(QObject):
             self._message = str(e)
             self.changed.emit()
             return False
-        self._message = f"已确认「{cd.CARD_BY_NAME[name].title}」（{self._operator}）：此步及它之前的参数保持不变时有效"
+        self._message = f"已确认「{self.cs.by_name[name].title}」（{self._operator}）：此步及它之前的参数保持不变时有效"
         self._refresh()  # (no parameter changed: the preview the viewer shows stays as it is)
         self.changed.emit()
         return True
 
     @pyqtSlot(int)
     def setOrderIndex(self, i):
-        if not self._running and 0 <= i < len(cd.ORDERS):
-            self.session.set_order(list(cd.ORDERS)[i])
+        if not self._running and 0 <= i < len(self.cs.orders):
+            self.session.set_order(list(self.cs.orders)[i])
             self._changed()
 
     @staticmethod
@@ -558,21 +552,21 @@ class PrepBackend(QObject):
             self._message = "还没有处理结果，请先运行"
             self.changed.emit()
             return
-        self.compareRequested.emit(cd.CARD_BY_NAME[card].snapshot)
+        self.compareRequested.emit(self.cs.by_name[card].snapshot)
 
     # ------------------------------------------------------------------ run
     @pyqtSlot(str)
     def runStep(self, name):
         """Run all records up to this step and keep its stage (the viewer then draws it over the whole timeline, at any zoom). The first step is the quality
         check, the last the whole run."""
-        if name not in cd.CARD_BY_NAME:
+        if name not in self.cs.by_name:
             return
         if self._running or self._working:
             self._message = "正在处理，请稍等或先取消"
             self.changed.emit()
             return
         self._selected = name
-        if name == "residual":
+        if name == self.cs.final:
             self.run()
             return
         errors = [i.text for i in self.session.issues() if i.level == "error"]
@@ -617,9 +611,9 @@ class PrepBackend(QObject):
             self._work_active = True
             self._refresh()
             bad = f"；{len(info['failed'])} 个记录失败：{'；'.join(info['failed'][:2])}" if info.get("failed") else ""
-            self._message = f"已运行到「{cd.CARD_BY_NAME[card].title}」，用时 {info['seconds']:.0f} s：整条时间线上都能看这一步{bad}"
+            self._message = f"已运行到「{self.cs.by_name[card].title}」，用时 {info['seconds']:.0f} s：整条时间线上都能看这一步{bad}"
             self.changed.emit()
-            self.workingReady.emit(cd.CARD_BY_NAME[card].snapshot, True)
+            self.workingReady.emit(self.cs.by_name[card].snapshot, True)
             return
         self._running = False
         self._work_active = False  # the viewer now shows the stored result
@@ -645,7 +639,7 @@ class PrepBackend(QObject):
         self._param_errors.clear()
         self._message = ""
         self._work_active = False
-        self._selected = "qc_mask"
+        self._selected = self.cs.first
         self._timer.stop()
         self._refresh()
         self.detectChanged.emit()  # (another work folder: its S8 settings)

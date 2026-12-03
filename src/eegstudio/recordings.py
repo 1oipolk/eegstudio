@@ -109,6 +109,8 @@ class Recording:
         if not (self.has_scalp and self.has_contacts):
             return self.missing_reason("eeg" if not self.has_scalp else "seeg")
         off = [n for b, n in (("eeg", "EEG"), ("seeg", "sEEG")) if not self.use.get(b, True)]
+        if len(off) == 2:
+            return "两条支线都没开"
         if off:
             return f"你只走了一条支线（{'、'.join(off)} 没开）"
         return "；".join(self.alignment()["reasons"])
@@ -118,11 +120,15 @@ class Recording:
     def labels_dir(self) -> Path:
         return self.work / "labels"
 
+    @property
+    def off(self) -> bool:
+        """The person left this recording out of every branch it has (it stays in the table, greyed; no branch's pages show it)."""
+        return not self.branches and any(self.exists(b) for b in BRANCHES)
+
     def set_use(self, branch: str, on: bool) -> None:
+        """Take the recording into a branch or leave it out; both may be off (the recording is then in no branch)."""
         if branch not in BRANCHES:
             raise ValueError(f"branch must be one of {BRANCHES}")
-        if not on and not any(self.on(b) for b in BRANCHES if b != branch):
-            raise ValueError("至少要留一条支线")
         self.use[branch] = bool(on)
         self.work.mkdir(parents=True, exist_ok=True)
         tmp = self.work / "recording.json.tmp"
@@ -132,7 +138,7 @@ class Recording:
     def summary(self) -> dict:
         al = self.alignment()
         return dict(id=self.id, type=self.record_type, patient=self.patient_key[:6], start=self.start_local, eeg=self.exists("eeg"), seeg=self.exists("seeg"), useEeg=self.on("eeg"), useSeeg=self.on("seeg"),
-                    pairable=self.pairable, pairReason=self.pair_reason(), aligned=al["aligned"])
+                    pairable=self.pairable, pairReason=self.pair_reason(), aligned=al["aligned"], off=self.off)
 
 
 def branch_used(work_root: str | Path, rid: str, branch: str) -> bool:

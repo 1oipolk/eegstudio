@@ -281,6 +281,8 @@ def build_app(path: str, work_dir: str, operator: str = "", import_folder: str =
     backend.overridesChanged.connect(prep.external_change)  # a stretch marked bad changes the preview and makes results stale
 
     def apply_locks() -> None:
+        if not hooks["eeg_active"]():  # (the viewer shows another branch: its own locks, not the EEG page's)
+            return
         backend.set_locked(prep.lockedStages if prep.workActive else [])
 
     prep.changed.connect(apply_locks)

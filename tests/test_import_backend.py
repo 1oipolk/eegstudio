@@ -170,8 +170,9 @@ def test_the_import_gives_each_layout_to_the_branches_the_person_chooses(imp, nk
     imp.selectLayout(only["fp"])
     imp.setBranch("eeg", True)
     assert "不能走 EEG" in imp.message and next(l for l in imp.layouts if l["fp"] == only["fp"])["branchText"] == "sEEG"
-    imp.setBranch("seeg", False)
-    assert "至少要选一个支线" in imp.message
+    imp.setBranch("seeg", False)  # no branch at all: the files of this layout are not extracted
+    assert next(l for l in imp.layouts if l["fp"] == only["fp"])["branchText"] == "不提取"
+    imp.setBranch("seeg", True)
     imp.confirmAll()
     assert imp.todo == 3  # EEG + scalp-with-seeg go to the EEG branch, the sEEG-only file to the sEEG branch
     imp.selectLayout(sc["fp"])
@@ -179,8 +180,9 @@ def test_the_import_gives_each_layout_to_the_branches_the_person_chooses(imp, nk
     row = next(l for l in imp.layouts if l["fp"] == sc["fp"])
     assert row["branchEeg"] and row["branchSeeg"] and row["branchText"] == "EEG + sEEG" and row["status"] == "已修改，需重新确认" and not row["confirmed"]
     imp.setBranch("eeg", False)
-    imp.setBranch("seeg", False)
-    assert "至少要选一个支线" in imp.message and next(l for l in imp.layouts if l["fp"] == sc["fp"])["branchText"] == "sEEG"  # (the last branch cannot be taken away)
+    assert next(l for l in imp.layouts if l["fp"] == sc["fp"])["branchText"] == "sEEG"
+    imp.setBranch("seeg", False)  # (no branch: the layout is confirmed as "not extracted")
+    assert next(l for l in imp.layouts if l["fp"] == sc["fp"])["branchText"] == "不提取"
     imp.setBranch("seeg", True)
     imp.setBranch("eeg", True)
     aux = next(c for c in imp.channels if c["kind"] == "aux" and c["name"].upper().startswith("EKG"))
@@ -247,3 +249,23 @@ def test_reclassifying_channels_changes_which_branches_a_layout_can_take(imp, nk
     meta = json.loads((imp.seeg_dir / "EEGREC" / "meta.json").read_text(encoding="utf-8"))
     assert meta["record_type"] == "seeg_only" and [c["name"] for c in meta["channels"]] == [f"Z'{i}" for i in range(1, 9)]
     assert not (imp.project.records_dir / "EEGREC" / "done.json").exists()
+
+
+def test_a_layout_given_to_no_branch_is_confirmed_as_not_extracted_and_stays_so(imp, nkt):
+    scanned(imp, nkt)
+    imp.operatorName = "tester"
+    eeg = next(l for l in imp.layouts if l["type"] == "eeg_only")
+    imp.selectLayout(eeg["fp"])
+    imp.setBranch("eeg", False)
+    imp.confirmSelected()
+    row = next(l for l in imp.layouts if l["fp"] == eeg["fp"])
+    assert row["confirmed"] and row["branchText"] == "不提取" and not row["extractable"]
+    imp.confirmAll()
+    assert imp.todo == 2  # the scalp-with-seeg file (EEG) and the sEEG-only file (sEEG); the EEG file is not extracted
+    imp.extract()
+    assert wait(lambda: imp.busy == "")
+    assert not (imp.project.records_dir / "EEGREC").exists() and (imp.project.records_dir / "SCALPSEEG" / "done.json").exists()
+    from eegstudio.ingest.extract import extract_batch  # (the page hands only the files with work to do to the extraction; asked directly, it says why)
+    assert extract_batch(imp.plan, imp.project.records_dir, only=["EEGREC"])["EEGREC"] == "skipped: no branch chosen (not extracted)"
+    again = ImportBackend(imp.project, "x")  # (the choice survives a restart: it is not taken for an old default)
+    assert next(l for l in again.layouts if l["fp"] == eeg["fp"])["branchText"] == "不提取" and next(l for l in again.layouts if l["fp"] == eeg["fp"])["confirmed"]

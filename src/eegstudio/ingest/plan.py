@@ -104,6 +104,8 @@ class IngestPlan:
                 d.branches = default_branches(t)
                 continue
             ok = [b for b in d.branches if b in branches_of_type(t)]
+            if not d.branches:  # a confirmed "no branch" (not extracted) stays as it is
+                continue
             if ok:
                 d.branches = ok
             elif branches_of_type(t):
@@ -165,8 +167,8 @@ def confirm_layout(plan: IngestPlan, layout: str, *, by: str, overrides: dict | 
             raise ValueError(f"bad kind {o.get('kind')!r}")
     if branches is not None:
         bad = [b for b in branches if b not in BRANCHES]
-        if bad or not branches:
-            raise ValueError(f"branches must be a non-empty subset of eeg, seeg (got {branches!r})")
+        if bad:
+            raise ValueError(f"branches must be a subset of eeg, seeg (got {branches!r}; empty = not extracted)")
     # the new decision is checked as a whole before it replaces the old one (a refused confirmation leaves the old one as it was)
     d = LayoutDecision(overrides={str(k): dict(v) for k, v in (overrides or old.overrides).items()},
                        include_aux=list(include_aux if include_aux is not None else old.include_aux),
@@ -177,7 +179,10 @@ def confirm_layout(plan: IngestPlan, layout: str, *, by: str, overrides: dict | 
     can = branches_of_type(t)
     if branches is not None and not where_possible and not set(d.branches) <= set(can):
         raise ValueError(f"这种布局不能走 {'、'.join(b for b in d.branches if b not in can)} 支线（按确认的通道分类：{branch_reason(t)}）")
-    d.branches = [b for b in d.branches if b in can] or default_branches(t)
+    if branches is not None and not branches:
+        d.branches = []  # the person chose no branch: the files of this layout are not extracted
+    else:
+        d.branches = [b for b in d.branches if b in can] or default_branches(t)
     d.confirmed, d.confirmed_by = True, by.strip()
     d.confirmed_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     plan.decisions[layout] = d

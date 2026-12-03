@@ -115,6 +115,8 @@ class Shell(QObject):
                     notes.append(er["note"])
                 if r.has_scalp and r.has_contacts and not r.pairable:
                     notes.append("两边不能一起用：" + r.pair_reason())
+                if r.off:
+                    notes.append("两条支线都没开（不进任何页面）")
                 if r.record_type == "seeg_with_scalp":  # a file with both kinds of leads of which one branch has not been imported (yet)
                     notes += [f"{'头皮导联' if b == 'eeg' else '触点'}还没交给 {BRANCH_NAMES[b]} 支线" for b in BRANCHES if not r.exists(b)]
                 fs = float(meta.get("fs") or 0)
@@ -320,7 +322,7 @@ class Shell(QObject):
     def showRecording(self, rid: str) -> None:
         self._open(rid, True)
 
-    def _open(self, rid: str, view: bool) -> None:
+    def _open(self, rid: str, view: bool, announce: bool = True) -> None:
         r = self._rec(rid)
         if r is None or not r.branches:
             self._message = f"没有可打开的记录：{rid}" if r is None else "这个录制的两条支线都关了：先在记录表里打开一条"
@@ -345,13 +347,14 @@ class Shell(QObject):
         except Exception as e:  # pragma: no cover - reported on the page
             self._message = f"打开失败：{type(e).__name__}: {e}"
         self.refresh()
-        self.opened.emit(rid)
+        if announce:  # (the window goes to the preprocessing page)
+            self.opened.emit(rid)
         if view:
             self.viewRequested.emit(rid)
 
     @pyqtSlot(str, str, bool)
     def setUse(self, rid: str, branch: str, on: bool) -> None:
-        """Take a recording into a branch or leave it out (at least one stays)."""
+        """Take a recording into a branch or leave it out (both may be off: the recording then stays in the table, greyed, and no branch's pages show it)."""
         r = self._rec(rid)
         if r is None:
             return
@@ -368,6 +371,13 @@ class Shell(QObject):
             other = next((b for b in BRANCHES if self._available(rid)[b][0]), None)
             if other:
                 self._switch(other)
+            else:  # the open recording is in no branch now: another one that is in a branch is opened (the window stays on the page it is on)
+                nxt = next((x for x in self._recs() if x.branches), None)
+                if nxt is not None:
+                    self._open(nxt.id, False, announce=False)
+                    self._message = f"{rid} 两条支线都关了，现在打开的是 {nxt.id}"
+                else:
+                    self._message = f"{rid} 两条支线都关了；没有别的录制在用任何支线"
         self.refresh()
 
     def _viewer_record_requested(self, rid: str) -> None:

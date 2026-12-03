@@ -77,10 +77,11 @@ def test_a_recording_can_go_one_branch_only_and_then_nothing_that_needs_both_is_
     r = rc.get_recording(work, "R1")
     r.set_use("seeg", False)
     assert r.branches == ["eeg"] and not r.pairable and "sEEG 没开" in r.pair_reason()
-    with pytest.raises(ValueError):
-        r.set_use("eeg", False)  # one branch stays
+    r.set_use("eeg", False)  # both may be off: the recording is in no branch (it stays listed)
+    assert r.branches == [] and r.off and "两条支线都没开" in r.pair_reason() and r.summary()["off"]
+    r.set_use("eeg", True)
     again = rc.get_recording(work, "R1")  # the choice is kept
-    assert again.use == dict(eeg=True, seeg=False) and not again.pairable
+    assert again.use == dict(eeg=True, seeg=False) and not again.pairable and not again.off
     again.set_use("seeg", True)
     assert rc.get_recording(work, "R1").pairable
     with pytest.raises(ValueError):

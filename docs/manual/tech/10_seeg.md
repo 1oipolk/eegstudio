@@ -158,7 +158,7 @@ Windows 上结果文件被查看器映射时不能替换：处理前窗口先让
 
 ### 10.13 录制、两条支线和共享的标签（`recordings.py`、`labels/modality.py`；单窗口的第一步）
 
-**录制**＝一个 NK 文件（id 是文件主干，两条支线相同）。`list_recordings(work)` 列出工作文件夹里每个录制：它有没有 EEG 支线的记录（`<records>/<id>`，头皮导联；仅 sEEG 的文件在那边只是登记）、有没有 sEEG 支线的记录（`<work>/records_seeg/<id>`，触点）、你用哪几条支线（`<work>/<id>/recording.json`，默认都用；至少留一条）。**含头皮的 sEEG 文件里头皮和触点是同一个采样时钟**，这是核对出来的而不是假设的：`Recording.alignment()` 比较两边的采样率、采样点数、开始时间（开发集 5 个含头皮的文件都一致）。需要两边的东西——**事件“两者”、对齐视图、带两个信号集的合并导出**——只在 `Recording.pairable`（两边都有、都在用、同一时钟）时提供，否则灰掉并给出原因（`pair_reason()`：植入前的 EEG 记录没有 sEEG；你只走了一条支线；开始时间不同……）。你在两者都有的录制里只处理一种，就不会被要求处理另一种。
+**录制**＝一个 NK 文件（id 是文件主干，两条支线相同）。`list_recordings(work)` 列出工作文件夹里每个录制：它有没有 EEG 支线的记录（`<records>/<id>`，头皮导联；仅 sEEG 的文件在那边只是登记）、有没有 sEEG 支线的记录（`<work>/records_seeg/<id>`，触点）、你用哪几条支线（`<work>/<id>/recording.json`，默认都用；两条都可以关）。**含头皮的 sEEG 文件里头皮和触点是同一个采样时钟**，这是核对出来的而不是假设的：`Recording.alignment()` 比较两边的采样率、采样点数、开始时间（开发集 5 个含头皮的文件都一致）。需要两边的东西——**事件“两者”、对齐视图、带两个信号集的合并导出**——只在 `Recording.pairable`（两边都有、都在用、同一时钟）时提供，否则灰掉并给出原因（`pair_reason()`：植入前的 EEG 记录没有 sEEG；你只走了一条支线；开始时间不同……）。你在两者都有的录制里只处理一种，就不会被要求处理另一种。
 
 **标签是录制的，不是支线的**：`<work>/<id>/labels`（EEG 支线一直用的位置）；sEEG 一侧以前写在 `<work>/seeg/<id>/labels`，现在 `SeegSession.labels_dir` 指向共享的那份，旧的在第一次用时搬过去（共享的还空时；两边都有就用共享的，旧的不动并留下 `labels_not_merged.txt`）。每个最终事件有 `modality`：`eeg`（旧的空值也是 EEG）、`seeg`、`both`；`LabelStore.set_event_modality`（可撤销，写审计）；`LabelStore.finals(branch)` 只给关于那条支线或两者的事件。医生的 LOG/CMT 标记和审阅状态整个录制只有一份。EEG 导出和 sEEG 导出各只含自己的事件（和 `both`）；合并时（`export_combined` → `merge_label_rows`）同一条事件（录制、来源、种类、起止、文字、触点都相同）只留一行：医生标记原先两边都写，现在合并后一行，`modality` 是 `both`。EEG 的 `labels.csv` 加了 `modality`、`contacts` 两列。
 
@@ -173,7 +173,7 @@ Windows 上结果文件被查看器映射时不能替换：处理前窗口先让
 
 **当前录制**：`Shell.openRecording(id)`：两条支线各自打开它（EEG：`load`/`open_record`；sEEG：`SeegBackend.open`），窗口所在的支线没有这个录制就换到有的那条（只有触点的录制 → sEEG，植入前的 EEG → EEG）。支线开关上灰掉的那条会写原因（`chips`）。**表和开关的模型只在内容变了才通知**（`recordingsChanged`/`chipsChanged`）：模型在鼠标下被重置会吃掉那一下点击（界面测试发现的）。
 
-**记录表**（① 页）：每个录制一行，EEG 和 sEEG 各有“用不用”的勾和状态（`Shell.recordings`，由 `recordings.list_recordings` 和两边的状态拼成；类型筛选沿用）。去掉一条支线的勾：`Shell.setUse` → `recording.json`；EEG 一侧 `Project.entries` 不再列它（预处理、时间线、批处理都看不到），sEEG 一侧 `SeegBackend._dirs` 同理。**至少留一条**。
+**记录表**（① 页）：每个录制一行，EEG 和 sEEG 各有“用不用”的勾和状态（`Shell.recordings`，由 `recordings.list_recordings` 和两边的状态拼成；类型筛选沿用）。去掉一条支线的勾：`Shell.setUse` → `recording.json`；EEG 一侧 `Project.entries` 不再列它（预处理、时间线、批处理都看不到），sEEG 一侧 `SeegBackend._dirs` 同理。**两条都可以关**（`Recording.off`）：表里这一行灰、名字划掉，`processable` 为假（点不开）；当前录制被关掉两条时，窗口改开第一个还有支线的录制（不跳页）。导入页上一种布局也可以两条都不勾：`confirm_layout(branches=[])` 记为“不提取”，`normalize_branches` 不会把它当旧默认改掉，提取报告 `skipped: no branch chosen (not extracted)`。
 
 **标签**：一个录制一份（10.13）；窗口里标签后端的 `GroupLabels` 在切换分支时用该分支的记录列表重建（同一个文件夹，每个 `LabelStore` 刚从磁盘读，所以两条支线看到同一份）。新事件的模态是“现在看的那条支线”；选中最终事件后查看器右边“判读”页有“这个事件关于：EEG / sEEG / 两者”，“两者”只在 `Recording.pairable` 时可点（`LabelBackend.pair_guard`），灰掉时提示原因。查看器的“模型”部分在 sEEG 支线里隐藏。
 

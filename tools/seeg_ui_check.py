@@ -941,6 +941,26 @@ def main(argv: list[str]) -> int:
         shell.setBranch("seeg")
         assert wait(app, lambda: not parts["timeline"].busy, 120)
 
+    @step("the records table: a recording can be left out of every branch: its row is greyed with the reason, a click on it does nothing, the window opens another recording; ticking it brings it back")
+    def _():
+        shell.openRecording("P1B")  # (contacts only: one branch)
+        pump(app, 150)
+        assert wait(app, lambda: not parts["timeline"].busy, 120) and shell.current == "P1B"
+        ui.item("pages").setProperty("currentIndex", 0)
+        pump(app, 150)
+        ui.click("useSeeg_P1B")  # its only branch off: in no branch now
+        pump(app, 200)
+        assert wait(app, lambda: not parts["timeline"].busy, 120)
+        r = next(x for x in shell.recordings if x["id"] == "P1B")
+        assert not r["useSeeg"] and not r["processable"] and "两条支线都没开" in r["note"], r
+        assert shell.current != "P1B" and "两条支线都关了" in shell.message and "P1B" not in [x["id"] for x in seeg.records]
+        assert ui.prop("pages", "currentIndex") == 0  # (the window stays on the records page)
+        assert ui.prop("recMouse_P1B", "enabled") is False
+        ui.click("useSeeg_P1B")
+        pump(app, 200)
+        assert wait(app, lambda: not parts["timeline"].busy, 120)
+        assert next(x for x in shell.recordings if x["id"] == "P1B")["processable"] and "P1B" in [x["id"] for x in seeg.records]
+
     @step("the import page: an sEEG-only layout has the EEG box unticked and greyed out with the reason, the sEEG box ticked; a file with both kinds of leads can take either or both")
     def _():
         from nkfile import EEG_LAYOUT, SEEG_ONLY_LAYOUT, SEEG_SCALP_LAYOUT, write_recording
@@ -974,8 +994,9 @@ def main(argv: list[str]) -> int:
         assert ui.prop("branchSeeg", "checked") is True and row["branchText"] == "EEG + sEEG" and row["status"] == "待确认", (ui.prop("branchSeeg", "checked"), row["branchText"], row["status"])
         ui.click("branchEeg")
         assert next(l for l in importer.layouts if l["fp"] == rows["seeg_with_scalp"]["fp"])["branchText"] == "sEEG"  # (either branch alone is fine)
-        ui.click("branchSeeg")  # the last one cannot be taken away
-        assert "至少要选一个支线" in importer.message and ui.prop("branchSeeg", "checked") is True, (importer.message, ui.prop("branchSeeg", "checked"))
+        ui.click("branchSeeg")  # neither: the files of this layout are not extracted
+        assert ui.prop("branchSeeg", "checked") is False and next(l for l in importer.layouts if l["fp"] == rows["seeg_with_scalp"]["fp"])["branchText"] == "不提取"
+        ui.click("branchEeg")
         ui.click("layout_" + rows["eeg_only"]["short"])
         pump(app, 100)
         assert ui.prop("branchSeeg", "enabled") is False and ui.prop("branchSeeg", "checked") is False and "不能走 sEEG" in ui.prop("branchWhyNot", "text")

@@ -106,8 +106,17 @@ def test_a_recording_can_be_left_out_of_a_branch(app):
     sh.setUse("S1", "seeg", False)
     assert not row(app, "S1")["useSeeg"] and not row(app, "S1")["pairable"] and "sEEG 没开" in row(app, "S1")["pairReason"]
     assert "S1" not in [r["id"] for r in app["seeg"].records] and [c["ok"] for c in sh.chips] == [True, False] and not sh.pairable
-    sh.setUse("S1", "eeg", False)  # the last branch stays
-    assert row(app, "S1")["useEeg"] and "至少" in sh.message
+    sh.setUse("S1", "eeg", False)  # both off: the recording stays in the table, greyed, in no branch; the window opens another recording that is in a branch
+    settle(app)
+    r = row(app, "S1")
+    assert not r["useEeg"] and not r["useSeeg"] and not r["processable"] and "两条支线都没开" in r["note"] and sh.current != "S1" and "两条支线都关了" in sh.message
+    assert "S1" not in [e.id for e in app["get_project"]().entries()] and "S1" not in [x["id"] for x in app["seeg"].records]
+    sh.openRecording("S1")  # (a recording in no branch cannot be opened: it says why)
+    assert sh.current != "S1" and "两条支线都关了" in sh.message
+    sh.setUse("S1", "eeg", True)
+    settle(app)
+    sh.openRecording("S1")
+    settle(app)
     sh.setUse("S1", "seeg", True)
     assert "S1" in [r["id"] for r in app["seeg"].records] and sh.pairable
     sh.setUse("S1", "eeg", False)  # EEG out: the EEG branch no longer lists it, the window moves to sEEG

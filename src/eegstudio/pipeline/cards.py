@@ -24,6 +24,8 @@ ORDERS: dict[str, tuple[str, ...]] = {
     "参考→修复→高通→ASR": ("reref", "repair", "hp_notch", "asr"),
 }
 NOTCH_CHOICES = {"50 Hz": [50], "60 Hz": [60], "不陷波": []}
+CHOICE_LABELS = {"preserve": "保留系统参考", "average": "平均参考（健康通道）", "robust": "稳健平均参考（因果）", "bipolar": "双极（输出电极对）",
+                 **{k: v[0] for k, v in mt.PRESETS.items()}}  # (how the page names the choices of a parameter)
 
 
 @dataclass(frozen=True)
@@ -383,3 +385,106 @@ def changed_keys(a: dict, b: dict) -> list[str]:
 
 def copy_config(cfg: dict) -> dict:
     return copy.deepcopy(cfg)
+
+
+# ---------------------------------------------------------------------------------------------------- a set of step cards (one per branch)
+class CardSet:
+    """What the step page (``ui/prep_backend.py``, ``qml/StepWorkbench.qml``) needs to know about the steps of one branch: the cards in their order and how a card's
+    values, switches and labels are read from a parameter table. ``EEG`` is the scalp branch (the functions above, unchanged); the sEEG branch has its own
+    (``seeg/cards.py``). Everything that changes a table goes through the session (``set_value`` / ``set_switch`` / ``set_part``), not through this object."""
+
+    name = ""
+    cards: tuple[Card, ...] = ()
+    first = ""  # the step selected when a record is opened
+    final = ""  # "run up to this step" on it is the whole run
+    never_locked: frozenset = frozenset()  # viewer stages that stay selectable while working step by step
+    orders: dict = {}  # preset step orders (empty: the order is fixed)
+
+    @property
+    def by_name(self) -> dict[str, Card]:
+        return {c.name: c for c in self.cards}
+
+    def card_values(self, cfg: dict, card: str) -> list[dict]:
+        raise NotImplementedError
+
+    def part_values(self, cfg: dict, card: str) -> list[dict]:
+        raise NotImplementedError
+
+    def is_enabled(self, cfg: dict, card: str) -> bool:
+        raise NotImplementedError
+
+    def has_switch(self, card: Card) -> bool:
+        return bool(card.parts)
+
+    def get_value(self, cfg: dict, key: str):
+        raise NotImplementedError
+
+    def order_label(self, cfg: dict) -> str:
+        return ""
+
+    def causal(self, cfg: dict) -> bool:
+        return True
+
+    def choice_label(self, key: str, choice) -> str:
+        return f"{choice:g} Hz" if isinstance(choice, (int, float)) else str(choice)
+
+    def run_label(self, card: str) -> str:
+        return "运行到最后（全部）" if card == self.final else "运行到此步"
+
+    def work_text(self, work: dict) -> str:
+        return ""
+
+    def decorate(self, p: dict, session) -> None:
+        """Extra fields a parameter's editor needs (e.g. the buttons of a channel list)."""
+
+
+class _EegCards(CardSet):
+    name = "eeg"
+    cards = CARDS
+    first = "qc_mask"
+    final = "residual"
+    never_locked = frozenset({"S7"})
+    orders = ORDERS
+
+    def card_values(self, cfg, card):
+        return card_values(cfg, card)
+
+    def part_values(self, cfg, card):
+        return part_values(cfg, card)
+
+    def is_enabled(self, cfg, card):
+        return is_enabled(cfg, card)
+
+    def has_switch(self, card):
+        return bool(card.parts) or card.name == "reref"
+
+    def get_value(self, cfg, key):
+        return get_value(cfg, key)
+
+    def order_label(self, cfg):
+        return order_label(cfg)
+
+    def causal(self, cfg):
+        return causal(cfg)
+
+    def choice_label(self, key, choice):
+        return CHOICE_LABELS.get(choice, super().choice_label(key, choice))
+
+    def run_label(self, card):
+        return "运行质量检测" if card == "qc_mask" else super().run_label(card)
+
+    def work_text(self, w):
+        n = f"（{w['qc_done']}/{w['total']} 个记录）" if w.get("total", 1) > 1 else ""
+        qc = {"ok": "质量检测：已做" + n, "none": "质量检测：未做" + n + "（或质量参数已改，点“预览”重新检测）"}[w["qc"]]
+        asr = {"off": "", "ok": " · 去伪迹校准：已做", "none": " · 去伪迹校准：未做（预览时自动进行）", "insufficient": " · 去伪迹校准：干净数据不足"}[w["asr"]]
+        return qc + asr
+
+    def decorate(self, p, session):
+        if p["kind"] == "channels":  # buttons: the electrodes of the records, and which of them are left out (names the records do not have stay in the list, to be clicked off)
+            chosen = parse_channels(p["value"])
+            have = {c.upper() for c in session.channel_names()}
+            p["options"] = session.channel_names() + [c for c in chosen if c.upper() not in have]
+            p["chosen"] = [o for o in p["options"] if o.upper() in {c.upper() for c in chosen}]
+
+
+EEG = _EegCards()

@@ -74,7 +74,7 @@ Rectangle {
                 // a click on the row shows the recording (in the branch the window has, or the one it has)
                 MouseArea { id: rowMouse; objectName: "recMouse_" + modelData.id; anchors.fill: parent; hoverEnabled: true; enabled: modelData.processable; onClicked: shell.showRecording(modelData.id) }
                 Row { x: 8; anchors.verticalCenter: parent.verticalCenter; spacing: 0
-                    Text { width: 90; font.pixelSize: 12; color: "#243746"; text: modelData.id }
+                    Text { width: 90; font.pixelSize: 12; color: modelData.processable ? "#243746" : "#9aa7b4"; font.strikeout: !modelData.processable; text: modelData.id }
                     Text { width: 120; font.pixelSize: 11; color: "#41546a"; text: modelData.start }
                     Text { width: 130; font.pixelSize: 11; color: page.typeColor[modelData.type]; text: modelData.typeName }
                     Text { width: 62; font.pixelSize: 11; text: modelData.fsText }

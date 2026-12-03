@@ -355,7 +355,7 @@ CMT 注释（`.CMT` 旁文件）由 `cmt_marks`（`src/eegstudio/labels/doctor.p
 
 #### 6.2.3 两种输入：`BranchReader`（原始）与 `ResultReader`（S7）
 
-- `BranchReader`（`src/eegstudio/detectors/base.py:119-159`）：调用 `record.read_uv` 读取原始微伏值（按记录自己的增益换算），只套用 `integrity_masks` 挑出的掩码（状态为 `invalid` / `unknown`，且原因含 `flat`、`saturation`、`nonfinite`、`manual`，或没写原因；灰色的 `filter_recovery`、预热、第二轮的 `composite_outlier` 等不挡，见 `03_quality.md` 3.12），掩码段写成 NaN，记录里没有的通道整行为 NaN。界面传入的掩码文件是结果目录里的 `fitted.json`（`src/eegstudio/ui/app.py:296`），也就是第一轮质量检测的掩码。
+- `BranchReader`（`src/eegstudio/detectors/base.py:119-159`）：调用 `record.read_uv` 读取原始微伏值（按记录自己的增益换算），只套用 `integrity_masks` 挑出的掩码（状态为 `invalid` / `unknown`，且原因含 `flat`、`saturation`、`nonfinite`、`manual`，或没写原因；灰色的 `filter_recovery`、预热、第二轮的 `composite_outlier` 等不挡，见 `03_quality.md` 3.12），掩码段写成 NaN，记录里没有的通道整行为 NaN。界面传入的掩码文件是结果目录里的 `fitted.json`（`src/eegstudio/ui/app.py:298`），也就是第一轮质量检测的掩码。
 - **S8 运行多个模型，显示一个**（2026-11-26）：`detect.json` 的 `detectors` 是运行的模型列表。`LabelBackend` 把状态分成：`_run`（运行的模型）、`_detector`（显示的模型）、`_params`（每个模型自己的阈值和最少通道数）、`_all_scans`（模型 → 记录 → `ScanResult`；`_scans`、`_threshold`、`_min_channels` 是显示的那个模型的视图，旧代码照用）。`startScan` 对每个运行的模型各排一个任务（`_queue`，一个检测进程载入一次模型，依次跑），进度按模型数折算，一个模型失败（没装、没有 GPU）只记下原因，其余继续（`_job_errors`）；扫描结束后若显示的模型没有结果，就改显示第一个有结果的。`_apply_scan` 只把**显示的模型**的事件交给标签存储（`set_model_candidates`），没扫过这个模型的记录清空；所以波形上的标签、判读页的“模型”栏、概率曲线（`_sync_prob` 按显示的模型取）和阈值都跟着显示的模型走。模型候选的 id 含模型名（`registry.to_candidates`），不同模型的判读不会混。`setDetector` 改的是“显示”，`setRunDetector` / `set_scan_options(detectors=…)` 改“运行”（与预处理页同一份设置，经 `optionsChanged` / `detectChanged` 互相同步）。“允许模型自动判别”用显示的那个模型（`configure_model_auto` 记下它的名字）。指针 `last_scan.json` 在每个模型扫描完成和切换显示时写。
 - **导出时选通道**（`export_records(channels=…)`，2026-11-25）：只写所选的行（最终信号的行名：电极，或双极的电极对；不分大小写），文件、坏段掩码（`_masks.tsv` 和 NPZ 的掩码数组）都只含这些行，`export.json` 的每条记录有 `channels`（写了的）和 `channels_left_out`，`contents.channels` 是所选的名单或 `"all"`；所选的一个也不在某条记录的结果里时这条记录进 `skipped` 并说明结果有哪些行。导出页“通道”一栏是每个行一个按钮（`ExportBackend.channelState`：所选记录的结果的行，在 `refresh` 里从 `fitted.json` 读，不在属性里读文件；`toggleChannel` 点一下去掉或恢复，全部亮着时列表为空＝全部写；`setChannels` 仍可用文字设）。
 - **人工段的操作者和拖动**（2026-11-25）：任何需要操作者的决定在没有姓名时，`LabelBackend._guard`、`ViewerBackend`（坏道决定）、`PrepBackend`（确认）都发 `operatorNeeded` 信号，`Main.qml` 把右上角的“操作者”框变红 2.5 s 并给它焦点，页面上的提示写明“请先在窗口右上角填写操作者姓名”（以前只有“需要操作者姓名”一行小字，在抽屉里看不见，框选了也没有人工段）。`dragBoundary` 在拖动时只改查看器里这一项的起止（预览），`commitDrag`（`Viewer.qml` 在松开鼠标时调用）才把最后的起止作为一次 `_edit` 交给 store：一次拖动一条撤销、一条审计，被拒绝时回到原样并写明原因。
@@ -669,13 +669,13 @@ P1/P3 已审核发作上的结果：16 条记录，约 64 小时，14 个参考�
 
 #### 6.2.9 S8：在预处理页选择模型和输入
 
-“⑧ 自动判别（S8）”是工作文件夹级的设置，保存在 `group/detect.json`（`docs/p18_findings.md` 第 3 节；路径由 `src/eegstudio/ui/prep_backend.py:79-81` 取会话目录下的 `detect.json`）：
+“⑧ 自动判别（S8）”是工作文件夹级的设置，保存在 `group/detect.json`（`docs/p18_findings.md` 第 3 节；路径由 `src/eegstudio/ui/prep_backend.py:78-80` 取会话目录下的 `detect.json`）：
 
 | 键 | 默认 | 取值 | 位置 |
 |---|---|---|---|
-| `auto` | `true` | 全部运行结束后是否自动扫描所有记录 | `src/eegstudio/ui/prep_backend.py:76`、`:113-120` |
+| `auto` | `true` | 全部运行结束后是否自动扫描所有记录 | `src/eegstudio/ui/prep_backend.py:75`、`:112-119` |
 | `detectors` | `["EventNet"]` | 运行的模型（`registry.NAMES` 中的名字，至少一个；旧文件的 `detector` 读成只有它一个） | `PrepBackend.detect_settings`、`set_detectors`、`setDetectorOn` |
-| `source` | `"raw"` | `"raw"`：原始信号，加第一轮硬掩码，由模型自己预处理（推荐）；`"final"`：最终信号 S7，加最终掩码 | `:76-77`、`:83-99` |
+| `source` | `"raw"` | `"raw"`：原始信号，加第一轮硬掩码，由模型自己预处理（推荐）；`"final"`：最终信号 S7，加最终掩码 | `:75-76`、`:82-98` |
 
 改动后会发出 `detectChanged`，判读页“自动判别 ▸”里的模型和输入随之同步，判读页里的改动也会同步回来（`src/eegstudio/ui/label_backend.py:1054-1065`）。只提供两种输入的原因：中间阶段 S2–S6 只保存了画图用的包络，没有采样点（`docs/p18_findings.md` 第 3 节）。
 
@@ -687,7 +687,7 @@ P1/P3 已审核发作上的结果：16 条记录，约 64 小时，14 个参考�
 - **实现 `run(read, a, b)`**：用 `read(t0, t1, names)` 取 `[a-context, b+context]` 的信号，NaN 表示被掩码。滤波、重采样、导联、归一化都在适配器里按模型训练时的方式完成。返回 `Detection` 列表，时间为记录内秒数，分数不低于 `spec.floor`。只保留中心落在 `[a, b)` 内的检测，避免相邻块重复报告（参考 `src/eegstudio/detectors/eventnet.py:115-116`、`src/eegstudio/detectors/dino_detector.py:65`）。按通道报告的模型应填写 `channels`，否则“最少通道数”过滤和模型自动判别（界面要求至少 3 个通道）都用不上。
 - **实现 `params()`、`weights_hash()`、`load()`**：`params()` 返回所有会改变数值的参数，它们进入缓存键；`weights_hash()` 建议用 `file_sha256_cached`；`load()` 里才 `import torch` 并载入权重，因为 `registry` 和 `base` 在界面进程中也会被导入，模块顶层不能导入 torch（`src/eegstudio/detectors/registry.py:1`、`src/eegstudio/detectors/base.py:1`）。修改预处理后要提高 `spec.version`，或者让改动反映在 `params()` 里，旧缓存才会作废。
 - **需要不同的事件合并规则时**，重写 `events()`，参照 DINO 的跨通道合并（`src/eegstudio/detectors/dino_detector.py:69-72`）。
-- **注册**：把名字加进 `registry.NAMES`，并在 `make_detector` 里加一个分支，在分支内部导入（`src/eegstudio/detectors/registry.py:18-30`）。预处理页 S8 的下拉框和判读页都直接读取 `registry.NAMES`（`src/eegstudio/ui/prep_backend.py:127`、`src/eegstudio/ui/label_backend.py:1036`、`:1054`）。
+- **注册**：把名字加进 `registry.NAMES`，并在 `make_detector` 里加一个分支，在分支内部导入（`src/eegstudio/detectors/registry.py:18-30`）。预处理页 S8 的下拉框和判读页都直接读取 `registry.NAMES`（`src/eegstudio/ui/prep_backend.py:126`、`src/eegstudio/ui/label_backend.py:1036`、`:1054`）。
 - **默认阈值**：每个模型的起始阈值和最少通道数写在 `registry.DEFAULTS` 里，界面、命令行 `scan` 和导出都通过 `registry.defaults(name)` 读取（`src/eegstudio/detectors/registry.py:20`；P19 之前这三处各自写死了 0.44 / 0.37）。新模型只要在 `DEFAULTS` 里加一项。
 - **运行环境**：模型的依赖要装进检测环境 `envs/detect/.venv`，或者用环境变量 `EEGSTUDIO_DETECT_PYTHON` 指向另一个装有 torch 的解释器（`src/eegstudio/detectors/registry.py:33-38`）。该解释器必须能运行 `worker.py`：它会自行把 `src/` 加进 `sys.path`，所以 numpy、scipy 和模型依赖齐全即可。
 - **文件位置与打包**：模型代码和权重的位置写在 `src/eegstudio/detectors/paths.py`（开发机目录，或打包版的 `models\`），`required_files` 列出运行所需的文件，`registry.available` 据此判断“已安装/未安装”；详见第 8 章。

@@ -207,7 +207,8 @@ def extract_batch(plan: IngestPlan, out_dir: str | Path, *, only: list[str] | No
             results[r.id] = f"failed: ValueError: {e}"
             continue
         if not branches:
-            results[r.id] = f"skipped: no branch for this file ({branch_reason(effective_type(r, decision))})"
+            results[r.id] = ("skipped: no branch chosen (not extracted)" if not decision.branches
+                             else f"skipped: no branch for this file ({branch_reason(effective_type(r, decision))})")
             continue
         want_eeg, want_seeg = "eeg" in branches, "seeg" in branches
         if want_seeg and out_seeg is None:

@@ -84,7 +84,10 @@ class SeegBinding:
             return []
         mine = rec.meta.get("patient_key", "")
         out = []
+        from ..recordings import branch_used
         for d in list_records(self.records_dir):
+            if not branch_used(self.work_dir, d.name, "seeg"):  # (a recording the person left out of the sEEG branch is not on its timeline)
+                continue
             r = SeegRecord(d)
             if r.meta.get("patient_key", "") == mine:
                 out.append((r, SeegSession(r, self.work_dir / "seeg" / r.id, self.seeg.operator)))
@@ -182,6 +185,7 @@ class SeegBinding:
         """The window shows the sEEG branch now: the shared backends take their state from here."""
         self.active = True
         self.viewer.set_seeg_mode(True)
+        self.viewer.set_locked([])  # (the EEG page's step locks are not this branch's)
         self.labels.branch = "seeg"
         self.timeline.set_callbacks(self.build_timeline, self.apply_timeline, lambda: self.current()[0].id)
         self.timeline.invalidate()

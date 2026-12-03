@@ -168,7 +168,7 @@ class ImportBackend(QObject):
                                     branchEeg="eeg" in eff, branchSeeg="seeg" in eff, canEeg=can_eeg, canSeeg=can_seeg,
                                     whyNotEeg="" if can_eeg else ("通道名有重复" if err else branch_reason(rtype if rtype != "seeg_with_scalp" else "seeg_only")),
                                     whyNotSeeg="" if can_seeg else ("通道名有重复" if err else branch_reason(rtype if rtype != "seeg_with_scalp" else "eeg_only")),
-                                    branchText=" + ".join(n for b, n in (("eeg", "EEG"), ("seeg", "sEEG")) if b in eff) or "不能提取",
+                                    branchText=" + ".join(n for b, n in (("eeg", "EEG"), ("seeg", "sEEG")) if b in eff) or ("不提取" if can else "不能提取"),
                                     warn=(f"{sum(1 for x in recs if x.id in self._no21e)} 个文件缺少 .21E（电极名文件）：通道名来自默认表，可能不对" if any(x.id in self._no21e for x in recs) else "")))
             channels = []
             if self._selected in plan.layouts():
@@ -314,10 +314,7 @@ class ImportBackend(QObject):
         e = self._edit(self._selected)
         can = [b for b in ("eeg", "seeg") if row is None or row["canEeg" if b == "eeg" else "canSeeg"]]
         cur = {b for b in e["branches"] if b in can}
-        (cur.add if on else cur.discard)(branch)
-        if not cur and can:
-            self._changed("至少要选一个支线（EEG 或 sEEG）")
-            return
+        (cur.add if on else cur.discard)(branch)  # (both off: the files of this layout are not extracted)
         e["branches"] = [b for b in ("eeg", "seeg") if b in cur]
         self._changed()
 
