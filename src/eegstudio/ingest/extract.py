@@ -166,13 +166,33 @@ def extract_record(record: RecordInfo, plan: IngestPlan, out_dir: str | Path, *,
         return finish_scalp(record, plan, cp, src, st, part, final, rec, verify)
 
 
+def _overlap(a: Path, b: Path) -> bool:
+    """One folder is the other or lies inside it (resolved: a mapped drive letter and its UNC path, ``..`` and links are seen through where the system can)."""
+    try:
+        a, b = a.resolve(strict=False), b.resolve(strict=False)
+    except OSError:
+        a, b = a.absolute(), b.absolute()
+    ka, kb = str(a).rstrip("\\/").casefold(), str(b).rstrip("\\/").casefold()
+    return ka == kb or ka.startswith(kb + os.sep) or kb.startswith(ka + os.sep)
+
+
+def check_outside_source(source_root: str | Path, *targets: str | Path | None) -> None:
+    """The source folder (e.g. the NAS) is only ever read: a folder written to must not be the source folder or lie inside it (nor the other way round). Raises ValueError."""
+    src = Path(source_root)
+    for t in targets:
+        if t is not None and _overlap(src, Path(t)):
+            raise ValueError(f"输出文件夹 {t} 和源文件夹 {src} 重叠：源文件夹只读，记录要写到别处（例如本机的工作文件夹）")
+
+
 def extract_batch(plan: IngestPlan, out_dir: str | Path, *, only: list[str] | None = None, chunk_samples: int = 1 << 20,
                   verify: bool = True, progress=None, cancelled=lambda: False, out_seeg: str | Path | None = None) -> dict:
     """Extract every eligible record. Returns {id: 'done'|'skipped: ...'|'failed: ...'|'cancelled'} and writes ingest_manifest.json.
 
     The EEG branch writes into ``out_dir`` (result under the record's id). Layouts whose decision lists the ``seeg`` branch are extracted into ``out_seeg``
-    (result under ``"<id>:seeg"``); when a record goes to both, the file is read once for both. Without ``out_seeg`` the sEEG branch is skipped (and says so)."""
+    (result under ``"<id>:seeg"``); when a record goes to both, the file is read once for both. Without ``out_seeg`` the sEEG branch is skipped (and says so).
+    Nothing is written into the source folder: an output folder inside it is refused before anything is written (``check_outside_source``)."""
     from ..seeg.extract import extract_branches  # (the sEEG branch imports this module)
+    check_outside_source(plan.root, out_dir, out_seeg)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     results: dict[str, str] = {}

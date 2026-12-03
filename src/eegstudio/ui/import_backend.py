@@ -329,6 +329,12 @@ class ImportBackend(QObject):
         if not self._folder or not root.is_dir():
             self._changed("请输入存在的 NKT 文件夹路径（里面有 .EEG/.PNT/.LOG 文件）")
             return
+        try:  # the source folder is only read: the work folder (plan, records) must be somewhere else
+            from ..ingest.extract import check_outside_source
+            check_outside_source(root, self.project.work_root, self.project.records_dir, self.seeg_dir)
+        except ValueError as e:
+            self._changed(str(e))
+            return
         self._busy, self._progress, self._label, self._message = "scan", 0.0, "扫描文件头…", ""
         self._flag["cancel"] = False
         self.changed.emit()

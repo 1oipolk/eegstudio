@@ -26,7 +26,7 @@ img{max-width:100%;border:1px solid #c9d3db;border-radius:4px;margin:.5rem 0} na
 <p>启动时程序先检测显卡（Direct3D 11，与 Qt 同样的顺序），默认用<strong>独立显卡</strong>（有的话），否则用核显。“① 记录”页最上面一行“<strong>显示硬件</strong>”写着现在用的是哪块，下拉可以改选（自动 / 某一块），<strong>重启程序后生效</strong>（选择存在 <code>%USERPROFILE%\.eegstudio\settings.json</code>）。环境变量 <code>QT_D3D_ADAPTER_INDEX</code> 设了的话以它为准。实测（AMD 核显＋RTX 5080，88.7 小时整段、两窗、拖动）：独显每秒约 20 帧，核显约 14 帧。</p>
 <blockquote><p>不要把图形后端改成 OpenGL（曾在开发机上引起整屏变色）。</p></blockquote>
 <h2 id="h17">2. 数据安全约定</h2>
-<ul><li>源数据（NKT 文件夹、NAS）<strong>只读</strong>，程序不写入；所有输出都在工作文件夹或你选的导出文件夹里。</li><li>患者姓名、出生日期、编号<strong>不保存、不导出</strong>；记录只保留不可逆的患者键。NKT 的<strong>文件夹名常常是患者姓名</strong>：导入后记录里只存文件名，源路径只留在你本机工作文件夹的 <code>import\plan.json</code>。</li><li>模型权重只以 <code>weights_only=True</code> 加载（不执行权重文件里的代码）。</li></ul>
+<ul><li>源数据（NKT 文件夹、NAS）<strong>只读</strong>，程序不写入；所有输出都在工作文件夹或你选的导出文件夹里。工作文件夹或记录文件夹如果放在源文件夹里面（或源文件夹在它们里面），扫描和提取会直接拒绝并说明原因，不会写任何东西。</li><li>想让 NAS 本身也保证不被改动（防止任何程序误写），可以在 NAS 上建一个<strong>只有读权限的账户</strong>，用它映射 Z 盘；程序只需要读权限。现在的 Z 盘映射用的账户在 NAS 上有修改权限（2026-12-03 查看的共享权限）。</li><li>患者姓名、出生日期、编号<strong>不保存、不导出</strong>；记录只保留不可逆的患者键。NKT 的<strong>文件夹名常常是患者姓名</strong>：导入后记录里只存文件名，源路径只留在你本机工作文件夹的 <code>import\plan.json</code>。</li><li>模型权重只以 <code>weights_only=True</code> 加载（不执行权重文件里的代码）。</li></ul>
 <hr>
 <h2 id="h20">3. ① 记录：工作文件夹、导入、状态</h2>
 <p><img alt="记录页" src="img/记录页.png"></p>
