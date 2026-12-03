@@ -15,7 +15,6 @@ from ..ingest.scalp_record import ScalpRecord
 from ..pipeline.masks import annotated
 from ..seeg.labels import make_store
 from ..seeg.record import SeegRecord
-from ..seeg.session import SeegSession
 from ..seeg.viewer_state import build_record_state
 from ..viewer_core.source import PrefixedSource
 from ..viewer_core.viewmodel import ViewModel
@@ -58,8 +57,9 @@ class AlignedBinding:
             svm, ssteps = res["vm"], res["steps"]
             svm.seeg_base_masks = res["base_masks"]
         else:
+            from ..seeg.prep import wired_session
             srec = SeegRecord(rec.seeg_dir)
-            ses = SeegSession(srec, self.work_dir / "seeg" / rid, sh.seeg.operator)
+            ses = wired_session(self.work_dir, Path(rec.seeg_dir).parent, srec, sh.seeg.operator)
             svm, ssteps = build_record_state(srec, ses)
         progress(0.8, "对齐")
         if abs(evm.duration - svm.duration) > 1e-6:

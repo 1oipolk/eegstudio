@@ -201,6 +201,13 @@ class SeegGroupSession:
             out.append(Issue("warning", "s_contacts", "这一步还没有确认：后面的步骤不剔除任何触点（确认这一步时，勾着的触点才在所有记录里去掉）"))
         elif self.contacts_stale():
             out.append(Issue("warning", "s_contacts", "评估或阈值变了，列出的触点和上次确认的不一样：请重新看一遍并确认"))
+        if self.cfg["audit"]["enabled"]:
+            got = [a for a in (self.audit(rid) for rid in self.ids) if a is not None]
+            if got:
+                n, secs, near = sum(len(a["marks"]) for a in got), sum(a["marked_s"] for a in got), sum(a.get("near_stim_s", 0) for a in got)
+                out.append(Issue("info", "s_audit", f"残余复检（{len(got)}/{len(self.ids)} 个记录）：" + ("没有找到前面没标出的问题" if not n else
+                                 f"前面没有标出的 {n} 段、共 {secs:.0f} 行·秒，标为“残余复检”（疑似），在查看器里看")
+                                 + (f"；其中 {near:.0f} 行·秒在电刺激窗口附近：刺激影响到了标出范围以外的触点，可以在 ① 把影响范围扩到同轴 ±2" if near > 0.2 * max(secs, 1) else "")))
         return out
 
     # ------------------------------------------------------------------ step ②: aids of every record, the assessment over the timeline
@@ -317,6 +324,29 @@ class SeegGroupSession:
             self.cfg["contacts"]["exceptions"].pop(rid, None)
         self._changed_table()
 
+    def remove_in_record(self, rid: str, contacts: list[str], by: str, note: str = "", restore: bool = False) -> list[str]:
+        """A person's removal (or restoration) of contacts in ONE record outside step ③ (the command line): kept as the record's own exception and in force at once
+        (the patient's decision and trail and the record's own decisions follow). The step page then says step ③ changed since its confirmation."""
+        from .session import DecisionError
+        if not by.strip():
+            raise DecisionError("去掉或恢复触点需要操作者姓名")
+        s = self.sessions[rid]
+        s.operator = by.strip()
+        done = s.restore(contacts, note) if restore else s.remove(contacts, note)  # (checks the names; the record's own decisions)
+        listed = set(self.proposed_removed())
+        for c in done:
+            self.set_exception(rid, c, ("keep" if c in listed else "clear") if restore else ("clear" if c in listed else "remove"))
+        d = self.contacts_decision() or dict(removed=[], per_record={r: [] for r in self.ids}, shares={}, assessment="", partial=True)
+        per = set(d["per_record"].get(rid, []))
+        per = per - set(done) if restore else per | set(done)
+        d["per_record"][rid] = sorted(per, key=s.record.contacts.index)
+        d.update(by=by.strip(), at=_now(), note=f"{rid}：{'恢复' if restore else '去掉'} {', '.join(done)}（单个记录的例外）" + (f"；{note}" if note else ""))
+        if done:
+            _write(self.dir / "contacts_decision.json", d)
+            with open(self.dir / "contacts_trail.jsonl", "a", encoding="utf-8") as f:
+                f.write(json.dumps(d, ensure_ascii=False, default=float) + "\n")
+        return done
+
     def contacts_decision(self) -> dict | None:
         return _read(self.dir / "contacts_decision.json", None)
 
@@ -409,7 +439,12 @@ class SeegGroupSession:
             return "ran" if self.assessment() is not None else ("stale" if (self.dir / "assessment.json").exists() else "none")
         if card in ("s_hp", "s_lp"):
             return self._stage_files_state(card)
-        if card in ("s_ref", "s_hfo", "s_audit"):
+        if card == "s_audit":
+            if not self.cfg["audit"]["enabled"]:
+                return "none"
+            done = [self.audit(rid) is not None for rid in self.ids]
+            return "ran" if done and all(done) else "none" if not any(done) else "stale"
+        if card in ("s_ref", "s_hfo"):
             st = self.counts()
             return "ran" if st["fresh"] == st["total"] and st["total"] else "none" if st["none"] == st["total"] else "stale"
         return "none"
@@ -421,7 +456,9 @@ class SeegGroupSession:
 
     def stage_counts(self, card: str) -> dict:
         st = self.stage_state(card)
-        if card in ("s_ref", "s_hfo", "s_audit"):
+        if card == "s_audit":
+            return dict(ran=sum(1 for rid in self.ids if self.audit(rid) is not None), total=len(self.ids))
+        if card in ("s_ref", "s_hfo"):
             c = self.counts()
             return dict(ran=c["fresh"], total=c["total"])
         return dict(ran=len(self.ids) if st == "ran" else 0, total=len(self.ids))
@@ -475,7 +512,33 @@ class SeegGroupSession:
                 if type(e).__name__ == "Cancelled":
                     raise Cancelled() from e
                 failed.append(f"{rid}：{type(e).__name__}: {e}")
+        if self.cfg["audit"]["enabled"]:  # step ⑨: an audit of every current result (marks only)
+            from .audit import audit_result
+            for rid in self.ids:
+                s = self.sessions[rid]
+                if s.result_state() == "fresh" and self.audit(rid) is None:
+                    try:
+                        from .audit import known_spans, row_contacts
+                        info = s.result_info()
+                        ms = s.marks()
+                        known = known_spans(ms, row_contacts(info["rows"], s.record.shafts, set(info.get("left_out", ()))))
+                        stim = sorted({(float(m["start"]), float(m["end"])) for m in ms if m.get("reason") == "stim"})
+                        audit_result(s.result_dir, float(self.cfg["audit"]["z_limit"]), key=self._audit_key(rid), known=known, stim=stim)
+                    except Exception as e:  # (an audit must not lose the run)
+                        failed.append(f"{rid} 残余复检：{type(e).__name__}: {e}")
         return dict(seconds=time.time() - t, causal=causality(sc.to_params(self.cfg))["causal"], failed=failed, done=len(todo) - len(failed))
+
+    def _audit_key(self, rid: str) -> str:
+        """The result's key, the threshold and the marks in force (what is marked is not listed again)."""
+        s = self.sessions[rid]
+        ms = sorted((str(m.get("channel")), round(float(m["start"]), 3), round(float(m["end"]), 3)) for m in s.marks())
+        return f"{s.result_key()}|{float(self.cfg['audit']['z_limit']):g}|{hashlib.sha1(json.dumps(ms).encode()).hexdigest()[:12]}"
+
+    def audit(self, rid: str) -> dict | None:
+        """Step ⑨'s marks of this record's current result (None: not made for it)."""
+        from .audit import stored
+        s = self.sessions[rid]
+        return stored(s.result_dir, self._audit_key(rid)) if s.result_state() == "fresh" else None
 
     # ------------------------------------------------------------------ manual checks (none yet for the sEEG branch)
     def items(self) -> list[dict]:
@@ -498,8 +561,24 @@ def group_for(work_root: str | Path, records_dir: str | Path, record: SeegRecord
 def wired_session(work_root: str | Path, records_dir: str | Path, record: SeegRecord, operator: str = "", group: SeegGroupSession | None = None) -> SeegSession:
     """The record's session with the marks, aids options and handling of its patient's table (a plain session when the record is in no patient's timeline). ``group``:
     the patient's session when it is at hand (no second one is made)."""
-    g = group if group is not None and record.id in group.sessions else group_for(work_root, records_dir, record, operator)
+    g = group if group is not None and record.id in group.sessions else group_for(work_root, records_dir, record, operator, jobs=1)
     return g.sessions[record.id] if g is not None else SeegSession(record, Path(work_root) / "seeg" / record.id, operator)
+
+
+def wired_sessions(work_root: str | Path, records_dir: str | Path, records: list[SeegRecord], operator: str = "") -> dict[str, SeegSession]:
+    """{id: the record's session as its patient's timeline wires it} for a list of records (one patient's session for all of its records). The command line, the
+    exports and the aligned view use these: a plain session would not know the assessment's stretches and would see the step page's results as stale."""
+    groups: dict[str, SeegGroupSession | None] = {}
+    out = {}
+    for r in records:
+        pk = r.meta.get("patient_key", "")
+        if pk not in groups or (groups[pk] is not None and r.id not in groups[pk].sessions):
+            g = group_for(work_root, records_dir, r, operator, jobs=1)
+            if g is not None or pk not in groups:
+                groups[pk] = g
+        g = groups[pk]
+        out[r.id] = g.sessions[r.id] if g is not None and r.id in g.sessions else SeegSession(r, Path(work_root) / "seeg" / r.id, operator)
+    return out
 
 
 def empty_group(work_root: str | Path, records_dir: str | Path, operator: str = "") -> SeegGroupSession:

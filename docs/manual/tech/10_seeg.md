@@ -20,6 +20,11 @@
 | `seeg/labels.py` | 标签库（带模态 `seeg`，事件可带触点） |
 | `seeg/export.py` | 导出 EDF+ / NPZ、刺激和掩码表、汇总 |
 | `seeg/cli_cmds.py` | 命令行 `seeg-list`、`seeg-quality`、`seeg-marks`、`seeg-remove`、`seeg-process`、`seeg-export` |
+| `seeg/config.py`、`seeg/cards.py` | 病人的一份参数表（按步骤分区）和九张步骤卡（`SEEG`，`pipeline/cards.TableCards`）；参数表与 `ProcessParams` 的往返；两套预设；校验（10.17） |
+| `seeg/assess.py` | 第 ② 步：全时间线评估（硬故障、软异常、短时突发；刺激窗口和全体同时的事件不算），坏时间占比、候选、每个记录生效的剔除、短时坏段的标出 |
+| `seeg/prep.py` | `SeegGroupSession`：一个病人的步骤页会话（参数表写到每个记录、辅助多进程、评估、③ 的确认和例外、步骤确认、运行、⑨）；`wired_session(s)`：命令行、导出、对齐视图用的同一套会话 |
+| `seeg/chain.py`、`seeg/stages.py`、`seeg/working.py` | 各步的阶段：按窗口算 S4–S7（与存盘结果逐位相同）、⑤⑥ 存的阶段金字塔、步骤页的查看器状态 S0–S8 |
+| `seeg/audit.py` | 第 ⑨ 步：对最终主频带的残余复检（只标出） |
 | `recordings.py`、`labels/modality.py` | 录制（一个文件的两条支线）、每条支线用不用、同一时钟的核对；事件的模态 |
 | `ui/shell.py`、`ui/seeg_binding.py`、`ui/seeg_backend.py`、`qml/Seeg*.qml`（`SeegPrep`、`SeegFocus`、`SeegExport`；独立 sEEG 窗口的旧装配已删除） | 一个窗口里的 sEEG：`Shell`（当前录制、分支开关、录制表）、`SeegBinding`（sEEG 在共用的查看器/分析/标签/时间线里的状态）、`SeegBackend`（触点页、处理、导出） |
 
@@ -211,3 +216,39 @@ Windows 上结果文件被查看器映射时不能替换：处理前窗口先让
 **命令行**：`eegstudio export-merged <记录文件夹> --work W --out O [--form files|folders|npz_single|edf_single] [--format edf|npz] [--ids …] [--signals main hfo] [--no-doctor] [--no-model] [--no-masks] [--no-stim] [--by 姓名]`。
 
 **测试**：`tests/test_export_merged.py`（10 个：多采样率 EDF 读回、检查表、四种形式、一条支线关掉、不同时钟、取消不留暂存夹、命令行）；`tools/seeg_ui_check.py --unified` 的“合并导出”一步（默认页、表、默认形式导出、多采样率 EDF、NPZ、没选信号集被拒绝、看对齐、回到支线自己的导出页）。**测试发现并修了**：事件和医生标记同一时刻、一个有时长一个没有时，注释排序比较 `None`，多采样率 EDF 导出失败（只有界面的数据碰上了，单元测试补了回归）。**未验证**：4 小时的真实文件导出耗时和内存（多采样率 EDF 要把一个录制的两侧数组读进内存，4 小时 162 个触点的主频带 float32 约 1.2 GB）。
+
+
+### 10.17 一步一页的 sEEG 预处理（`pipeline/cards.py` 的 `CardSet`、`seeg/config.py`、`seeg/cards.py`、`seeg/assess.py`、`seeg/prep.py`、`seeg/chain.py`、`seeg/stages.py`、`seeg/working.py`、`seeg/audit.py`、`ui/seeg_prep_backend.py`、`qml/SeegPrep.qml`）
+
+**为什么改**：原来的 sEEG 处理页是一页（预设、S1 标出、S2 处理、主频带、参考、HFO）加一个“处理”按钮，按单个记录做，坏触点只能整条记录手动去掉，短坏段整条记录一种方法。现在和 EEG 用**同一个步骤工作台**（`StepWorkbench.qml`、`ParamRow.qml`、`PrepBackend`），一个病人的所有记录一起做，九步各有参数、预览、运行到此步、确认。
+
+**步骤卡框架通用化（M0）**：`pipeline/cards.py` 的 `CardSet` 是一组步骤卡的接口（卡片、第一步、最后一步、不锁的阶段、按钮文字、因果性、选项标签、`decorate` 钩子）。`EEG` 包住原来的模块函数，**EEG 的签名逐字节不变**（已有的步骤确认不失效，`tests/test_cardset.py` 核对）；`TableCards` 是表驱动的实现，sEEG 用它。`PrepBackend(session, operator, cs=…)` 里原来写死的 `qc_mask`、`residual`、`S7`、选项标签都改由 `cs` 给；两个 QML 组件用 `property var be` 取后端，所以同一个工作台可以挂 `prep`（EEG）或 `seegPrep`（sEEG）。`Card.hidden`：属于这一步、但在别处编辑的键（参考的配对和分组在 ⑦ 的参考编辑器里改），也进这一步的签名。
+
+**九步和查看器阶段**：① `s_stim`（S1）② `s_assess`（S2）③ `s_contacts`（S3）④ `s_stretch`（S4）⑤ `s_hp`（S5，只供显示）⑥ `s_lp`（S6）⑦ `s_ref`（S7＝主频带结果）⑧ `s_hfo`（S8）⑨ `s_audit`（在 S7 上标出）。**重参考在降采样之后**：链本来如此；坏段“不进参考”随时间变化，平均参考和滤波不能交换次序，放在后面最终结果才与一条链算出的相同。S7、S8 是结果，永远不锁。
+
+**参数表（`seeg/config.py`）**：分区 `stim`、`quality`、`contacts`、`stretch`、`filter`、`reference`、`hfo`、`audit`。`to_params(cfg) -> ProcessParams`、`from_params(p, base)`：病人第一次建表时取第一个已有 `params.json` 的记录（旧结果仍是“最新”；旧的短坏段方法照旧保留，例如旧“保留”就是“只标出”）。校验 `seeg/cards.validate` 把 `ProcessParams.problems` 对应到卡片（行内红字），加因果性说明和旧方法提示。
+
+**② 全时间线评估（`seeg/assess.py`，阈值都在 `quality` 分区）**：
+- 辅助（`seeg/quality.py`，`QUALITY_VERSION = 4`）在同一遍里多算每 1 秒窗的标准差、最大跳变、与同轴邻点的相关（`fine_*`）。调阈值不用重算辅助。
+- **硬故障**：限幅、平直，精确到样本（`marks.npz`）。
+- **软异常**：每 10 秒段与其他触点比较的稳健 z（阈值 6）；幅度（标准差或高频）只算一票，加 50 Hz、谱斜率、邻点相关，至少 `min_soft`（2）票；邻点相关可以单独成立（`nbcorr_alone`）。**邻点相关只在邻点自己是好的、并且和它自己的另一个邻点相关时才算数**（不然一个坏触点会把旁边的好触点拖下水）。
+- **短时突发**：每 1 秒窗，本触点的跳变或标准差相对它自己的稳健 z 超过 `jump_z`（8），同时和邻点的相关在触点间的稳健 z 低于 −z/2（下限 0.05）。软异常段里的突发只标突发那一秒，不再标整个 10 秒段。
+- **不算触点故障**：刺激窗口（边距用 ① 的设置）；“全体同时”的事件（多于一半触点同时有硬故障，例如真实记录开头约 1 秒的平直）。后者在 ④ 作为每个触点的坏段（`common`）。
+- **占比**：坏时间 / 评估过的时间，所有记录合起来。候选：占比 > `bad_share_max`（50%）或硬故障占比 > `hard_share_max`（5%）。`removed_contacts = 候选 − 取消勾的 + 手动加的`；`removed_in(rid)` 再加上这个记录的例外。
+
+**③ 剔除和例外（`seeg/prep.py`）**：勾选只改参数表（`contacts.keep`、`contacts.extra`、`contacts.exceptions`），**确认 ③ 时才生效**：写 `contacts_decision.json`（每个记录生效的剔除、占比、阈值、评估的键）和 `contacts_trail.jsonl`，再把每个记录的 `decisions.json` 改成一致（谁、何时、原因“全时间线评估”）。所以单个记录的会话、导出、命令行照常可用。没确认之前不剔除任何触点（卡片和后面的步骤都写着）。命令行 `seeg-remove` 对时间线上的记录：记为这个记录的例外并立刻生效（写决定和轨迹），步骤页的 ③ 随之显示“要重新确认”。
+
+**④ 短时坏段的四种处理**（`stretch.handling`，`marks.HANDLING`）：`exclude`（默认：信号不变，这一段不进参考；两侧各多留 `ref_pad_s` 0.5 s、相距不到 `merge_gap_s` 1 s 的合并；因果性“范围事后定”）、`neighbours`、`zero`、`keep`。`Montage.apply(x, treated, excluded)`：平均参考只用此刻没被排除的成员；双极和 Laplacian 的值不变，行上带掩码；第二遍参考（`_post_montage`）在有 `zero` 或 `exclude` 的段时都运行。导出的掩码表写 `kept, out of reference`。
+
+**会话和存储**：病人文件夹 `<work>/seeg/_patients/<sha1(患者键)[:12]>/`：`config.json`、`steps.json`、`assessment.json`、`contacts_decision.json`、`contacts_trail.jsonl`。`SeegGroupSession` 只收 `branch_used(…, "seeg")` 的记录，按开始时间排；`_wire` 让每个记录的 `SeegSession` 跟着参数表：参数（写 `params.json`）、辅助选项、标出来源（`marks_provider`：① 的刺激＋② 的坏段，去掉已剔除的触点）、处理选项（`pad_s`、`merge_gap_s`）。单个记录会话的 `set_params` / `set_montage` 有病人会话时改的是病人的表。**同一套会话到处用**：`wired_session` / `wired_sessions` 给命令行（`seeg-list`、`seeg-quality`、`seeg-marks`、`seeg-process`、`seeg-export`、`export-merged`）、界面的导出和对齐视图；普通会话不知道评估出的坏段，会把步骤页的结果看成“已过期”，导出的掩码也会少（M8 发现并修了）。
+
+**过期规则**：辅助只依赖数据（`quality_key`，非默认的辅助选项才进键）；评估依赖各记录的辅助键、`quality` 阈值和刺激边距（不依赖刺激的处理方法）；步骤确认依赖到这一步为止的参数（含 `hidden` 键）、记录集合，③ 起还依赖评估的键和已确认的剔除，④ 起还依赖人在查看器里的逐段决定；结果的键含参数、剔除、记录身份、处理的段。⑨ 的键是结果的键＋阈值＋生效的标出。
+
+**阶段和预览（M6）**：`seeg/chain.py` 的 `blocks` / `window` 用处理链自己的滤波器类按窗口算 S4–S7（带 20 s 预热）；**流式算出的 S7 与存盘的 `main.npy` 逐位相同**（`tests/test_seeg_working.py`）。⑤ 的阶段单独算（只供显示：FIR 链是“低通→降采样→高通”，链里没有“只做了高通”的信号）。`seeg/stages.py`：⑤⑥“运行到此步”存阶段金字塔（`<work>/seeg/<id>/work/stages/`）。`seeg/working.py`：步骤页的查看器状态 S0–S8；①–④ 是原始信号加掩码（已剔除的触点 `unknown/removed`，列入待确认的 `suspect/proposed`，刺激、评估的坏段），④ 选置零或邻点时是处理后的信号。新的信号源 `ComputedSource`（按需算一个窗口）、`ComputedStagedSource`（读存好的金字塔）、`TimelineSource(union=True)`（单个记录例外留下的触点，在没有它的记录里是空的）。
+
+**⑨ 残余复检（`seeg/audit.py`，默认关）**：读最终 `main.npy`，每行（双极对或触点）每秒的标准差和最大跳变；一秒里某行**既**在同一时刻各行间的稳健 z、**又**相对它自己各秒的稳健 z 都超过 `audit.z_limit`，就标“残余复检”（疑似）。两个条件都要：几行一起变大（发作）不标，一行一直大也不标。**前面已标出的段不再列**（这一行的触点上 ①② 的标出和人的决定，两侧各 1 s；双极对看两个触点，Laplacian 行看它和两个邻点）。另记“在刺激窗口 2 s 以内”的秒数：占多数时，卡片提示把 ① 的影响范围扩到同轴 ±2。写 `<result>/audit.json`；不改信号，不让结果过期。**阈值的依据（真实开发集，患者 1 的 5 个记录，双极）**：z 8 时 1 秒格子里 0.1–1% 被标，其中约 62% 已被 ①② 标出；去掉这些后，没有刺激的记录剩 90–660 行·秒（z 8）、4–141（z 12）；有刺激的 DP0345HH 在 z 12 剩 691 行·秒，81% 在刺激窗口 2 s 以内（刺激影响到被刺激的一对以外的触点，① 的默认范围是“标出的触点”）。所以默认 12。
+
+**界面（M7）**：`SeegPrepBackend(PrepBackend)` 加 ③ 的清单（`toggleChannel` / `setProposed`）、单个记录的例外（`setException`）、预设（`applyPreset`）、因果性清单；`contactsChanged` 让触点表跟着确认走。`SeegPrep.qml`：页眉（标题、状态、预设和因果性、“参数 ▾”、全部运行、取消），左边 `StepWorkbench { be: seegPrep; showChecks: false }`，右边按步骤换的四个面板（②③ 图和表与例外、①④ 标出、⑦ 参考编辑器、⑤⑥⑧⑨ 因果性）。`shell.attach_seeg` 让步骤页跟着打开的录制所属的病人；运行 ⑦⑧ 前先放开查看器映射的结果文件。
+
+**测试**：`test_cardset.py`（3）、`test_seeg_config.py`（14）、`test_seeg_exclude.py`（4）、`test_seeg_assess.py`（6：持续坏、间歇坏、发作样高幅高相关不判坏、刺激不算故障、邻点不被拖下水、全体同时）、`test_seeg_prep.py`（8，含命令行与步骤页一致、命令行剔除作为例外）、`test_seeg_working.py`（7：流式 S7 与存盘逐位相同、预览与运行一致）、`test_seeg_audit.py`（3）；`tools/seeg_ui_check.py` 的 sEEG 部分重写为逐页点（41 步，由 `tests/test_app_ui.py` 运行）。**真实数据**：`tools/seeg_assess_real.py`（开发集 10 个记录 7.4 小时：辅助 434 s／4 进程，评估不到 1 s；占比分布和候选见 `docs/p28_seeg_branch.md` §13）；`tools/seeg_ui_real.py`（通过窗口：患者 1 的 5 个记录 2.68 小时，评估 10 s（辅助已有）、③ 确认 0.4 s、⑥ 预览 1.8 s、全部运行含 ⑨ 72 s，7 步全部通过）。**未验证**：真实屏幕上的样子；4 小时记录的阶段金字塔（“运行到此步”⑥）耗时；真实显卡。
+

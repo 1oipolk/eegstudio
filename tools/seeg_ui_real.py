@@ -1,9 +1,12 @@
-"""The same driving as ``seeg_ui_check.py``, but on REAL sEEG records (read only: the records are hard-linked into a scratch folder next to them, the work folder is new and empty).
+"""The sEEG step page driven through the application's window on REAL records: every record of the patient of ``<record id>`` is hard-linked into a scratch folder next
+to the records (read only: nothing is written beside the records themselves), the work folder is new. Offscreen platform + software scene graph: no window appears.
 
-    .venv/Scripts/python.exe -X utf8 tools/seeg_ui_real.py <records_seeg folder> <record id> [--shots <folder>] [--process]
+    .venv/Scripts/python.exe -X utf8 tools/seeg_ui_real.py <records_seeg folder> <record id> [--aids <folder of <id>/ aids>] [--shots <folder>] [--stages] [--process] [--keep]
 
-Offscreen platform + software scene graph: no window appears. Opens the record, looks at contacts' pictures, computes the aids (a real minute or so), clicks the wall, looks at the
-marks in the viewer, and with ``--process`` runs the chain with FIR + bridging. Prints the time of every step. (Not part of the test suite: it needs the data.)
+Opens the record and looks at contacts' pictures; step ②: the assessment over the patient's timeline from the step's button (the aids of every record, in worker
+processes; ``--aids``: aids computed before, e.g. by ``seeg_assess_real.py``, are linked instead); step ③: the listed contacts and their confirmation; step ④: the
+stretches in the viewer; a preview of ⑥; ``--stages``: ⑥ run for every record; ``--process``: the whole run with the audit (⑨) switched on. Prints the time of every step.
+(Not part of the test suite: it needs the data.)
 """
 import json
 import os
@@ -18,46 +21,75 @@ import seeg_ui_check as u  # noqa: E402  (sets the offscreen platform and the pa
 from PyQt6.QtGui import QGuiApplication  # noqa: E402
 
 
+def link_tree(src: Path, dst: Path) -> None:
+    dst.mkdir(parents=True, exist_ok=True)
+    for f in src.iterdir():
+        if f.is_dir():
+            link_tree(f, dst / f.name)
+        elif f.is_file():
+            try:
+                os.link(f, dst / f.name)  # (no copy of the 8-20 GB signal: a hard link on the same volume)
+            except OSError:
+                shutil.copy2(f, dst / f.name)
+
+
 def main(argv):
+    from eegstudio.seeg.record import SeegRecord, list_records
+    from eegstudio.seeg.session import SeegSession
     recs_dir, rid = Path(argv[0]), argv[1]
     u.SHOTS = Path(argv[argv.index("--shots") + 1]) if "--shots" in argv else None
+    aids = Path(argv[argv.index("--aids") + 1]) if "--aids" in argv else None
+    pk = SeegRecord(recs_dir / rid).meta.get("patient_key", "")
+    same = [d for d in list_records(recs_dir) if SeegRecord(d).meta.get("patient_key", "") == pk]
     scratch = recs_dir.parent / "ui_scratch"
     if scratch.exists():
         shutil.rmtree(scratch, ignore_errors=True)
-    (scratch / "records_seeg" / rid).mkdir(parents=True)
-    for f in (recs_dir / rid).iterdir():
-        dst = scratch / "records_seeg" / rid / f.name
-        if f.is_file():
-            try:
-                os.link(f, dst)  # (no copy of the 8-20 GB signal: a hard link on the same volume)
-            except OSError:
-                shutil.copy2(f, dst)
     work = scratch / "work"
-    work.mkdir()
-    shutil.move(str(scratch / "records_seeg"), str(work / "records_seeg"))
+    for d in same:
+        link_tree(d, work / "records_seeg" / d.name)
     (work / "records").mkdir()
+    linked = 0
+    if aids is not None:
+        for d in same:
+            a = aids / d.name
+            if (a / "done.json").exists():
+                s = SeegSession(SeegRecord(work / "records_seeg" / d.name), work / "seeg" / d.name)
+                link_tree(a, s.quality_dir)
+                q = s.quality_dir / "quality.json"
+                info = json.loads(q.read_text(encoding="utf-8"))
+                q.unlink()  # (a copy with this work folder's key, not the linked file)
+                q.write_text(json.dumps(dict(info, key=s.quality_key()), ensure_ascii=False), encoding="utf-8")
+                linked += s.quality_state() == "fresh"
+    print(f"{len(same)} records of the patient ({', '.join(d.name for d in same)}); aids linked: {linked}", flush=True)
     app = QGuiApplication(sys.argv)
-    parts = u.build_app(str(work / "records"), str(work), operator="Dr Real", branch="seeg")  # (the application's one window, on its sEEG branch)
+    parts = u.build_app(str(work / "records"), str(work), operator="", branch="seeg")  # (the application's one window, on its sEEG branch)
     from eegstudio.ui import gpu as gpu_mod
     view = u.make_app_view(parts, (1500, 900), gpu_mod.backend(dict(adapters=[], chosen=None, choice="auto", by="none")))
     view.show()
     ui = u.Ui(app, view, parts)
-    seeg, backend = parts["seeg"], parts["backend"]
+    seeg, backend, sp = parts["seeg"], parts["backend"], parts["seeg_prep"]
     u.pump(app, 300)
     T = u.step
 
-    @T("open the record: focus, pictures (time to the first picture)")
+    def sp_idle(seconds):
+        assert u.wait(app, lambda: not sp.running and not sp.previewing, seconds), sp.message
+        assert u.wait(app, lambda: not parts["timeline"].busy, 600)
+        u.pump(app, 200)
+
+    @T("open the record: the step page of its patient, focus, pictures (time to the first picture)")
     def _():
         t = time.time()
         parts["shell"].openRecording(rid)
         u.pump(app, 50)
         assert u.wait(app, lambda: not seeg.tfBusy, 120), "no picture"
         assert seeg.tfError == "", seeg.tfError
+        assert sp.session.ids == sorted(sp.session.ids, key=lambda i: sp.session.sessions[i].record.start_local) and len(sp.session.ids) == len(same), sp.session.ids
         ui.shot("r01_first_contact")
-        return f"{seeg.focus} {seeg.record.duration / 60:.0f} min, {len(seeg.contacts)} contacts, picture after {time.time() - t:.1f} s"
+        return f"{ui.prop('seegPrepTitle', 'text')}; {seeg.focus}; {len(seeg.contacts)} contacts; picture after {time.time() - t:.1f} s"
 
-    @T("switch contacts: five steps by button and key, timed")
+    @T("switch contacts: five steps by button and one by key, timed")
     def _():
+        ui.click("step_s_assess")
         ts = []
         for _i in range(5):
             t = time.time()
@@ -69,72 +101,101 @@ def main(argv):
         assert u.wait(app, lambda: not seeg.tfBusy, 60)
         return f"per switch {sum(ts) / len(ts):.2f} s (max {max(ts):.2f}); a same-shaft step {time.time() - t:.2f} s; now {seeg.focus}"
 
-    @T("overview click and detail spans on the real record")
-    def _():
-        ui.click("tfOverviewArea", 0.4, 0.5)
-        assert u.wait(app, lambda: not seeg.tfBusy, 60)
-        for sp in (30, 600, 1800):
-            if ui.has(f"detailSpan_{sp}"):
-                ui.click(f"detailSpan_{sp}")
-                assert u.wait(app, lambda: not seeg.tfBusy, 60)
-        ui.shot("r02_detail")
-        return seeg.tfInfo["detail"]
-
-    @T("the aids: computed from the button (time), the wall and the table")
+    @T("step ②: the assessment over the patient's timeline from the step's button (time)")
     def _():
         t = time.time()
-        ui.click("qualityButton")
-        assert u.wait(app, lambda: seeg.busy == "", 900), seeg.message
-        u.pump(app, 300)
-        assert seeg.qualityName == "最新", (seeg.qualityName, seeg.message)
-        ui.shot("r03_wall")
-        top = seeg.contacts[0]
-        return f"{time.time() - t:.0f} s; first in the table: {top['name']} score {top['score']} ({top['flagged']}); marks {[(m['key'], m['marks'], m['contacts']) for m in seeg.marksSummary]}"
+        ui.click("runStepButton")
+        sp_idle(3600)
+        a = sp.session.assessment()
+        assert a is not None and sp.cards[1]["ranState"] == "ran", sp.message
+        assert seeg.qualityName == "最新", seeg.qualityName
+        ui.shot("r02_wall")
+        tl = a["timeline"]
+        top = sorted(tl["contacts"], key=lambda r: -r["share"])[:6]
+        return f"{time.time() - t:.0f} s; candidates {tl['candidates']}; top shares " + ", ".join(f"{r['name']} {r['share'] * 100:.0f} %" for r in top)
 
-    @T("a click on the wall's cell, and the first contact of the table (the most flagged) in focus")
+    @T("step ③: the listed contacts are ticked with share and reason; confirming asks for the name, then removes them in every record")
     def _():
-        lay = seeg.wallLayout
-        wall = ui.item("wallArea")
-        ui.click(wall, (lay["cw"] * 1.5) / wall.width(), (lay["ch"] * 0.5) / wall.height())
-        want = lay["rows"][0]["names"][1]
-        assert seeg.focus == want, (seeg.focus, want)
-        ui.click(ui.row_of_table(seeg.contacts[0]["name"]))
-        assert u.wait(app, lambda: not seeg.tfBusy, 60)
-        ui.shot("r04_top_contact")
-        return seeg.focus
+        ui.click("step_s_contacts")
+        cand = sp.session.assessment()["timeline"]["candidates"]
+        for c in cand:
+            assert ui.has(f"cand_{c}") and ui.prop(f"cand_{c}", "checked") is True, c
+        ui.click("confirmStepButton")
+        assert "操作者" in sp.message, sp.message
+        ui.type("Dr Real")
+        ui.click("step_s_contacts")
+        t = time.time()
+        ui.click("confirmStepButton")
+        u.pump(app, 200)
+        assert sp.cards[2]["confirmed"], sp.message
+        for i in sp.session.ids:
+            assert sp.session.removed_in(i) == sorted(cand), (i, sp.session.removed_in(i))
+        ui.shot("r03_step3")
+        return f"confirmed in {time.time() - t:.1f} s; removed {sp.session.removed_in(rid)}"
 
-    @T("look at the marks in the viewer")
+    @T("step ④: the stretches in the viewer (the marks tab lists them)")
     def _():
+        ui.click("step_s_stretch")
+        t = time.time()
         ui.click("checkMarks")
         u.pump(app, 300)
-        assert u.wait(app, lambda: not parts["timeline"].busy, 300)
-        ui.shot("r05_viewer_marks")
-        return f"{len(backend.badGroups)} spans; first: {backend.badGroups[0] if backend.badGroups else None}"
+        assert u.wait(app, lambda: not parts["timeline"].busy, 600)
+        ui.shot("r04_viewer_marks")
+        reasons = {}
+        for g in backend.badGroups:
+            reasons[g["reason"]] = reasons.get(g["reason"], 0) + 1
+        return f"{time.time() - t:.1f} s; {len(backend.badGroups)} spans; by reason {reasons}"
 
-    if "--process" in argv:
-        @T("S2 bridge + FIR, run (time)")
+    @T("a preview of ⑥ (low-pass + decimation) against ⑤ on the viewer")
+    def _():
+        ui.item("pages").setProperty("currentIndex", 1)
+        u.pump(app, 100)
+        ui.click("step_s_lp")
+        t = time.time()
+        ui.click("previewButton")
+        sp_idle(600)
+        assert backend.paneKeys == ["S5", "S6"], backend.paneKeys
+        w = backend.vm.sources["S6"].window(600.0, 610.0)
+        ui.shot("r05_preview_lp")
+        return f"{time.time() - t:.1f} s; a 10 s window {w.shape}"
+
+    if "--stages" in argv:
+        @T("⑥ run for every record of the patient (stored stage pyramids; time)")
         def _():
             ui.item("pages").setProperty("currentIndex", 1)
-            u.pump(app, 200)
-            ui.click("stim_linear")
-            ui.click("scopeNear")
-            ui.click("bad_linear")
-            ui.click("mainFir")
-            seeg.setParam("outFs", 500.0)
+            u.pump(app, 100)
+            ui.click("step_s_lp")
             t = time.time()
-            ui.click("runButton")
-            assert u.wait(app, lambda: seeg.busy == "", 3600), seeg.message
-            u.pump(app, 300)
-            assert seeg.resultName == "最新", seeg.message
+            ui.click("runStepButton")
+            sp_idle(7200)
+            c = next(c for c in sp.cards if c["name"] == "s_lp")
+            assert c["ranState"] == "ran", (c["ranState"], sp.message)
+            return f"{time.time() - t:.0f} s; {c['ranText']}"
+
+    if "--process" in argv:
+        @T("the whole run from the header with the audit (⑨) on: every record; the results, the audit's marks (time)")
+        def _():
+            ui.item("pages").setProperty("currentIndex", 1)
+            u.pump(app, 100)
+            ui.click("include_s_audit")
+            assert sp.session.cfg["audit"]["enabled"]
+            t = time.time()
+            ui.click("seegRunAll")
+            sp_idle(7200)
+            assert sp.state == "fresh" and "失败" not in sp.message, sp.message
             info = seeg.session.result_info()
+            au = {i: sp.session.audit(i) for i in sp.session.ids}
+            assert all(a is not None for a in au.values()), au
             ui.shot("r06_after_run")
-            return f"{time.time() - t:.0f} s; {seeg.resultSummary}; handling {info['handling']}; FIR taps {info['main'].get('taps')} delay {info['main'].get('delay_s')}"
+            return (f"{time.time() - t:.0f} s; handling {info['handling']}; left out {info['left_out']}; audit marked "
+                    + ", ".join(f"{i} {a['marked_s']:.0f} s / {len(a['marks'])} marks" for i, a in au.items()))
 
     seeg.wait_idle(10000)
     view.close()
     print(json.dumps(dict(ok=all(s["ok"] for s in u.STEPS), steps=u.STEPS), ensure_ascii=False), flush=True)
     del ui, view
-    shutil.rmtree(scratch, ignore_errors=True)
+    if "--keep" not in argv:  # (--keep: the scratch folder stays, for a look at the results)
+        shutil.rmtree(scratch, ignore_errors=True)
     return 0 if all(s["ok"] for s in u.STEPS) else 1
 
 

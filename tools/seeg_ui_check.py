@@ -594,6 +594,23 @@ def main(argv: list[str]) -> int:
         ui.shot("04_after_run")
         return seeg.resultSummary
 
+    @step("step ⑨: switched on from its box, run from its page: every current result audited (the results stay fresh), the card says what it found")
+    def _():
+        ui.item("pages").setProperty("currentIndex", 1)
+        pump(app, 100)
+        ui.click("include_s_audit")
+        assert sp.session.cfg["audit"]["enabled"] is True and sp.state == "fresh"
+        ui.click("step_s_audit")
+        assert ui.prop("cardTitle", "text") == "⑨ 残余复检"
+        ui.click("runStepButton")
+        sp_idle(300)
+        c = next(c for c in sp.cards if c["name"] == "s_audit")
+        assert c["ranState"] == "ran" and "2/2" in c["ranText"] and sp.state == "fresh", (c["ranState"], c["ranText"], sp.message)
+        assert any("残余复检" in i["text"] for i in c["issues"]), c["issues"]
+        ui.click("include_s_audit")
+        assert sp.session.cfg["audit"]["enabled"] is False
+        return next(i["text"] for i in c["issues"] if "残余复检" in i["text"])
+
     @step("'to the waveform' from step ④: the window goes to the viewer, the marks tab is open and lists the stretches")
     def _():
         ui.item("pages").setProperty("currentIndex", 1)

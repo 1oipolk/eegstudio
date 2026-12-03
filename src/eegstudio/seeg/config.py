@@ -23,7 +23,7 @@ DEFAULTS: dict = {
     "filter": dict(highpass_enabled=True, highpass_hz=0.5, notch_enabled=False, notch_hz=50, notch_harmonics=False, main_filter="iir", lowpass_hz=120.0, out_fs=500),
     "reference": dict(kind="bipolar", scope="shaft", pairs=None, groups=None),
     "hfo": dict(enabled=False, preset="ripple", lo=80.0, hi=240.0, out_fs=1000, filter="fir_causal"),
-    "audit": dict(enabled=False, z_limit=8.0),
+    "audit": dict(enabled=False, z_limit=12.0),
 }
 OLD_DEFAULT_STRETCH = "keep"  # what short bad stretches were given before the table existed (an older record keeps it, so its result does not change)
 

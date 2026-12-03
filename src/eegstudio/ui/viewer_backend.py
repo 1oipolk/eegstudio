@@ -43,7 +43,7 @@ TAB_SCENES = {0: "bad", 1: "move", 2: "analysis", 3: "judge", 4: "move"}  # the 
 TAB_TOOLS = {0: "badbox", 1: "browse", 2: "analysis", 3: "annotate", 4: "browse"}  # the tool when the page's switch is on (or the page has none)
 ARMABLE = {"bad": ("box", "lines"), "judge": ("box", "lines"), "analysis": ("box", "lines")}
 LANE_H = 14  # px of one label lane (the same number as in Viewer.qml)
-REASON_NAMES = {"stim": "电刺激", "removed": "触点已剔除", "proposed": "列入剔除（待确认）", "soft": "多项特征离群", "nbcorr": "与邻点不相关", "burst": "短时突发", "common": "全部触点同时", "flat": "平直", "saturation": "饱和", "nonfinite": "无数据", "recovery_hold": "恢复保持", "manual": "人工标坏", "composite_outlier": "综合离群", "low_std": "幅度过低",
+REASON_NAMES = {"stim": "电刺激", "removed": "触点已剔除", "proposed": "列入剔除（待确认）", "soft": "多项特征离群", "nbcorr": "与邻点不相关", "burst": "短时突发", "common": "全部触点同时", "audit": "残余复检", "flat": "平直", "saturation": "饱和", "nonfinite": "无数据", "recovery_hold": "恢复保持", "manual": "人工标坏", "composite_outlier": "综合离群", "low_std": "幅度过低",
                 "line_noise": "工频", "quality_warmup": "预热"}
 DENSE_LABELS = 40  # more labels than this in view: drawn as rectangles in scene-graph items instead of one QML item each (and picked by position)
 

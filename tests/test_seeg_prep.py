@@ -127,3 +127,28 @@ def test_the_aids_of_several_records_are_computed_in_worker_processes(work):
     seen = []
     assert g.ensure_working(progress=lambda f, label: seen.append(label))
     assert g.work_status()["qc_done"] == 2 and any("质量辅助" in s for s in seen) and g.assessment()["timeline"]["candidates"] == ["A'3"]
+
+
+def test_the_command_line_and_the_exports_see_what_the_step_page_did(work, capsys):
+    from eegstudio.cli import main
+    from eegstudio.seeg.cli_cmds import open_session
+    from eegstudio.seeg.prep import wired_sessions
+    g = group(work)
+    g.ensure_working()
+    g.confirm_step("s_contacts", "tester")
+    g.run()
+    rd = str(work / "records_seeg")
+    s = open_session(str(work / "records_seeg" / "P1"), str(work))
+    assert s.result_state() == "fresh" and s.group is not None and "A'3" in s.removed  # (a plain session would see the result as stale: no assessed stretches)
+    w = wired_sessions(work, work / "records_seeg", [x.record for x in g.sessions.values()] + [SeegRecord(work / "records_seeg" / "Q1")])
+    assert w["P2"].result_state() == "fresh" and w["Q1"].group is not None and w["Q1"].group.patient_key == "p2"
+    assert main(["seeg-list", rd, "--work", str(work)]) == 0 and "fresh" in capsys.readouterr().out
+    # a removal from the command line on a record of the timeline: the record's own exception, in force at once; step ③ must be confirmed again
+    assert main(["seeg-remove", str(work / "records_seeg" / "P2"), "--work", str(work), "--operator", "cli", "--contacts", "H'4"]) == 0
+    assert "exception" in capsys.readouterr().out
+    g2 = group(work)
+    assert g2.removed_in("P2") == ["A'3", "H'4"] and g2.removed_in("P1") == ["A'3"] and g2.cfg["contacts"]["exceptions"]["P2"]["remove"] == ["H'4"]
+    assert g2.step_confirmation("s_contacts") is None and not g2.contacts_stale()  # (the decision is what the list + exceptions give; the confirmation is for the old table)
+    assert main(["seeg-remove", str(work / "records_seeg" / "P2"), "--work", str(work), "--operator", "cli", "--contacts", "H'4", "--restore"]) == 0
+    g3 = group(work)
+    assert g3.removed_in("P2") == ["A'3"] and "P2" not in g3.cfg["contacts"]["exceptions"]

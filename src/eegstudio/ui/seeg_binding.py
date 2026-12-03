@@ -99,6 +99,9 @@ class SeegBinding:
         rec, _ = self.current()
         if rec.id == PLACEHOLDER:
             return []
+        g = self.group
+        if g is not None and rec.id in g.sessions:  # (the step page's patient: its sessions, wired to the timeline)
+            return [(s.record, s) for s in g.sessions.values()]
         mine = rec.meta.get("patient_key", "")
         out = []
         from ..recordings import branch_used

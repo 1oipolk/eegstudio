@@ -50,7 +50,7 @@ class _TfSignals(QObject):
 
 STATE_NAMES = {"none": "没有", "fresh": "最新", "stale": "已过期"}
 REASON_TEXT = {"stim": "电刺激", "saturation": "限幅（饱和）", "flat": "平直", "soft": "多项特征离群", "nbcorr": "与邻点不相关", "burst": "短时突发",
-               "common": "全部触点同时", "manual": "人工标出"}
+               "common": "全部触点同时", "manual": "人工标出", "audit": "残余复检"}
 DETAIL_SPANS = [30, 120, 600, 1800]  # seconds of the detail picture
 TIME_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14400]
 PRESET_NAMES = {"ripple": "涟波 80–240 Hz", "fast_ripple": "快涟波 250–490 Hz", "custom": "自定义"}

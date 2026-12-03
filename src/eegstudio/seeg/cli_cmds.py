@@ -14,8 +14,23 @@ MONTAGES = {"laplacian": MontageSpec("laplacian"), "monopolar": MontageSpec("mon
 
 
 def open_session(record_dir: str, work_root: str, operator: str = "") -> SeegSession:
+    """The record's session as its patient's timeline wires it (the step page's table, the assessment's stretches, the confirmed removals): the command line sees
+    what the window does. A record in no patient's timeline (the sEEG branch off for it) gets a plain session."""
+    from .prep import wired_session
     rec = SeegRecord(record_dir)
-    return SeegSession(rec, Path(work_root) / "seeg" / rec.id, operator)
+    return wired_session(work_root, Path(record_dir).resolve().parent, rec, operator)
+
+
+def _sessions(dirs: list, work_root: str) -> dict:
+    from .prep import wired_sessions
+    recs = [SeegRecord(d) for d in dirs]
+    by_dir: dict = {}
+    for r in recs:  # (one patient's session per records folder)
+        by_dir.setdefault(Path(r.path).resolve().parent, []).append(r)
+    out = {}
+    for parent, rs in by_dir.items():
+        out.update({rid: (next(r for r in rs if r.id == rid), s) for rid, s in wired_sessions(work_root, parent, rs).items()})
+    return out
 
 
 def cmd_list(a) -> int:
@@ -24,9 +39,10 @@ def cmd_list(a) -> int:
         print("no sEEG records here", file=sys.stderr)
         return 1
     print(f"{'id':12s} {'fs':>6s} {'h':>6s} {'contacts':>8s} {'shafts':>6s} {'stim':>5s}  quality   result    removed")
+    wired = _sessions(dirs, a.work) if a.work else {}
     for d in dirs:
         rec = SeegRecord(d)
-        ses = SeegSession(rec, Path(a.work) / "seeg" / rec.id) if a.work else None
+        ses = wired[rec.id][1] if a.work else None
         print(f"{rec.id:12s} {rec.fs:6.0f} {rec.duration / 3600:6.2f} {len(rec.contacts):8d} {len(rec.shafts):6d} {rec.meta.get('stim', {}).get('total', 0):5d}  "
               f"{ses.quality_state() if ses else '-':8s}  {ses.result_state() if ses else '-':8s}  {len(ses.removed) if ses else '-'}")
     return 0
@@ -36,6 +52,8 @@ def cmd_quality(a) -> int:
     ses = open_session(a.record, a.work)
     ses.compute_quality(progress=(lambda f: print(f"\r  {f * 100:5.1f}%", end="", flush=True)) if not a.quiet else None)
     print()
+    if ses.group is not None and ses.group.assessment(compute=True) is None:  # (on a patient's timeline: its assessment once every record has its aids)
+        print("note: the patient's assessment (step ②) needs the aids of all its records: " + ", ".join(r for r, v in ses.group.aids_state().items() if v != "fresh"))
     q = ses.quality()
     print(f"{'contact':9s} {'score':>5s} {'std':>8s} {'nbcorr':>7s} {'line50':>7s} {'slope':>6s} {'hf dB':>6s} {'rail%':>6s} {'flat%':>6s}  flagged")
     for r in q.table()[: a.top]:
@@ -46,12 +64,17 @@ def cmd_quality(a) -> int:
 
 def cmd_remove(a) -> int:
     ses = open_session(a.record, a.work, a.operator)
+    g = ses.group
     try:
-        done = ses.restore(a.contacts, a.note) if a.restore else ses.remove(a.contacts, a.note)
+        if g is not None:  # (on a patient's timeline: the record's own exception, in force at once; the step page asks to confirm step ③ again)
+            done = g.remove_in_record(ses.record.id, a.contacts, a.operator, a.note, restore=a.restore)
+        else:
+            done = ses.restore(a.contacts, a.note) if a.restore else ses.remove(a.contacts, a.note)
     except DecisionError as e:
         print(f"refused: {e}", file=sys.stderr)
         return 2
-    print(("restored " if a.restore else "removed ") + (", ".join(done) or "nothing (no change)") + f"; result is now {ses.result_state()}")
+    print(("restored " if a.restore else "removed ") + (", ".join(done) or "nothing (no change)") + f"; result is now {ses.result_state()}"
+          + ("; kept as this record's exception on the patient's timeline (step ③ of the step page)" if g is not None and done else ""))
     return 0
 
 
@@ -112,10 +135,8 @@ def cmd_export(a) -> int:
     if not dirs:
         print("no sEEG records to export", file=sys.stderr)
         return 1
-    entries = []
-    for d in dirs:
-        rec = SeegRecord(d)
-        entries.append((rec, SeegSession(rec, Path(a.work) / "seeg" / rec.id)))
+    wired = _sessions(dirs, a.work)
+    entries = [wired[SeegRecord(d).id] for d in dirs]
     out = Path(a.out)
     target = out / "seeg" if a.eeg_export else out
     summary = export_records(entries, target, a.format, signals=tuple(a.signals), doctor=not a.no_doctor, masks=not a.no_masks, stim=not a.no_stim, operator=a.operator,

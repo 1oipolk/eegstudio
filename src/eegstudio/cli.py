@@ -281,17 +281,15 @@ def _cmd_export_merged(a) -> int:
     from .export_merged import FILE_FORMATS, FORMS, export_merged  # noqa: F401
     from .project import Project
     from .recordings import list_recordings
+    from .seeg.prep import wired_sessions
     from .seeg.record import SeegRecord
-    from .seeg.session import SeegSession
     from .ui.app import make_store
     work = Path(a.work)
     project = Project(a.records, work)
     recs = {r.id: r for r in list_recordings(work, records_dir=a.records, seeg_dir=work / "records_seeg")}
-    entries = {}
-    for rid, r in recs.items():
-        if r.on("seeg") and r.seeg_dir is not None:
-            rec = SeegRecord(r.seeg_dir)
-            entries[rid] = (rec, SeegSession(rec, work / "seeg" / rid, a.by))
+    srecs = {rid: SeegRecord(r.seeg_dir) for rid, r in recs.items() if r.on("seeg") and r.seeg_dir is not None}
+    wired = wired_sessions(work, work / "records_seeg", list(srecs.values()), a.by)  # (as the step page has them: the patient's table, the assessment's stretches)
+    entries = {rid: (rec, wired[rec.id]) for rid, rec in srecs.items()}
     ids = a.ids or [rid for rid, r in recs.items()
                     if (r.on("eeg") and project.open_session(rid).has_result()) or (rid in entries and entries[rid][1].result_info() is not None)]
     s = export_merged(a.out, ids, project=project, make_store=make_store, recordings=recs, seeg_entries=entries, form=a.form, file_format=a.format, doctor=not a.no_doctor,

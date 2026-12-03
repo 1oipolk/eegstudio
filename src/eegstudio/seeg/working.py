@@ -57,6 +57,9 @@ def record_masks(group, rid: str) -> list[dict]:
     it = next((x for x in a["items"] if x.id == rid), None) if a is not None else None
     if it is not None:
         out += asx.stretch_marks(it, sorted(confirmed))
+    au = group.audit(rid) if hasattr(group, "audit") else None
+    if au is not None:  # step ⑨: what the audit of the final signal found (rows of the result: pairs or contacts; suspect, marks only)
+        out += au["marks"]
     return out
 
 
