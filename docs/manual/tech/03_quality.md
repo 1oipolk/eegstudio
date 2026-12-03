@@ -10,7 +10,7 @@
 
 快照的定义见 `src/eegstudio/pipeline/runner.py:24-25`：`S1 原始（质量掩码为叠加层）→ S2 坏道置零/插值 → S3 高通+陷波 → S4 去伪迹 (ASR) → S5 重参考 → S6 低通+降采样 → S7 残余复检（最终）`。S2 到 S5 的顺序可以从预设里选（`runner.py:28-41`），但 S1 永远在最前，S6 永远在最后，S7 接在 S6 的输出后面。
 
-- **S1（第一轮）**：`fit_qc`（`runner.py:67-99`）分块扫一遍原始记录，产出 `QcFit(masks, calibration)`。**S1 不改信号**（卡片说明“只产生掩码，不改信号；掩码是之后每一步的输入”，`src/eegstudio/pipeline/cards.py:77`），S1 快照就是原始信号，掩码作为叠加层显示。
+- **S1（第一轮）**：`fit_qc`（`runner.py:67-99`）分块扫一遍原始记录，产出 `QcFit(masks, calibration)`。**S1 不改信号**（卡片说明“只产生掩码，不改信号；掩码是之后每一步的输入”，`src/eegstudio/pipeline/cards.py:78`），S1 快照就是原始信号，掩码作为叠加层显示。
 - **S2 到 S6**：`Pipeline` 把 `qc.masks` 和 `qc.calibration` 交给 `MaskTracker`（`runner.py:158`，`src/eegstudio/pipeline/steps.py:48-110`），把它们变成每个数据块逐通道的 `bad` 和 `caution` 标志，后面每一步都看这两个标志。
 - **S7（第二轮）**：`ResidualStage`（`runner.py:269-293`）在 S6 输出（输出采样率，默认 250 Hz）上再跑一次检测器，把新发现的残余异常写进最终的质量掩码和可疑标记（`runner.py:372`、`runner.py:389-390`）。**P21 起默认是只读审计**：信号原样通过（最终信号 = S6 的值），`processing.residual_apply = true` 才像旧引擎那样把判为无效的通道**往后**置零或插值。
 
@@ -130,7 +130,7 @@
 | 分类 | `classify_rows(hard=True)` | `classify_rows()` | `ResidualChannelHandler.apply` 内 `classify_rows`，跨块保存状态 |
 | 保留的严重度 | `invalid`、`unknown` | `invalid`、`unknown`、`suspect` | 全部行；最终按状态分入 masks 或 flags |
 
-由此得到一个审计时很重要的结论：**真正决定 S2 置零或插值哪些数据的，只有平直、饱和、非有限三类硬故障**（加上它们的恢复保持和开头的预热窗）。幅值上限、最低通道相关、工频占比、最小标准差、稳健 z 这些参数，在第一轮只影响 `calibration`（插值供体和 ASR 校准的排除范围），在第二轮才会让信号被置零。按代码，`high_amplitude` 不属于 `HARD`，也不属于 `RESIDUAL`，两轮里都只是 `suspect`。卡片的提示文字已据此改正（P19）：幅值上限为“超过则该窗判为疑似：不作插值供体、不进 ASR 校准（不置零）”，最低通道相关为“与其余通道相关过低、且同时幅度或高频偏离时判综合离群（单独一项不判）”（`cards.py:58-58`；之前分别写的是“判为无效”和“几乎不相关则判疑似”）。
+由此得到一个审计时很重要的结论：**真正决定 S2 置零或插值哪些数据的，只有平直、饱和、非有限三类硬故障**（加上它们的恢复保持和开头的预热窗）。幅值上限、最低通道相关、工频占比、最小标准差、稳健 z 这些参数，在第一轮只影响 `calibration`（插值供体和 ASR 校准的排除范围），在第二轮才会让信号被置零。按代码，`high_amplitude` 不属于 `HARD`，也不属于 `RESIDUAL`，两轮里都只是 `suspect`。卡片的提示文字已据此改正（P19）：幅值上限为“超过则该窗判为疑似：不作插值供体、不进 ASR 校准（不置零）”，最低通道相关为“与其余通道相关过低、且同时幅度或高频偏离时判综合离群（单独一项不判）”（`cards.py:59-59`；之前分别写的是“判为无效”和“几乎不相关则判疑似”）。
 
 #### 3.3.4 第二轮：`ResidualStage` 与 `ResidualChannelHandler`
 
@@ -169,7 +169,7 @@
 
 ### 3.5 参数表
 
-默认值来自 `src/eegstudio/pipeline/default.toml:6-31`（`[quality]`）和 `default.toml:85`、`default.toml:97`、`default.toml:100-101`（`[processing]`），由 `config.defaults()` 读入（`src/eegstudio/pipeline/config.py:10-11`）。旧版本保存的参数表缺键时，由 `config.complete` 补上默认值（`config.py:14-22`）。`make_config` 拒绝未知的节和键（`config.py:29-35`）。界面名称和范围来自 `cards.py:57-77`（① 坏道质量掩码）与 `cards.py:117-122`（⑦ 残余复检）。`cards.set_value` 对卡片上的数值参数检查 `lo ≤ v ≤ hi`，越界时报“…应在 lo–hi 之间”（`cards.py:185-186`）。不在卡片上的参数不受界面范围约束，只受引擎自身的检查。
+默认值来自 `src/eegstudio/pipeline/default.toml:6-31`（`[quality]`）和 `default.toml:85`、`default.toml:97`、`default.toml:100-101`（`[processing]`），由 `config.defaults()` 读入（`src/eegstudio/pipeline/config.py:10-11`）。旧版本保存的参数表缺键时，由 `config.complete` 补上默认值（`config.py:14-22`）。`make_config` 拒绝未知的节和键（`config.py:29-35`）。界面名称和范围来自 `cards.py:58-78`（① 坏道质量掩码）与 `cards.py:118-123`（⑦ 残余复检）。`cards.set_value` 对卡片上的数值参数检查 `lo ≤ v ≤ hi`，越界时报“…应在 lo–hi 之间”（`cards.py:186-187`）。不在卡片上的参数不受界面范围约束，只受引擎自身的检查。
 
 | TOML 键 | 含义 | 单位 | 默认 | 界面名称 | 界面范围（步进） | 使用位置 |
 |---|---|---|---|---|---|---|
@@ -195,7 +195,7 @@
 | `quality.std_min_uv` | 标准差低于此值判 `low_std` | µV | 0.1 | 最小标准差（高级） | 0.01–5（0.05） | `quality.py:45`、`quality.py:183` |
 | `quality.abs_max_uv` | 幅值上限，判 `high_amplitude`（疑似） | µV | 1000 | 幅值上限（高级） | 200–5000（50） | `quality.py:45`；`quality.py:195` 用作 `raw_abs_max_uv` 缺省时的基数 |
 | `quality.step_max_uv` | 相邻点跳变上限，判 `step`（疑似） | µV | 200 | 相邻点跳变上限（高级） | 20–2000（10） | `quality.py:46`；`quality.py:196` |
-| `quality.line_hz` | 工频基频 | Hz | 50 | —（与陷波不一致时给警告，`cards.py:301-304`） | — | `quality.py:10-11` |
+| `quality.line_hz` | 工频基频 | Hz | 50 | —（与陷波不一致时给警告，`cards.py:302-305`） | — | `quality.py:10-11` |
 | `quality.line_harmonics` | 是否包含倍频 | 布尔 | true | — | — | `quality.py:11` |
 | `quality.line_max_hz` | 工频比分母频带上限，也是倍频上限 | Hz | 100 | — | — | `quality.py:9`、`quality.py:35` |
 | `quality.line_halfwidth_hz` | 每个工频中心两侧的半带宽 | Hz | 1 | — | — | `quality.py:38` |
@@ -218,7 +218,7 @@
 
 使用时要注意：
 
-- 残余检测器在**输出采样率**下用同一组 `window_seconds`、`step_seconds`，两个采样率下都必须是整样本（`quality.py:67-68`）。例如输出 250 Hz 时步长 0.25 s 等于 62.5 个样本，引擎会报 “QC durations must use whole samples”。参数校验 `validate` 在输入和输出两个采样率下都检查这一条，不是整样本时报错（输入采样率记在 ① 卡，输出采样率记在 ⑦ 卡，`cards.py:282-286`，P19 补上），所以这样的参数表不能保存或运行。
+- 残余检测器在**输出采样率**下用同一组 `window_seconds`、`step_seconds`，两个采样率下都必须是整样本（`quality.py:67-68`）。例如输出 250 Hz 时步长 0.25 s 等于 62.5 个样本，引擎会报 “QC durations must use whole samples”。参数校验 `validate` 在输入和输出两个采样率下都检查这一条，不是整样本时报错（输入采样率记在 ① 卡，输出采样率记在 ⑦ 卡，`cards.py:283-287`，P19 补上），所以这样的参数表不能保存或运行。
 - 质量检测的缓存键覆盖整个 `[quality]` 节，再加上通道、样本数和采样率（`session.py:371-376`）。所以哪怕只改一个只影响第二轮的参数（例如 `line_ratio_max`），第一轮也会重跑（`session.py:406-410`）。
 
 ### 3.6 关键代码摘录

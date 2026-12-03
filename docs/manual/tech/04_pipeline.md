@@ -19,7 +19,7 @@
 | S6 | 低通 + 降采样 | `LpDecimate`（`src/eegstudio/pipeline/steps.py:298`） | 输出 | 开：40/100 Hz 低通，输出 250 Hz |
 | S7 | 残余复检（最终） | `ResidualStage`（`src/eegstudio/pipeline/runner.py:269`） | 输出 | 开（第 3 章） |
 
-`Pipeline` 类只包含 S1–S6（`src/eegstudio/pipeline/runner.py:145-191`），S7 由 `run_record` 接在后面（`src/eegstudio/pipeline/runner.py:365-376`）。每一步都有 `causal` 属性，只有所有启用的步骤都是因果的，整条流水线才报告 `causal = True`（`src/eegstudio/pipeline/runner.py:193-195`）。这一版本没有非因果的步骤，`cards.causal()` 恒为真（`src/eegstudio/pipeline/cards.py:376-378`）。
+`Pipeline` 类只包含 S1–S6（`src/eegstudio/pipeline/runner.py:145-191`），S7 由 `run_record` 接在后面（`src/eegstudio/pipeline/runner.py:365-376`）。每一步都有 `causal` 属性，只有所有启用的步骤都是因果的，整条流水线才报告 `causal = True`（`src/eegstudio/pipeline/runner.py:193-195`）。这一版本没有非因果的步骤，`cards.causal()` 恒为真（`src/eegstudio/pipeline/cards.py:377-379`）。
 
 一条记录在单记录会话里默认处理 19 个标准 10-20 导联（`CORE_19` 中记录里实际有的那些，`src/eegstudio/pipeline/session.py:47-48`）。`default.toml` 里 `processing.channels` 的 23 导列表只是 `make_config` 的占位值，会话会用记录自己的通道列表覆盖（`src/eegstudio/pipeline/config.py:28`，`src/eegstudio/pipeline/session.py:55`）。
 
@@ -55,7 +55,7 @@ def order_problems(order, asr_on: bool = True) -> list[str]:
 | 修复→高通→参考→ASR | repair, hp_notch, reref, asr |
 | 参考→修复→高通→ASR | reref, repair, hp_notch, asr |
 
-违反规则时，`Pipeline.__init__` 抛 `ValueError`（`src/eegstudio/pipeline/runner.py:170-173`），`cards.validate` 把它报成 ASR 卡片上的硬错误（`src/eegstudio/pipeline/cards.py:287-288`）。顺序不是默认值时会给出警告“请先在消融台比较”（`src/eegstudio/pipeline/cards.py:317-318`）。报告里写入实际顺序，如 `processing_order = "protect_interpolate_highpass_notch_asr_reference_lowpass_decimate"` 和 `step_order`（`src/eegstudio/pipeline/runner.py:263-264`）。默认顺序生成的这个字符串和旧引擎报告里的一样（`../prep/src/eegprep/repair.py:212`）。
+违反规则时，`Pipeline.__init__` 抛 `ValueError`（`src/eegstudio/pipeline/runner.py:170-173`），`cards.validate` 把它报成 ASR 卡片上的硬错误（`src/eegstudio/pipeline/cards.py:288-289`）。顺序不是默认值时会给出警告“请先在消融台比较”（`src/eegstudio/pipeline/cards.py:318-319`）。报告里写入实际顺序，如 `processing_order = "protect_interpolate_highpass_notch_asr_reference_lowpass_decimate"` 和 `step_order`（`src/eegstudio/pipeline/runner.py:263-264`）。默认顺序生成的这个字符串和旧引擎报告里的一样（`../prep/src/eegprep/repair.py:212`）。
 
 #### 4.2.1 为什么高通在前、低通和降采样在最后（调研与实测，2026-11-23）
 
@@ -285,7 +285,7 @@ def preview(read, samples: int, fitted: Fitted, t0: float, t1: float, keys=("S1"
 
 一个结果、一个已存阶段、一次确认，各自只对产生它的那组参数有效。判断方法如下：
 
-src/eegstudio/pipeline/cards.py:361-373
+src/eegstudio/pipeline/cards.py:362-374
 
 ```
 def signature(cfg: dict, upto: str) -> str:
@@ -307,7 +307,7 @@ def signature(cfg: dict, upto: str) -> str:
 |---|---|---|
 | 逐步确认（`work/steps.json`） | 存下的签名 = `signature(当前表, 该步)`：只要改了这一步或卡片顺序上更早的步骤的参数，或者改了顺序，确认就失效 | `src/eegstudio/pipeline/session.py:482-485` |
 | 已存阶段（`work/stages.json`） | 存下的指纹 = `sha1(signature(表, farthest) + qc_key + overrides_sig)`；`farthest` 是按配置顺序排在这一步及之前的各步中，在卡片顺序上最靠后的那一步（低通卡片覆盖所有步骤）；另外阶段文件必须存在 | `src/eegstudio/pipeline/session.py:289-302` |
-| 结果（`fresh / stale / none`） | `changed_keys(结果的表, 当前表)` 为空、通道列表相同、`overrides_sig.txt` 与当前人工决定一致 | `src/eegstudio/pipeline/session.py:165-175`、`src/eegstudio/pipeline/cards.py:381-383` |
+| 结果（`fresh / stale / none`） | `changed_keys(结果的表, 当前表)` 为空、通道列表相同、`overrides_sig.txt` 与当前人工决定一致 | `src/eegstudio/pipeline/session.py:165-175`、`src/eegstudio/pipeline/cards.py:382-384` |
 | 质量检测 `work/qc.json` | 键 = `sha1(quality 整节, 通道, 样本数, fs)` | `src/eegstudio/pipeline/session.py:371-376` |
 | ASR 校准 `work/asr.json` | 键 = `sha1(除 residual_enabled 外的整张表 + qc_key + overrides_sig)` | `src/eegstudio/pipeline/session.py:378-383` |
 | 检查项确认 | 绑定到 `result_id = sha1(config, masks, asr)[:12]`，新结果不继承旧确认 | `src/eegstudio/pipeline/checks.py:35-38` |
@@ -319,8 +319,8 @@ def signature(cfg: dict, upto: str) -> str:
 - 默认值只有一个来源：包内的 `src/eegstudio/pipeline/default.toml`，用 `tomllib` 读取（`src/eegstudio/pipeline/config.py:10-11`）。它保留了旧软件的分节结构（`quality / repair / processing`），以便和旧引擎及冻结的金标准输出对照（`src/eegstudio/pipeline/config.py:1-2`）。
 - `make_config(channels, **sections)`：默认值 + 通道列表 + 按节覆盖；遇到未知的节或键报 `KeyError`；参考方式只接受 `preserve / average / robust`，旧软件的 `linked_ears` 没有移植（`src/eegstudio/pipeline/config.py:25-39`）。注意 `default.toml:73` 的注释仍写着 “linked_ears (A1/A2)”，那是旧注释，引擎不接受这个值。
 - `complete(cfg)`：读入旧版本保存的表时，逐键补上缺失的默认值，补上的值含义都是“和以前一样”（`src/eegstudio/pipeline/config.py:14-22`）。会话读 `config.json` 和 `Fitted.from_json` 时都会调用（`src/eegstudio/pipeline/session.py:54`、`src/eegstudio/pipeline/runner.py:322`）。
-- 卡片取值 `cards.set_value`：按声明的类型转换，数值超出卡片范围时拒绝并说明原因，表保持不变（`src/eegstudio/pipeline/cards.py:156-187`、`src/eegstudio/pipeline/session.py:70-79`）。
-- 校验 `cards.validate(cfg, fs, samples, n_channels)`：硬错误来自 `split_design` 的设计约束、顺序规则和插值通道数；警告和提示由本项目规则产生（各步小节里逐条列出，`src/eegstudio/pipeline/cards.py:266-354`）。有硬错误时 `run`、`run_step` 和 `ensure_working` 都拒绝运行（`src/eegstudio/pipeline/session.py:222-224`）。
+- 卡片取值 `cards.set_value`：按声明的类型转换，数值超出卡片范围时拒绝并说明原因，表保持不变（`src/eegstudio/pipeline/cards.py:157-188`、`src/eegstudio/pipeline/session.py:70-79`）。
+- 校验 `cards.validate(cfg, fs, samples, n_channels)`：硬错误来自 `split_design` 的设计约束、顺序规则和插值通道数；警告和提示由本项目规则产生（各步小节里逐条列出，`src/eegstudio/pipeline/cards.py:267-355`）。有硬错误时 `run`、`run_step` 和 `ensure_working` 都拒绝运行（`src/eegstudio/pipeline/session.py:222-224`）。
 - 导出/导入 `params.py`：导出格式 `eegstudio_params_v1`，内容是整张表去掉通道列表，再加上导出时间、操作者和备注（`src/eegstudio/pipeline/params.py:14-21`）。导入时把文件里的值叠到当前表上：本版本不认识的键、类型不对的值被忽略并列出（`src/eegstudio/pipeline/params.py:35-57`）。叠好的表还要在这条记录上通过 `validate`，否则什么都不改（`src/eegstudio/pipeline/session.py:100-119`）。
 
 ### 4.8 多记录：一张参数表、工作进程并行
@@ -388,11 +388,11 @@ def spatial_weights(names,bad,config):
 | TOML 键 | 含义 | 单位 | 默认 | 界面标签（cards.py） | 范围 / 校验 | 使用位置 |
 |---|---|---|---|---|---|---|
 | `repair.enabled` | 是否替换坏道（关：只掩码） | — | true | 开关“修复坏道” | bool | `src/eegstudio/pipeline/runner.py:160` |
-| `repair.interpolate` | 插值（否则置零） | — | true | 用相邻通道插值（否则置零） | bool；S2 关闭时打开它会得到警告（`cards.py:325-326`） | `src/eegstudio/pipeline/steps.py:126` |
+| `repair.interpolate` | 插值（否则置零） | — | true | 用相邻通道插值（否则置零） | bool；S2 关闭时打开它会得到警告（`cards.py:326-327`） | `src/eegstudio/pipeline/steps.py:126` |
 | `repair.interpolation_max_bad` | 同一时刻可插值的最多目标数（含疑似通道） | 个 | 2 | 同时可插值的最多坏道数（高级） | int 1–8 | `src/eegstudio/pipeline/engine/repair.py:23` |
-| `repair.interpolation_min_good` | 至少需要的供体数 | 个 | 4 | 至少需要的好通道数（高级） | int 2–19；插值开启且大于通道数 − 1 时为硬错误（`cards.py:297-298`） | `src/eegstudio/pipeline/engine/repair.py:23` |
+| `repair.interpolation_min_good` | 至少需要的供体数 | 个 | 4 | 至少需要的好通道数（高级） | int 2–19；插值开启且大于通道数 − 1 时为硬错误（`cards.py:298-299`） | `src/eegstudio/pipeline/engine/repair.py:23` |
 
-卡片声明在 `src/eegstudio/pipeline/cards.py:78-84`。这两个插值参数也被 S7 的残余处理使用（`src/eegstudio/pipeline/runner.py:281`，第 3 章）。
+卡片声明在 `src/eegstudio/pipeline/cards.py:79-85`。这两个插值参数也被 S7 的残余处理使用（`src/eegstudio/pipeline/runner.py:281`，第 3 章）。
 
 ### 4.10 S3 高通 + 工频陷波
 
@@ -455,17 +455,17 @@ def design(fs, config):
 
 | TOML 键 | 含义 | 单位 | 默认 | 界面标签 | 范围 / 校验 | 使用位置 |
 |---|---|---|---|---|---|---|
-| `processing.highpass_enabled` | 是否高通 | — | true | 开关“高通” | bool；关闭且开着 ASR 时警告（`cards.py:319-320`） | `src/eegstudio/pipeline/engine/signal.py:34`、`:81` |
-| `processing.highpass_hz` | 高通截止（−3 dB） | Hz | 0.5 | 高通截止 | 0.05–2.0，步长 0.05；须满足 `0 < 高通 < 低通通带边`；大于 1 Hz 时警告会削弱慢波（`cards.py:327-328`） | `src/eegstudio/pipeline/engine/signal.py:50`、`:81` |
+| `processing.highpass_enabled` | 是否高通 | — | true | 开关“高通” | bool；关闭且开着 ASR 时警告（`cards.py:320-321`） | `src/eegstudio/pipeline/engine/signal.py:34`、`:81` |
+| `processing.highpass_hz` | 高通截止（−3 dB） | Hz | 0.5 | 高通截止 | 0.05–2.0，步长 0.05；须满足 `0 < 高通 < 低通通带边`；大于 1 Hz 时警告会削弱慢波（`cards.py:328-329`） | `src/eegstudio/pipeline/engine/signal.py:50`、`:81` |
 | `processing.highpass_order` | Butterworth 阶数 | — | 2 | 高通阶数（高级） | int 1–4；必须是正整数（`signal.py:46-47`） | `src/eegstudio/pipeline/engine/signal.py:50`、`:81` |
 | `processing.notch_enabled` | 是否陷波 | — | true | 开关“工频陷波” | bool | `src/eegstudio/pipeline/engine/signal.py:27` |
-| `processing.notch_hz` | 陷波基频列表 | Hz | [50] | 工频陷波：50 Hz / 60 Hz / 不陷波 | 须小于输入奈奎斯特频率；与 `quality.line_hz` 不一致或为空时警告（`cards.py:301-306`） | `src/eegstudio/pipeline/engine/signal.py:29` |
+| `processing.notch_hz` | 陷波基频列表 | Hz | [50] | 工频陷波：50 Hz / 60 Hz / 不陷波 | 须小于输入奈奎斯特频率；与 `quality.line_hz` 不一致或为空时警告（`cards.py:302-307`） | `src/eegstudio/pipeline/engine/signal.py:29` |
 | `processing.notch_q` | 陷波品质因数 Q = f0/Δf | — | 30 | 陷波 Q 值（高级） | 5–100，步长 5 | `src/eegstudio/pipeline/engine/signal.py:54`、`:82` |
 | `processing.notch_harmonics` | 同时陷波倍频，上限为低通阻带边 | — | true | 同时陷波倍频（高级） | bool | `src/eegstudio/pipeline/engine/signal.py:29` |
 | `processing.settling_relative_tolerance` | 稳定时间判据（相对峰值） | — | 0.0001 | （无卡片） | — | `src/eegstudio/pipeline/engine/signal.py:69` |
 | `processing.settling_probe_seconds` | 稳定时间探测长度 | s | 120 | （无卡片） | `probe_n ≥ 10`，并须在最后 1 s 前稳定 | `src/eegstudio/pipeline/engine/signal.py:59-72` |
 
-卡片声明在 `src/eegstudio/pipeline/cards.py:85-91`。检查项“高通 + 陷波响应”见 4.14。
+卡片声明在 `src/eegstudio/pipeline/cards.py:86-92`。检查项“高通 + 陷波响应”见 4.14。
 
 ### 4.11 S4 去伪迹（ASR，过去校准）
 
@@ -571,7 +571,7 @@ src/eegstudio/pipeline/steps.py:193-222
 - 应用时也有条件：块内有坏道，或者块在 `valid_after` 之前，都不重构。
 - 下一次协方差用的是**未重构**的输入（`self._input`），不是重构后的信号。
 
-结果写进报告：`seconds.asr_reconstructed / asr_excess`；`asr_masks` 是全通道区间，原因为 `asr_reconstructed` 或 `asr_excess_mask`；`asr_status` 取 `disabled`、`ready` 或 `insufficient_past_clean_data`（`src/eegstudio/pipeline/runner.py:254-266`）。整条记录都凑不出 K 个连续干净秒时，ASR 一直不校准，信号原样通过。校准时长 × fs ≥ 记录长度时，`validate` 会提前给出警告（`src/eegstudio/pipeline/cards.py:299-300`）。
+结果写进报告：`seconds.asr_reconstructed / asr_excess`；`asr_masks` 是全通道区间，原因为 `asr_reconstructed` 或 `asr_excess_mask`；`asr_status` 取 `disabled`、`ready` 或 `insufficient_past_clean_data`（`src/eegstudio/pipeline/runner.py:254-266`）。整条记录都凑不出 K 个连续干净秒时，ASR 一直不校准，信号原样通过。校准时长 × fs ≥ 记录长度时，`validate` 会提前给出警告（`src/eegstudio/pipeline/cards.py:300-301`）。
 
 #### 4.11.4 与原版 ASR 的差别
 
@@ -591,12 +591,12 @@ src/eegstudio/pipeline/steps.py:193-222
 
 | TOML 键 | 含义 | 单位 | 默认 | 界面标签 | 范围 / 校验 | 使用位置 |
 |---|---|---|---|---|---|---|
-| `repair.asr` | 是否启用 ASR | — | false | 开关“ASR 去伪迹” | bool；启用时总会给出“可能削掉发作节律”的警告（`cards.py:307-308`） | `src/eegstudio/pipeline/runner.py:163` |
-| `repair.asr_cutoff` | 阈值倍数 c | σ（稳健标准差） | 20.0 | 重构阈值 | 3–50，步长 1；小于 10 时警告“偏激进（常用 20 左右）”（`cards.py:309-310`） | `src/eegstudio/pipeline/engine/repair.py:57` |
+| `repair.asr` | 是否启用 ASR | — | false | 开关“ASR 去伪迹” | bool；启用时总会给出“可能削掉发作节律”的警告（`cards.py:308-309`） | `src/eegstudio/pipeline/runner.py:163` |
+| `repair.asr_cutoff` | 阈值倍数 c | σ（稳健标准差） | 20.0 | 重构阈值 | 3–50，步长 1；小于 10 时警告“偏激进（常用 20 左右）”（`cards.py:310-311`） | `src/eegstudio/pipeline/engine/repair.py:57` |
 | `repair.asr_calibration_seconds` | 校准需要的连续干净秒数 K | s | 60 | 校准时长（高级） | 10–300，步长 10；K × fs ≥ 样本数时警告 | `src/eegstudio/pipeline/engine/repair.py:48` |
 | `repair.asr_max_fraction` | 一秒内最多可重构的维数比例 | — | 0.25 | 最大可重构比例（高级） | 0.05–0.6，步长 0.05 | `src/eegstudio/pipeline/engine/repair.py:63` |
 
-卡片声明在 `src/eegstudio/pipeline/cards.py:92-96`。关闭高通时开 ASR 会得到警告（`cards.py:319-320`）；ASR 排在高通之前是硬错误（4.2）。
+卡片声明在 `src/eegstudio/pipeline/cards.py:93-97`。关闭高通时开 ASR 会得到警告（`cards.py:320-321`）；ASR 排在高通之前是硬错误（4.2）。
 
 ### 4.12 S5 重参考
 
@@ -678,14 +678,14 @@ src/eegstudio/pipeline/steps.py:269-294
 
 | TOML 键 | 含义 | 单位 | 默认 | 界面标签 | 范围 / 校验 | 使用位置 |
 |---|---|---|---|---|---|---|
-| `processing.reference` | 参考方式 | — | `preserve` | 参考方式（`preserve`＝保留系统参考；`bipolar`＝输出电极对） | `preserve / average / robust / bipolar`（`config.py:37-37`、`steps.py:243-244`）；非 preserve 且通道少于 8 个时警告；robust 时给出说明（`cards.py:311-314`） | `src/eegstudio/pipeline/runner.py:166`、`:168`、`:227` |
+| `processing.reference` | 参考方式 | — | `preserve` | 参考方式（`preserve`＝保留系统参考；`bipolar`＝输出电极对） | `preserve / average / robust / bipolar`（`config.py:37-37`、`steps.py:243-244`）；非 preserve 且通道少于 8 个时警告；robust 时给出说明（`cards.py:312-315`） | `src/eegstudio/pipeline/runner.py:166`、`:168`、`:227` |
 | `processing.bipolar_preset` | 双极的电极对来源 | — | `banana` | 双极：电极对 | `banana`（18 对）/ `tcp`（22 对）/ `custom`；只在参考为 bipolar 时显示 | `src/eegstudio/pipeline/montage.py:pairs_of` |
 | `processing.bipolar_pairs` | 自定义的对 | — | `[]` | 双极：自定义的对 | 文字 → 列表（`parse_pairs`）；只在 bipolar 且 custom 时显示；空列表、写法不对、同一电极、重复都报错 | `src/eegstudio/pipeline/montage.py:parse_pairs` |
 | `processing.robust_window_seconds` | 稳健参考的判定窗口 W | s | 10 | 稳健参考：判定窗口（高级） | 2–60，步长 1 | `src/eegstudio/pipeline/steps.py:248` |
 | `processing.robust_z` | 排除通道的跨通道稳健 z 阈值 | — | 5.0 | 稳健参考：z 阈值（高级） | 2–12，步长 0.5 | `src/eegstudio/pipeline/steps.py:265` |
 | `processing.robust_iterations` | 迭代次数 | 次 | 3 | 稳健参考：迭代次数（高级） | int 1–6 | `src/eegstudio/pipeline/steps.py:260` |
 
-卡片声明在 `src/eegstudio/pipeline/cards.py:97-109`。这张卡片没有独立的开关：开关设为“开”就是 `average`（如果原来已经是 `robust`，则保持 `robust`），设为“关”就是 `preserve`（`src/eegstudio/pipeline/cards.py:195-200`）。
+卡片声明在 `src/eegstudio/pipeline/cards.py:98-110`。这张卡片没有独立的开关：开关设为“开”就是 `average`（如果原来已经是 `robust`，则保持 `robust`），设为“关”就是 `preserve`（`src/eegstudio/pipeline/cards.py:196-201`）。
 
 ### 4.13 S6 低通 + 降采样
 
@@ -742,12 +742,12 @@ class LpDecimate(Step):
         return self.filter.apply(b.x)
 ```
 
-**混叠约束**：阻带边必须不高于输出奈奎斯特频率（`lowpass_stop_hz ≤ output_rate / 2`，默认 100 ≤ 125），否则是硬错误（`src/eegstudio/pipeline/engine/signal.py:44-45`）。这个约束保证折叠到输出频带里的分量都来自 ≥ 100 Hz 的部分，至少被衰减 `stop_attenuation_db`。界面可选的输出采样率有 125、250、500 Hz（`src/eegstudio/pipeline/cards.py:111`）。选 125 Hz 时，必须把阻带边降到 62.5 Hz 以下（通带边也要相应降低），否则无法运行。
+**混叠约束**：阻带边必须不高于输出奈奎斯特频率（`lowpass_stop_hz ≤ output_rate / 2`，默认 100 ≤ 125），否则是硬错误（`src/eegstudio/pipeline/engine/signal.py:44-45`）。这个约束保证折叠到输出频带里的分量都来自 ≥ 100 Hz 的部分，至少被衰减 `stop_attenuation_db`。界面可选的输出采样率有 125、250、500 Hz（`src/eegstudio/pipeline/cards.py:112`）。选 125 Hz 时，必须把阻带边降到 62.5 Hz 以下（通带边也要相应降低），否则无法运行。
 
 **开关**（P11）：
 
-- `resample_enabled = false`：不抽取，输出保持输入采样率，忽略 `output_hz`（`src/eegstudio/pipeline/engine/signal.py:21-23`）；输入 ≥ 1000 Hz 时提示文件会大很多（`src/eegstudio/pipeline/cards.py:323-324`）。
-- `lowpass_enabled = false`：`post` 为空，信号不滤波直接抽取（`src/eegstudio/pipeline/engine/signal.py:101-104`）。只要输入采样率高于输出采样率，就警告“降采样前没有低通：高频成分会混叠进低频”（`src/eegstudio/pipeline/cards.py:321-322`），对应的检查项也会变成需要人工确认（4.14）。
+- `resample_enabled = false`：不抽取，输出保持输入采样率，忽略 `output_hz`（`src/eegstudio/pipeline/engine/signal.py:21-23`）；输入 ≥ 1000 Hz 时提示文件会大很多（`src/eegstudio/pipeline/cards.py:324-325`）。
+- `lowpass_enabled = false`：`post` 为空，信号不滤波直接抽取（`src/eegstudio/pipeline/engine/signal.py:101-104`）。只要输入采样率高于输出采样率，就警告“降采样前没有低通：高频成分会混叠进低频”（`src/eegstudio/pipeline/cards.py:322-323`），对应的检查项也会变成需要人工确认（4.14）。
 - 两个都关时，这一步不启用（`src/eegstudio/pipeline/runner.py:169`）。
 
 #### 4.13.3 参数
@@ -762,7 +762,7 @@ class LpDecimate(Step):
 | `processing.pass_loss_db` | 通带最大损失 gpass | dB | 1 | 通带损失（高级） | 0.1–3，步长 0.1 | `src/eegstudio/pipeline/engine/signal.py:52`、`:83` |
 | `processing.stop_attenuation_db` | 阻带最小衰减 gstop | dB | 60 | 阻带衰减（高级） | 30–120，步长 5 | `src/eegstudio/pipeline/engine/signal.py:52`、`:84` |
 
-卡片声明在 `src/eegstudio/pipeline/cards.py:110-116`。`validate` 把设计错误翻译成中文：边频链不满足时同时报在高通卡片和低通卡片上，混叠和整除问题报在低通卡片上（`src/eegstudio/pipeline/cards.py:271-281`）。
+卡片声明在 `src/eegstudio/pipeline/cards.py:111-117`。`validate` 把设计错误翻译成中文：边频链不满足时同时报在高通卡片和低通卡片上，混叠和整除问题报在低通卡片上（`src/eegstudio/pipeline/cards.py:272-282`）。
 
 框架参数：`processing.order`（默认 `["repair", "hp_notch", "asr", "reref"]`，4 个预设，`runner.py:170`）、`processing.chunk_seconds`（60 s，只影响 I/O，`runner.py:339`、`:357`）、`processing.warmup_seconds`（30 s，卡片 ⑦“预热时长”，范围 5–120，`runner.py:365`、`:388`）。
 

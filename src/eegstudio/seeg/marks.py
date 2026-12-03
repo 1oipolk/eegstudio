@@ -48,12 +48,13 @@ FLAT_MIN_S = 1.0
 STIM_MARGIN = (1.0, 5.0)  # seconds before the start / after the end of a stimulation that belong to it
 STIM_OPEN = 10.0  # a stimulation with only one of its two marks: this long from (to) the mark
 KINDS = ("saturation", "flat")
-HANDLING = ("keep", "zero", "hold", "neighbours", "linear")
+HANDLING = ("keep", "exclude", "zero", "hold", "neighbours", "linear")  # exclude: the signal kept, the stretch out of the reference (an average leaves it out there)
 STIM_HANDLING = BAD_HANDLING = HANDLING
 LEGACY_HANDLING = {"bridge": "linear"}  # (the first version called the straight line a bridge)
 STIM_SCOPE = ("marked", "near2", "all")
-CAUSALITY = {"keep": "causal", "zero": "range", "hold": "range", "neighbours": "range", "linear": "noncausal"}
-HANDLING_TEXT = {"keep": "保留", "zero": "置零", "hold": "保持上一个值", "neighbours": "邻点插值", "linear": "线性插值"}
+CAUSALITY = {"keep": "causal", "exclude": "range", "zero": "range", "hold": "range", "neighbours": "range", "linear": "noncausal"}
+HANDLING_TEXT = {"keep": "保留", "exclude": "标出·不进参考", "zero": "置零", "hold": "保持上一个值", "neighbours": "邻点插值", "linear": "线性插值"}
+OUT_OF_REFERENCE = ("zero", "exclude")  # stretches that leave the reference at those moments (zero also zeroes the output)
 HOLD_S = 0.05  # the level before a stretch (neighbours method): the median of this many seconds
 
 
@@ -192,9 +193,23 @@ def _samples(items: list[tuple[float, float]], fs: float, n: int) -> list[tuple[
     return [(a, b) for a, b in out]
 
 
-def handled_intervals(record: SeegRecord, marks: list[dict], *, stim: str = "keep", scope: str = "marked", bad: str = "keep") -> Intervals:
+def _widen(spans: list[tuple[float, float]], pad: float, gap: float) -> list[tuple[float, float]]:
+    """Each span ``pad`` seconds wider on both sides, then spans less than ``gap`` apart joined."""
+    out: list[list[float]] = []
+    for a, b in sorted((a - pad, b + pad) for a, b in spans):
+        if out and a - out[-1][1] < gap:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return [(a, b) for a, b in out]
+
+
+def handled_intervals(record: SeegRecord, marks: list[dict], *, stim: str = "keep", scope: str = "marked", bad: str = "keep", pad_s: float = 0.0,
+                      merge_gap_s: float = 0.0) -> Intervals:
     """{contact: [(start sample, stop sample, method), ...]} to be treated under the chosen handling. Empty when everything is ``keep``. Where a stimulation stretch and another
-    mark overlap, the stimulation's method is the one used."""
+    mark overlap, the stimulation's method is the one used. A stretch handled by ``exclude`` (the signal kept, out of the reference) is ``pad_s`` wider on both sides (the
+    filters carry a stretch's disturbance a little into its sides; widening it changes only the reference, never the signal). The short bad stretches of one contact less
+    than ``merge_gap_s`` apart are one stretch."""
     stim, bad = LEGACY_HANDLING.get(stim, stim), LEGACY_HANDLING.get(bad, bad)
     if stim not in HANDLING or scope not in STIM_SCOPE or bad not in HANDLING:
         raise ValueError(f"unknown handling {stim!r}/{scope!r}/{bad!r}")
@@ -215,6 +230,10 @@ def handled_intervals(record: SeegRecord, marks: list[dict], *, stim: str = "kee
                 if scope == "all" or near:
                     per_stim.setdefault(c, []).append((w["start"], w["end"]))
     fs, n = record.fs, record.samples
+    if stim == "exclude" and pad_s:
+        per_stim = {c: _widen(v, pad_s, 0.0) for c, v in per_stim.items()}
+    if bad != "keep" and (merge_gap_s or (bad == "exclude" and pad_s)):
+        per_bad = {c: _widen(v, pad_s if bad == "exclude" else 0.0, merge_gap_s) for c, v in per_bad.items()}
     out: Intervals = {}
     for c in set(per_stim) | set(per_bad):
         st = _samples(per_stim.get(c, []), fs, n)
@@ -239,6 +258,11 @@ def zero_intervals(intervals: Intervals) -> dict[str, list[tuple[int, int]]]:
     return {c: [(s, e) for s, e, m in v if m == "zero"] for c, v in intervals.items() if any(m == "zero" for _, _, m in v)}
 
 
+def out_of_reference(intervals: Intervals) -> dict[str, list[tuple[int, int]]]:
+    """The stretches during which a contact is out of the reference: ``zero`` and ``exclude``."""
+    return {c: [(s, e) for s, e, m in v if m in OUT_OF_REFERENCE] for c, v in intervals.items() if any(m in OUT_OF_REFERENCE for _, _, m in v)}
+
+
 def treat_chunk(record: SeegRecord, x: np.ndarray, a: int, names: list[str], intervals: Intervals, shafts=None) -> int:
     """Change, in ``x`` (rows = ``names``, uV, samples ``a`` ...), the treated stretches before any filter, by their method (see the module's description). The samples next to a
     stretch are read from the record (they may lie outside the chunk). Returns the number of stretches treated."""
@@ -256,7 +280,7 @@ def treat_chunk(record: SeegRecord, x: np.ndarray, a: int, names: list[str], int
     done = 0
     for row, c in enumerate(names):
         for s, e, method in intervals.get(c, ()):
-            if e <= a or s >= b or method == "keep":
+            if e <= a or s >= b or method in ("keep", "exclude"):  # (exclude: the signal is kept; only the reference leaves it out)
                 continue
             lo, hi = max(s, a), min(e, b)
             left = float(record.read_uv(s - 1, s, [c])[0, 0]) if s > 0 else None

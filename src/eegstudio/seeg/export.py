@@ -193,12 +193,11 @@ def _treatment(m: dict, handling: dict) -> str:
     """What the processing did with a mark: the S2 method (``zero``, ``hold``, ``neighbours``, ``linear``) or ``kept`` (marked only). A stimulation's method wins where both apply."""
     reasons = {r for r in str(m.get("reason", "")).split(";") if r}
     stim, bad = handling.get("stim", "keep"), handling.get("bad", "keep")
-    if "stim" in reasons and stim not in ("keep", "bridge"):
-        return stim
-    if "stim" in reasons and stim == "bridge":
-        return "linear"
+    named = {"bridge": "linear", "exclude": "kept, out of reference"}  # (exclude: the signal is as recorded, the stretch was left out of the reference)
+    if "stim" in reasons and stim != "keep":
+        return named.get(stim, stim)
     if reasons - {"stim"} and bad != "keep":
-        return "linear" if bad == "bridge" else bad
+        return named.get(bad, bad)
     return "kept"
 
 

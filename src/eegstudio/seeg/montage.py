@@ -68,22 +68,34 @@ class Montage:
     kind: str = ""
     member_rows: dict[str, list[int]] = field(default_factory=dict)  # average: group -> indices of its members among the inputs (rows are in this order)
 
-    def apply(self, x: np.ndarray, treated: np.ndarray | None = None) -> np.ndarray:
-        """``x``: (inputs, samples). ``treated`` (bool, same shape): moments at which an input contact is zeroed (S2 ``zero``): a row that needs such a contact is 0 there, and an
-        average does not contain it (the mean is over the contacts that are there; a contact with nothing to be averaged against is 0)."""
-        if treated is None or not treated.any():
+    def apply(self, x: np.ndarray, treated: np.ndarray | None = None, excluded: np.ndarray | None = None) -> np.ndarray:
+        """``x``: (inputs, samples). ``treated`` (bool, same shape): moments at which an input contact is zeroed (``zero``): a row that needs such a contact is 0 there, and an
+        average does not contain it (the mean is over the contacts that are there; a contact with nothing to be averaged against is 0). ``excluded``: moments at which an
+        input is out of the reference but its signal kept (``exclude``): an average leaves it out of the mean (its own row is still its signal minus the others' mean; if
+        every member of a group is out, the mean of all of them is used), a bipolar or Laplacian row keeps its value (the export's masks say it)."""
+        zero = treated is not None and treated.any()
+        out_ = excluded is not None and excluded.any()
+        if not zero and not out_:
             return self.matrix @ x
         if self.kind == "average":
-            out = np.empty((len(self.names), x.shape[1]))
+            tz = treated if zero else np.zeros(x.shape, bool)
+            tx = (excluded | tz) if out_ else tz
+            res = np.empty((len(self.names), x.shape[1]))
             r = 0
             for idx in self.member_rows.values():
-                ok = (~treated[idx]).astype(float)
-                mean = (x[idx] * ok).sum(axis=0) / np.maximum(ok.sum(axis=0), 1.0)
-                out[r:r + len(idx)] = (x[idx] - mean) * ok
+                ok = (~tx[idx]).astype(float)
+                n_ok = ok.sum(axis=0)
+                mean = (x[idx] * ok).sum(axis=0) / np.maximum(n_ok, 1.0)
+                if out_:  # (every member out at once: the plain mean of those not zeroed)
+                    nz = (~tz[idx]).astype(float)
+                    alt = (x[idx] * nz).sum(axis=0) / np.maximum(nz.sum(axis=0), 1.0)
+                    mean = np.where(n_ok > 0, mean, alt)
+                res[r:r + len(idx)] = (x[idx] - mean) * (~tz[idx])
                 r += len(idx)
-            return out
+            return res
         y = self.matrix @ x
-        y[((np.abs(self.matrix) > 0).astype(float) @ treated.astype(float)) > 0] = 0.0
+        if zero:
+            y[((np.abs(self.matrix) > 0).astype(float) @ treated.astype(float)) > 0] = 0.0
         return y
 
 

@@ -208,7 +208,8 @@ def causality(p: "ProcessParams") -> dict:
         if h == "keep":
             continue
         kind = marks.CAUSALITY[h]
-        text = {"zero": "输出置零、触点不进参考；原始段先保持上一个值。值只用过去，但哪些段要处理是事后判定的（平直要看到 1 秒才知道、限幅段合并 0.25 秒、刺激窗口含开始前 1 秒）",
+        text = {"exclude": "信号不改，这段时间触点不进参考（平均里不含它，含它的双极对 / Laplacian 行带掩码）。值只用同一时刻，但哪些段要排除是事后判定的",
+                "zero": "输出置零、触点不进参考；原始段先保持上一个值。值只用过去，但哪些段要处理是事后判定的（平直要看到 1 秒才知道、限幅段合并 0.25 秒、刺激窗口含开始前 1 秒）",
                 "hold": "原始段保持上一个值。值只用过去，但哪些段要处理是事后判定的",
                 "neighbours": "原始段换成同轴邻点（同一时刻）的平均，接上本触点段前的水平。值只用过去和同一时刻，但哪些段要处理是事后判定的",
                 "linear": "原始段换成两端采样之间的直线：用到了段结束后的采样；段的范围也是事后判定的"}[h]
@@ -432,22 +433,30 @@ class _Writer:
         del self.mm
 
 
-def _post_montage(tmp: Path, out: _Writer, mont: Montage, zero: dict[str, list[tuple[int, int]]], kept: list[str], q: int, shift: int, block: int = 60000) -> None:
-    """Second pass, only when some stretch is ``zero``: the electrode-domain result is read back and the reference applied with the zeroed contacts left out. An output sample
-    j belongs to input time j * q (minus ``shift`` input samples for an output that lags)."""
+def _post_montage(tmp: Path, out: _Writer, mont: Montage, zero: dict[str, list[tuple[int, int]]], kept: list[str], q: int, shift: int, block: int = 60000,
+                  excluded: dict[str, list[tuple[int, int]]] | None = None) -> None:
+    """Second pass, only when some stretch is ``zero`` or ``exclude``: the electrode-domain result is read back and the reference applied with those contacts left out at
+    those moments (``zero`` also zeroes them). An output sample j belongs to input time j * q (minus ``shift`` input samples for an output that lags)."""
     src = np.load(tmp, mmap_mode="r")
     total = src.shape[1]
     row_of = {c: i for i, c in enumerate(kept)}
-    at_out = {row_of[c]: [(-(-(s + shift) // q), -(-(e + shift) // q)) for s, e in v] for c, v in zero.items() if c in row_of}
+
+    def at_out(iv):
+        return {row_of[c]: [(-(-(s + shift) // q), -(-(e + shift) // q)) for s, e in v] for c, v in (iv or {}).items() if c in row_of}
+
+    def mask(spans, shape, j0, j1):
+        m = np.zeros(shape, bool)
+        for row, ivs in spans.items():
+            for a, b in ivs:
+                if b > j0 and a < j1:
+                    m[row, max(a, j0) - j0:min(b, j1) - j0] = True
+        return m
+
+    zo, ex = at_out(zero), at_out(excluded)
     for j0 in range(0, total, block):
         j1 = min(total, j0 + block)
         x = np.asarray(src[:, j0:j1], np.float64)
-        tr = np.zeros(x.shape, bool)
-        for row, ivs in at_out.items():
-            for a, b in ivs:
-                if b > j0 and a < j1:
-                    tr[row, max(a, j0) - j0:min(b, j1) - j0] = True
-        out.write(mont.apply(x, tr))
+        out.write(mont.apply(x, mask(zo, x.shape, j0, j1), mask(ex, x.shape, j0, j1) if ex else None))
     del src
 
 
@@ -473,7 +482,8 @@ def process_record(record: SeegRecord, params: ProcessParams, left_out: set[str]
         raise ValueError("the reference gives no row (" + "; ".join(mont.dropped[:3]) + ")")
     iv = {c: v for c, v in (intervals or {}).items() if c in kept}
     zero_iv = marks.zero_intervals(iv)
-    post = bool(zero_iv)  # (a contact that is zeroed leaves the reference: the reference is applied in a second pass)
+    excl_iv = {c: [(s, e) for s, e, m in v if m == "exclude"] for c, v in iv.items() if any(m == "exclude" for _, _, m in v)}
+    post = bool(zero_iv) or bool(excl_iv)  # (a contact that is zeroed or excluded leaves the reference at those moments: the reference is applied in a second pass)
     n = record.samples
     q = int(round(fs / params.out_fs))
     n_main = -(-n // q)
@@ -580,10 +590,10 @@ def process_record(record: SeegRecord, params: ProcessParams, left_out: set[str]
             emit("hfo", dec2.push(hdrop.push(hfir.push(np.zeros((rows, hfir.delay))))))
         if post:
             tm.close()
-            _post_montage(tmp_main, wm, mont, zero_iv, kept, q, 0)
+            _post_montage(tmp_main, wm, mont, zero_iv, kept, q, 0, excluded=excl_iv)
             if hf:
                 th.close()
-                _post_montage(part / "_hfo_electrodes.npy", wh, mont, zero_iv, kept, q2, int(round(hfo.get("lag_s", 0.0) * fs)))
+                _post_montage(part / "_hfo_electrodes.npy", wh, mont, zero_iv, kept, q2, int(round(hfo.get("lag_s", 0.0) * fs)), excluded=excl_iv)
             for f in ("_main_electrodes.npy", "_hfo_electrodes.npy"):
                 (part / f).unlink(missing_ok=True)
         wm.close()

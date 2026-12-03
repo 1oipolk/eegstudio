@@ -51,6 +51,7 @@ class Card:
     parts: tuple = ()  # ((config key, label), ...): the switches of this step (bool keys); empty = always on (reref: see is_enabled)
     params: tuple[Param, ...] = ()
     summary: str = ""
+    hidden: tuple = ()  # keys that belong to this step (its signature, its table) but are edited elsewhere than in a parameter row (e.g. the sEEG reference's clicked pairs)
 
 
 CARDS: tuple[Card, ...] = (
@@ -488,3 +489,126 @@ class _EegCards(CardSet):
 
 
 EEG = _EegCards()
+
+
+class TableCards(CardSet):
+    """A card set over a plain two-level table (``{section: {name: value}}``) with its own defaults: the values, switches, signatures and changes of a branch other than
+    EEG (whose functions above stay as they are, so that its signatures and confirmations never change). A subclass sets ``cards`` and ``defaults()``, and may override
+    ``switch_hook`` for a step that is switched by a value rather than by bool parts."""
+
+    def defaults(self) -> dict:
+        raise NotImplementedError
+
+    @property
+    def param_by_key(self) -> dict[str, Param]:
+        return {p.key: p for c in self.cards for p in c.params}
+
+    def get_value(self, cfg, key):
+        section, name = key.split(".")
+        try:
+            return cfg[section][name]
+        except KeyError:  # (a table of an older version)
+            return self.defaults()[section][name]
+
+    def set_value(self, cfg: dict, key: str, value) -> None:
+        p = self.param_by_key.get(key)
+        if p is None:
+            raise KeyError(f"unknown parameter {key}")
+        section, name = key.split(".")
+        if p.kind == "bool":
+            v = bool(value)
+        elif p.kind == "int":
+            v = int(round(float(value)))
+        elif p.kind == "float":
+            v = float(value)
+        elif p.kind in ("channels", "candidates"):
+            cfg.setdefault(section, {})[name] = parse_channels(value)
+            return
+        else:
+            v = next((c for c in p.choices if str(c) == str(value)), None)  # (QML hands choices over as text)
+            if v is None:
+                raise ValueError(f"{p.label}：{value!r} 不是可选的值")
+            cfg.setdefault(section, {})[name] = v
+            return
+        if p.kind in ("int", "float") and not (p.lo <= v <= p.hi) and not math.isnan(v):
+            raise ValueError(f"{p.label}应在 {p.lo:g}–{p.hi:g} {p.unit} 之间")
+        cfg.setdefault(section, {})[name] = v
+
+    def switch_hook(self, card: str):
+        """(is_enabled(cfg), set_switch(cfg, on)) for a step switched by a value, or None (the step is switched by its bool parts)."""
+        return None
+
+    def has_switch(self, card):
+        return bool(card.parts) or self.switch_hook(card.name) is not None
+
+    def part_values(self, cfg, card):
+        return [dict(key=k, label=lab, on=bool(self.get_value(cfg, k))) for k, lab in self.by_name[card].parts]
+
+    def is_enabled(self, cfg, card):
+        hook = self.switch_hook(card)
+        if hook is not None:
+            return hook[0](cfg)
+        parts = self.part_values(cfg, card)
+        return any(p["on"] for p in parts) if parts else True
+
+    def set_switch(self, cfg, card, on):
+        hook = self.switch_hook(card)
+        if hook is not None:
+            hook[1](cfg, bool(on))
+            return
+        c = self.by_name[card]
+        if not c.parts:
+            raise ValueError(f"{card} cannot be switched off")
+        for key, _ in c.parts:
+            section, name = key.split(".")
+            cfg.setdefault(section, {})[name] = bool(on)
+
+    def set_part(self, cfg, key, on):
+        if key not in {k for c in self.cards for k, _ in c.parts}:
+            raise KeyError(f"unknown switch {key}")
+        section, name = key.split(".")
+        cfg.setdefault(section, {})[name] = bool(on)
+
+    def is_shown(self, cfg, p: Param) -> bool:
+        if not p.when:
+            return True
+        conditions = (p.when,) if isinstance(p.when[0], str) else p.when
+        return all(str(self.get_value(cfg, key)) == str(value) for key, value in conditions)
+
+    def card_values(self, cfg, card):
+        out = []
+        for p in self.by_name[card].params:
+            if self.is_shown(cfg, p):
+                v = self.get_value(cfg, p.key)
+                out.append(dict(key=p.key, label=p.label, kind=p.kind, lo=p.lo, hi=p.hi, step=p.step, unit=p.unit, choices=list(p.choices), advanced=p.advanced,
+                                help=p.help, value=", ".join(v) if p.kind in ("channels", "candidates") else v))
+        return out
+
+    def card_keys(self, card: Card) -> list[str]:
+        return [p.key for p in card.params] + [k for k, _ in card.parts] + list(card.hidden)
+
+    def signature(self, cfg: dict, upto: str) -> str:
+        """Everything that decides what the steps up to and including ``upto`` do (a step's confirmation holds only for this)."""
+        import hashlib
+        import json
+        keys: list[str] = []
+        for c in self.cards:
+            keys += self.card_keys(c)
+            if c.name == upto:
+                break
+        else:
+            raise KeyError(upto)
+        vals = [[k, self.get_value(cfg, k)] for k in dict.fromkeys(keys)]
+        return hashlib.sha1(json.dumps(vals, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+    def changed_keys(self, a: dict, b: dict) -> list[str]:
+        keys = dict.fromkeys(k for c in self.cards for k in self.card_keys(c))
+        return [k for k in keys if self.get_value(a, k) != self.get_value(b, k)]
+
+    def complete(self, cfg: dict | None) -> dict:
+        """The table with every key (missing ones from the defaults; unknown ones are dropped)."""
+        out = self.defaults()
+        for section, values in (cfg or {}).items():
+            if section in out and isinstance(values, dict):
+                out[section].update({k: v for k, v in values.items() if k in out[section]})
+        return out
