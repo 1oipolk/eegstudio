@@ -531,7 +531,8 @@ def make_app_view(parts: dict, size=(1100, 680), gpu_backend=None):  # pragma: n
     view.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
     ctx = view.engine().rootContext()
     for name, key in (("backend", "backend"), ("analysis", "analysis"), ("prep", "prep"), ("labels", "labels"), ("project", "projects"), ("importer", "importer"), ("timeline", "timeline"),
-                      ("exporter", "exporter"), ("shell", "shell"), ("seeg", "seeg"), ("merged", "merged")):
+                      ("exporter", "exporter"), ("shell", "shell"), ("seeg", "seeg"), ("merged", "merged"),
+                      ("seegPrep", "seeg_prep")):
         ctx.setContextProperty(name, parts[key])
     if gpu_backend is not None:
         ctx.setContextProperty("gpu", gpu_backend)

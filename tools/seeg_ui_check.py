@@ -69,7 +69,7 @@ class Ui:
         self.root = view.rootObject()
 
     def find_all(self, name, base=None) -> list:
-        base = base or self.root
+        base = base or self.view.contentItem()  # (the page and the window's overlay: menus and drop-down lists open in the overlay)
         out = []
         for c in base.childItems():
             if c.objectName() == name:
@@ -143,6 +143,28 @@ class Ui:
     def key(self, key):
         QTest.keyClick(self.view, key)
         pump(self.app, 30)
+
+    def choose(self, name, text_start: str):
+        """A drop-down (ComboBox): click it, then click the entry of its list whose text starts with ``text_start``."""
+        box = self.item(name)
+        self.click(box)
+        pump(self.app, 150)
+        want = None
+        for it in self._all(self.view.contentItem()):
+            t = it.property("text")
+            if isinstance(t, str) and t.startswith(text_start) and it.isVisible() and it.width() > 0 and it is not box and it.parentItem() is not box \
+                    and type(it).__name__ != "QQuickText" and it.property("highlighted") is not None:
+                want = it
+                break
+        assert want is not None, f"no entry starting with {text_start!r} in the list of {name!r}"
+        pt = self.centre(want)
+        QTest.mouseClick(self.view, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pt)
+        pump(self.app, 150)
+
+    def _all(self, base):
+        for c in base.childItems():
+            yield c
+            yield from self._all(c)
 
     def type(self, text):
         for ch in text:
@@ -280,6 +302,27 @@ def main(argv: list[str]) -> int:
         assert a.shape == b.shape and np.abs(a.astype(int) - b.astype(int)).mean() > 2, "two different contacts gave the same picture"
         return f"info {seeg.tfInfo['contact']} colour range {seeg.tfInfo['lo']}..{seeg.tfInfo['hi']}"
 
+    sp = parts["seeg_prep"]
+
+    def sp_idle(seconds=240):
+        assert wait(app, lambda: not sp.running and not sp.previewing, seconds), sp.message
+        assert wait(app, lambda: not parts["timeline"].busy, 120)
+        pump(app, 150)
+
+    @step("the step page: nine steps in their order, step ① selected first; the panel on the right follows the selected step")
+    def _():
+        names = [c["name"] for c in sp.cards]
+        assert names == ["s_stim", "s_assess", "s_contacts", "s_stretch", "s_hp", "s_lp", "s_ref", "s_hfo", "s_audit"], names
+        assert sp.selected == "s_stim" and ui.visible_on_screen(ui.item("seegWorkbench")) and ui.prop("cardTitle", "text") == "① 电刺激段"
+        for n in names:
+            assert ui.has("step_" + n), n
+        assert ui.visible_on_screen(ui.item("checkMarks")) and not ui.visible_on_screen(ui.item("wallArea"))  # (① : the marks; the pictures belong to ② ③)
+        assert "病人时间线" in ui.prop("seegPrepTitle", "text") and "2 个记录" in ui.prop("seegPrepTitle", "text")
+        ui.click("step_s_assess")
+        assert sp.selected == "s_assess" and ui.prop("cardTitle", "text").startswith("② 质量评估") and ui.visible_on_screen(ui.item("focusName"))
+        assert ui.prop("runStepButton", "text") == "运行质量评估（全部记录）"
+        ui.shot("01a_step_page")
+
     @step("clicking a contact's row in the table puts it in focus (and highlights the row)")
     def _():
         seeg.setSort("name")
@@ -358,168 +401,213 @@ def main(argv: list[str]) -> int:
         com = (seeg.tfInfo["lo"], seeg.tfInfo["hi"])
         assert seeg.tfColor == "common" and own != com, (own, com)
 
-    @step("removing a contact needs the operator's name: without it the name box flashes and nothing changes")
+    @step("step ②: the assessment runs from the step's button over every record of the patient; the wall appears with a name in every cell; a click on a cell puts that contact in focus")
     def _():
-        seeg.setFocus("H'4")
-        assert wait(app, lambda: not seeg.tfBusy)
-        ui.click("focusRemove")
-        assert not next(r for r in seeg.contacts if r["name"] == "H'4")["removed"]
-        assert "操作者" in seeg.message, seeg.message
-        assert ui.item("globalOperator").property("activeFocus") is True, "the name field did not take the focus"
-
-    @step("typing a name in the box, then removing from the picture panel: the contact is struck out; restore brings it back")
-    def _():
-        ui.click("globalOperator")
-        ui.type("Dr Test")
-        assert seeg.operatorName == "Dr Test", seeg.operatorName
-        ui.click("focusRemove")
-        row = next(r for r in seeg.contacts if r["name"] == "H'4")
-        assert row["removed"] and row["removedBy"] == "Dr Test"
-        assert ui.prop("focusRestore", "enabled") is True and ui.prop("focusRemove", "enabled") is False
-        assert "已去掉" in seeg.message and seeg.resultName in ("没有", "已过期")
-        ui.click("focusRestore")
-        assert not next(r for r in seeg.contacts if r["name"] == "H'4")["removed"]
-        # the trail keeps both decisions with the name
-        trail = seeg.session.trail()
-        assert [t["action"] for t in trail[-2:]] == ["remove", "restore"] and all(t["by"] == "Dr Test" for t in trail[-2:])
-
-    @step("the aids: the button computes them, the wall appears with a name in every cell, a click on a cell puts that contact in focus")
-    def _():
-        ui.click("qualityButton")
-        assert wait(app, lambda: seeg.busy == "", 120), seeg.message
-        pump(app, 200)
-        assert seeg.qualityName == "最新", (seeg.qualityName, seeg.message, seeg.busy)
-        assert wait(app, lambda: ui.prop("wallImage", "implicitWidth") >= 6 * 150, 10), (ui.prop("wallImage", "implicitWidth"), ui.prop("wallImage", "source"), seeg.wallSource)
+        ui.click("runStepButton")
+        sp_idle()
+        assert sp.session.assessment() is not None and sp.cards[1]["ranState"] == "ran", sp.message
+        assert seeg.qualityName == "最新", seeg.qualityName
+        assert wait(app, lambda: ui.prop("wallImage", "implicitWidth") >= 6 * 150, 10), ui.prop("wallImage", "implicitWidth")
         lay = seeg.wallLayout
         assert len(lay["rows"]) == 3 and [len(r["names"]) for r in lay["rows"]] == [6, 5, 4]
-        ui.shot("03_prep_wall")
         wall = ui.item("wallArea")
-        # cell (row 1, column 2) = the third contact of the second shaft
         want = lay["rows"][1]["names"][2]
-        fx, fy = (2 * lay["cw"] + lay["cw"] / 2) / wall.width(), (1 * lay["ch"] + lay["ch"] / 2) / wall.height()
-        ui.click(wall, fx, fy)
+        ui.click(wall, (2 * lay["cw"] + lay["cw"] / 2) / wall.width(), (1 * lay["ch"] + lay["ch"] / 2) / wall.height())
         assert seeg.focus == want, (seeg.focus, want)
         assert wait(app, lambda: not seeg.tfBusy)
-        fc = ui.item("wallFocus")
-        assert fc.property("x") == 2 * lay["cw"] and fc.property("y") == 1 * lay["ch"], (fc.property("x"), fc.property("y"))
-        return want
+        ui.shot("03_step2_wall")
+        tl = sp.session.assessment()["timeline"]
+        return f"candidates {tl['candidates']}"
 
-    @step("S1 card: the stimulation, saturation and flat stretches are counted; the aids made the saturation and flat ones appear")
+    @step("step ② found what is in the records: the saturation and the flat stretch, the stimulation (not a fault); the contact saturated for more than the limit is listed")
     def _():
         got = {m["key"]: m for m in seeg.marksSummary}
         assert "stim" in got and "saturation" in got and "flat" in got, got
-        assert got["stim"]["contacts"] >= 2 and got["flat"]["contacts"] >= 1
-        assert ui.has("marks_stim") and "段" in ui.prop("marks_stim", "text")
-        assert seeg.marksNeedAids is False
+        tl = sp.session.assessment()["timeline"]
+        rows = {r["name"]: r for r in tl["contacts"]}
+        # B'3 is saturated 8 s in each record: 16 of 240 s = 6.7 % hard faults, over the 5 % limit; H'2's 5 s flat (2 %) is a stretch only
+        assert tl["candidates"] == ["B'3"] and abs(rows["B'3"]["hard_share"] - 16 / 240) < 0.005, (tl["candidates"], rows["B'3"])
+        assert not rows["H'2"]["candidate"] and rows["H'2"]["hard_s"] > 0
+        assert rows["A'2"]["share"] < 0.05  # (saturated during the stimulation only: not its fault)
 
-    @step("the presets: causal at the start; 'non-causal' changes the filters and says so; a hand-made change leaves both; 'causal' brings the defaults back")
+    @step("step ③: the contact over the threshold is listed and ticked; unticking keeps it; the table's button adds one; confirming needs the name (the box flashes); then it is removed in every record; a record's own exception")
     def _():
-        assert seeg.params["preset"] == "causal" and seeg.params["causalOverall"] is True
-        assert "整体因果" in ui.prop("causalOverall", "text") and ui.prop("preset_causal", "checked") is True
-        base = (seeg.params["mainFilter"], seeg.params["hfoFilter"], seeg.params["lowpass"])
+        ui.click("step_s_contacts")
+        assert sp.selected == "s_contacts" and ui.has("cand_B'3") and ui.prop("cand_B'3", "checked") is True
+        ui.click("cand_B'3")
+        assert "B'3" not in sp.proposed and ui.prop("cand_B'3", "checked") is False
+        ui.click("cand_B'3")
+        assert "B'3" in sp.proposed
+        seeg.setSort("name")
+        pump(app, 50)
+        ui.click(ui.find("contactCheck_B'4"))
+        ui.click("removeButton")
+        assert "B'4" in sp.proposed and ui.has("cand_B'4") and "列入" in seeg.message
+        assert next(r for r in seeg.contacts if r["name"] == "B'4")["proposed"] and not next(r for r in seeg.contacts if r["name"] == "B'4")["removed"]
+        ui.click("confirmStepButton")
+        assert "操作者" in sp.message and sp.session.removed_in(first) == [], sp.message
+        assert ui.item("globalOperator").property("activeFocus") is True, "the name field did not take the focus"
+        ui.type("Dr Test")
+        assert sp.operatorName == "Dr Test" and seeg.operatorName == "Dr Test"
+        ui.click("step_s_contacts")
+        ui.click("confirmStepButton")
+        assert sp.session.removed_in(ids[0]) == ["B'3", "B'4"] and sp.session.removed_in(ids[1]) == ["B'3", "B'4"], sp.message
+        assert next(r for r in seeg.contacts if r["name"] == "B'3")["removed"]
+        ui.click("step_s_contacts")
+        seeg.setFocus("B'4")
+        pump(app, 100)
+        assert ui.visible_on_screen(ui.item("exceptionsRow"))
+        ui.click(f"exKeep_{ids[1]}")  # the second record keeps B'4
+        assert any(e["record"] == ids[1] and e["contact"] == "B'4" and e["action"] == "keep" for e in sp.exceptions)
+        assert sp.cards[2]["confirmed"] is False  # (changed since the confirmation: to be confirmed again)
+        ui.click("confirmStepButton")
+        assert sp.session.removed_in(ids[1]) == ["B'3"] and sp.session.removed_in(ids[0]) == ["B'3", "B'4"]
+        ui.click("step_s_contacts")
+        ui.click(f"exKeep_{ids[1]}")
+        ui.click(ui.find("contactCheck_B'4"))
+        ui.click("restoreButton")
+        ui.click("confirmStepButton")
+        assert sp.session.removed_in(ids[0]) == ["B'3"] and sp.session.removed_in(ids[1]) == ["B'3"], sp.message
+        ui.shot("03b_step3")
+
+    @step("step ①: the stimulation's reach and handling are chosen from lists that say what is causal")
+    def _():
+        ui.click("step_s_stim")
+        labels_ = next(p for p in sp.cards[0]["key"] if p["key"] == "stim.handling")["choiceLabels"]
+        assert any("（因果）" in t for t in labels_) and any("（非因果）" in t for t in labels_) and any("范围事后定" in t for t in labels_), labels_
+        ui.choose("param_stim.handling", "置零")
+        assert sp.session.cfg["stim"]["handling"] == "zero", sp.session.cfg["stim"]
+        ui.choose("param_stim.scope", "同轴")
+        assert sp.session.cfg["stim"]["scope"] == "near2"
+        ui.choose("param_stim.handling", "只标出")
+        ui.choose("param_stim.scope", "被刺激")
+        assert sp.session.cfg["stim"] == dict(sp.session.cfg["stim"], handling="keep", scope="marked")
+
+    @step("step ④: four methods for short stretches, each with what it means for causality; the default is 'marked, out of the reference'")
+    def _():
+        ui.click("step_s_stretch")
+        p = next(p for p in sp.cards[3]["key"] if p["key"] == "stretch.handling")
+        assert p["choices"] == ["exclude", "neighbours", "zero", "keep"] and p["value"] == "exclude" and p["choiceLabels"][0].startswith("标出·不进参考"), p
+        ui.choose("param_stretch.handling", "同轴邻点")
+        assert sp.session.cfg["stretch"]["handling"] == "neighbours"
+        ui.choose("param_stretch.handling", "标出·不进参考")
+        assert sp.session.cfg["stretch"]["handling"] == "exclude" and ui.visible_on_screen(ui.item("checkMarks"))
+
+    @step("a preview: the viewer shows the step against the one before it; the steps not reached yet are locked in the viewer")
+    def _():
+        ui.click("step_s_stretch")
+        ui.click("previewButton")
+        sp_idle()
+        assert sp.workActive and set(sp.lockedStages) == {"S5", "S6"}, sp.lockedStages  # (⑤ ⑥ come after ④; ⑦ ⑧ are results: never locked)
+        assert set(backend.lockedStages) == {"S5", "S6"} and backend.paneKeys == ["S3", "S4"], (backend.lockedStages, backend.paneKeys)
+        ui.click("step_s_lp")
+        ui.click("previewButton")
+        sp_idle()
+        assert backend.paneKeys == ["S5", "S6"] and not backend.lockedStages, (backend.paneKeys, backend.lockedStages)
+        w = backend.vm.sources["S6"].window(30.0, 32.0)
+        assert w.shape[1] == 1000 and np.isfinite(w[backend.vm.sources["S6"].names.index("A'1")]).all()
+
+    @step("run up to a step (⑥): every record's stage is stored; the viewer draws it over the whole timeline at once")
+    def _():
+        ui.click("step_s_lp")
+        assert ui.prop("runStepButton", "text") == "运行到此步"
+        ui.click("runStepButton")
+        sp_idle()
+        c = next(c for c in sp.cards if c["name"] == "s_lp")
+        assert c["ranState"] == "ran" and "2/2" in c["ranText"], c["ranText"]
+        src = backend.vm.sources["S6"]
+        assert src.pyramid_for(0.0, backend.vm.duration)
+        lo, hi = src.envelope(0.0, backend.vm.duration, 300)
+        assert np.isfinite(lo).any()
+
+    @step("the presets in the parameters menu: 'non-causal' switches the filters and the header says so; 'causal' brings the defaults back")
+    def _():
+        assert sp.preset == "causal"
+        ui.click("seegParamsButton")
+        pump(app, 150)
         ui.click("preset_retro")
-        assert seeg.params["preset"] == "retro" and seeg.params["mainFilter"] == "fir" and seeg.params["hfoFilter"] == "fir", seeg.params
-        assert ui.prop("preset_retro", "checked") is True and ui.prop("preset_causal", "checked") is False
-        assert "含非因果" in ui.prop("causalOverall", "text") and "回顾" in ui.prop("presetText", "text")
-        assert [it["kind"] for it in seeg.causalityItems if it["part"] == "主频带滤波"] == ["noncausal"]
-        assert ui.has("causal_0") and "线性相位 FIR" in ui.prop("causal_0", "text")
-        ui.click("mainIirZp")  # one change by hand: neither preset any more
-        assert seeg.params["preset"] == "" and ui.prop("preset_retro", "checked") is False and "不是任何一套预设" in ui.prop("presetText", "text")
+        assert sp.preset == "retro" and sp.session.cfg["filter"]["main_filter"] == "fir" and sp.session.cfg["hfo"]["filter"] == "fir", sp.session.cfg["filter"]
+        assert "非因果" in ui.prop("seegStateText", "text") and "“非因果”这套" in ui.prop("seegStateText", "text")
+        c = next(c for c in sp.cards if c["name"] == "s_lp")
+        assert c["ranState"] == "stale"  # (the stored stage is for the other filter)
+        ui.click("seegParamsButton")
+        pump(app, 150)
         ui.click("preset_causal")
-        assert (seeg.params["mainFilter"], seeg.params["hfoFilter"], seeg.params["lowpass"]) == base and seeg.params["preset"] == "causal"
-        assert "已换成“因果”预设" in seeg.message
+        assert sp.preset == "causal" and sp.session.cfg["filter"]["main_filter"] == "iir"
 
-    @step("S2 card: five methods for each kind, the reach row appears with any method, the sentence says what will happen, the causality list follows")
+    @step("a value outside the step's rules is refused on the step's own row with the reason")
     def _():
-        assert not ui.visible_on_screen(ui.item("scopeNear")) or ui.item("scopeNear").parentItem().property("visible") is False
-        txt0 = ui.prop("handlingText", "text")
-        assert "不改信号" in txt0, txt0
-        for m in ("keep", "zero", "hold", "neighbours", "linear"):
-            assert ui.has(f"stim_{m}") and ui.has(f"bad_{m}"), m
-        ui.click("stim_zero")
-        assert seeg.params["stimHandling"] == "zero" and ui.visible_on_screen(ui.item("scopeNear"))
-        assert "置零" in ui.prop("handlingText", "text") and ui.prop("stim_zero", "checked") is True and ui.prop("stim_keep", "checked") is False
-        kinds = {it["part"]: it["kind"] for it in seeg.causalityItems}
-        assert kinds["电刺激段：置零"] == "range" and "含非因果" in ui.prop("causalOverall", "text")
-        ui.click("stim_hold")
-        ui.click("stim_neighbours")
-        assert seeg.params["stimHandling"] == "neighbours" and "邻点插值" in ui.prop("handlingText", "text")
-        ui.click("stim_linear")
-        assert seeg.params["stimHandling"] == "linear" and {it["part"]: it["kind"] for it in seeg.causalityItems}["电刺激段：线性插值"] == "noncausal"
-        ui.click("scopeNear")
-        assert seeg.params["stimScope"] == "near2"
-        ui.click("bad_hold")
-        assert seeg.params["badHandling"] == "hold"
-        ui.click("bad_linear")
-        assert seeg.params["badHandling"] == "linear"
-        txt = ui.prop("handlingText", "text")
-        assert "线性插值" in txt and "段" in txt, txt
-        ui.click("stim_keep")
-        assert seeg.params["stimHandling"] == "keep" and not ui.visible_on_screen(ui.item("scopeNear"))
-        ui.click("stim_linear")
-        ui.click("scopeMarked")
-        assert seeg.params["stimScope"] == "marked"
-        return txt
+        ui.click("step_s_lp")
+        ui.click("param_filter.lowpass_hz")
+        QTest.keyClick(ui.view, "a", Qt.KeyboardModifier.ControlModifier)
+        ui.type("300")
+        ui.key(Qt.Key.Key_Return)
+        c = next(c for c in sp.cards if c["name"] == "s_lp")
+        assert any(i["level"] == "error" and "一半" in i["text"] for i in c["issues"]), c["issues"]
+        ui.click("param_filter.lowpass_hz")
+        QTest.keyClick(ui.view, "a", Qt.KeyboardModifier.ControlModifier)
+        ui.type("120")
+        ui.key(Qt.Key.Key_Return)
+        assert sp.session.cfg["filter"]["lowpass_hz"] == 120.0 and not any(i["level"] == "error" for i in next(c for c in sp.cards if c["name"] == "s_lp")["issues"])
 
-    @step("the main band's filter chips: causal IIR, zero-phase IIR and FIR carry their tag; an impossible combination is refused with the reason")
+    @step("step ⑦: the reference from the list; tick two contacts, 'add this pair' goes into the patient's table; reset")
     def _():
-        assert "非因果" in ui.prop("mainFir", "text") and "非因果" in ui.prop("mainIirZp", "text") and ui.prop("mainIir", "text").endswith("因果") and "非因果" not in ui.prop("mainIir", "text")
-        ui.click("mainFir")
-        assert seeg.params["mainFilter"] == "fir" and "FIR（非因果）" in ui.prop("mainFilterText", "text")
-        ui.item("lpField").setProperty("text", "240")
-        seeg.setParam("lowpass", 240.0)
-        assert "折叠" in seeg.message and seeg.params["lowpass"] == 120.0, (seeg.message, seeg.params["lowpass"])
-        ui.click("mainIirZp")
-        assert seeg.params["mainFilter"] == "iir_zp" and "零相位" in ui.prop("mainFilterText", "text")
-        ui.click("mainIir")
-        assert seeg.params["mainFilter"] == "iir" and "只用过去" in ui.prop("mainFilterText", "text")
-        ui.click("mainFir")
+        ui.click("step_s_ref")
+        assert ui.visible_on_screen(ui.item("pairButton"))
+        ui.choose("param_reference.kind", "平均")
+        assert sp.session.cfg["reference"]["kind"] == "average" and ui.has("param_reference.scope")
+        ui.choose("param_reference.kind", "双极")
+        assert "A'1-A'2" in seeg.montageRows
+        ui.click(ui.find("refCheck_A'1"))
+        ui.click(ui.find("refCheck_A'3"))
+        assert seeg.selected == ["A'1", "A'3"], seeg.selected
+        ui.click("pairButton")
+        assert "A'1-A'3" in seeg.montageRows and sp.session.cfg["reference"]["pairs"] is not None, seeg.montageRows[:6]
+        ui.click("resetMontage")
+        assert sp.session.cfg["reference"]["pairs"] is None and "A'1-A'3" not in seeg.montageRows
 
-    @step("the Laplacian reference: the chip gives a row per inner contact; the manual buttons say it cannot be edited")
+    @step("step ⑧: the HFO band is switched on from its box in the step strip; the fast ripple band chosen")
     def _():
-        ui.click("refLaplacian")
-        assert seeg.params["montageKind"] == "laplacian" and len(seeg.montageRows) == 9 and "A'1" not in seeg.montageRows and "A'2" in seeg.montageRows, seeg.montageRows
-        assert any("A'1" in d for d in seeg.montageDropped)
-        assert "Laplacian" in seeg.params["montageLabel"]
-        ui.click("refBipolar")
-        assert seeg.params["montageKind"] == "bipolar"
+        assert not next(c for c in sp.cards if c["name"] == "s_hfo")["enabled"]
+        ui.click("include_s_hfo")
+        assert sp.session.cfg["hfo"]["enabled"] is True
+        ui.click("step_s_hfo")
+        ui.choose("param_hfo.preset", "快涟波")
+        assert sp.session.cfg["hfo"]["preset"] == "fast_ripple"
 
-    @step("processing with linear interpolation + FIR runs from the button; the result is fresh, says what was done and that it is not causal")
+    @step("the whole run from the header: every record with the confirmed removal and the stretches out of the reference; the viewer has ⑦ and ⑧")
     def _():
-        seeg.setParam("outFs", 250.0)
-        seeg.setParam("lowpass", 90.0)
-        ui.click("runButton")
-        assert wait(app, lambda: seeg.busy == "", 180), seeg.message
-        pump(app, 200)
-        assert seeg.resultName == "最新" and "失败" not in seeg.message, seeg.message
+        ui.click("seegRunAll")
+        sp_idle(300)
+        assert sp.state == "fresh" and "失败" not in sp.message, sp.message
         info = seeg.session.result_info()
-        assert info["main"]["causal"] is False and info["handling"]["stretches"] >= 3 and info["handling"]["stim"] == "linear" and info["causal_overall"] is False
-        assert "含非因果部分" in seeg.resultSummary and info["causality"]["items"][0]["kind"] == "noncausal"
-        ui.shot("04_prep_after_run")
+        assert "B'3" in info["left_out"] and info["handling"]["bad"] == "exclude" and info["handling"]["stretches"] > 0 and info["hfo"]["passband"] == [250.0, 490.0], info["handling"]
+        ui.item("pages").setProperty("currentIndex", 2)
+        pump(app, 200)
+        assert wait(app, lambda: not parts["timeline"].busy, 120)
+        keys = [x["key"] for x in backend.steps]
+        assert keys == ["S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8"], keys
+        assert ui.prop("stageA_S7", "text") == "S7 ⑦参考" and ui.prop("stageA_S8", "text") == "S8 ⑧HFO"
+        ui.click("stageA_S8")
+        assert backend.paneKeys[0] == "S8"
+        ui.click("stageA_S0")
+        ui.shot("04_after_run")
         return seeg.resultSummary
 
-    @step("'to the waveform': the window goes to the viewer, the marks tab is open and lists the marks")
+    @step("'to the waveform' from step ④: the window goes to the viewer, the marks tab is open and lists the stretches")
     def _():
-        assert wait(app, lambda: not parts["timeline"].busy, 120)
+        ui.item("pages").setProperty("currentIndex", 1)
+        pump(app, 100)
+        ui.click("step_s_stretch")
         ui.click("checkMarks")
         pump(app, 300)
         assert ui.prop("pages", "currentIndex") == 2
         assert wait(app, lambda: not parts["timeline"].busy, 120)
-        assert ui.visible_on_screen(ui.item("badTab")), "the marks tab is not shown"
-        assert ui.prop("badTabButton", "text") == "标出"
-        n = len(backend.badGroups)
-        assert n >= 3, backend.badGroups
-        txt = ui.prop("badCount", "text")
-        assert txt.startswith("标出的段 ") and "触点" in txt, txt
+        assert ui.visible_on_screen(ui.item("badTab")) and ui.prop("badTabButton", "text") == "标出"
         reasons = " ".join(g["reason"] for g in backend.badGroups)
         assert "电刺激" in reasons and ("饱和" in reasons or "平直" in reasons), reasons
         ui.shot("05_viewer_marks")
-        return f"{n} spans: {reasons[:80]}"
-
-    @step("the stages are S0 raw, S1 marks, S2 processed, S3 only with HFO")
-    def _():
-        keys = [s["key"] for s in backend.steps]
-        assert keys[:3] == ["S0", "S1", "S2"], keys
+        return f"{len(backend.badGroups)} spans"
 
     @step("'not a bad stretch' on a span needs the name (it is there), is saved per record, and makes the result stale (it is handled)")
     def _():
@@ -565,25 +653,12 @@ def main(argv: list[str]) -> int:
     def _():
         ui.item("pages").setProperty("currentIndex", 1)
         pump(app, 100)
+        ui.click("step_s_assess")
         lay = seeg.wallLayout
         for r, row in enumerate(lay["rows"]):
             for c, name in enumerate(row["names"]):
                 lab = ui.item(f"wallLabel_{name}")
                 assert lab.property("x") == c * lay["cw"] + 2 and lab.property("y") == r * lay["ch"] + 2, (name, lab.property("x"), lab.property("y"))
-
-    @step("the viewer's stage buttons are the sEEG stages (S0 raw, S1 marks, S2 main band), and a click on one shows it")
-    def _():
-        ui.item("pages").setProperty("currentIndex", 2)
-        pump(app, 200)
-        assert wait(app, lambda: not parts["timeline"].busy, 120)
-        texts = {k: ui.prop(f"stageA_{k}", "text") for k in ("S0", "S1", "S2")}
-        assert texts == {"S0": "S0 原始", "S1": "S1 标出", "S2": "S2 主频带"}, texts
-        assert not ui.has("stageA_S3")  # no HFO yet
-        ui.click("stageA_S2")
-        assert backend.paneKeys[0] == "S2", backend.paneKeys
-        ui.click("stageA_S0")
-        assert backend.paneKeys[0] == "S0"
-        assert ui.item("badLegend").property("text").startswith("标出的段")
 
     @step("the records page: a click on a row opens that record (the table of the application's window shows it in the viewer)")
     def _():
@@ -598,87 +673,6 @@ def main(argv: list[str]) -> int:
         ui.item("pages").setProperty("currentIndex", 1)
         pump(app, 100)
         assert wait(app, lambda: not parts["timeline"].busy, 120)
-
-    @step("the reference chips and the manual pair: tick two contacts in the table, 'add this pair', the rows follow")
-    def _():
-        seeg.setSort("name")
-        pump(app, 50)
-        ui.click("refAverage")
-        assert seeg.params["montageKind"] == "average" and len(seeg.montageRows) == 15
-        ui.click("scopeGlobal")
-        assert seeg.params["montageScope"] == "global"
-        ui.click("refBipolar")
-        assert seeg.params["montageKind"] == "bipolar" and "A'1-A'2" in seeg.montageRows
-        ui.click(ui.find("contactCheck_A'1"))
-        ui.click(ui.find("contactCheck_A'3"))
-        assert seeg.selected == ["A'1", "A'3"], seeg.selected
-        ui.click("pairButton")
-        assert "A'1-A'3" in seeg.montageRows and seeg.params["montageManual"] is True, seeg.montageRows[:6]
-        ui.click("resetMontage")
-        assert "A'1-A'3" not in seeg.montageRows and seeg.params["montageManual"] is False
-
-    @step("removing from the table: tick, 'remove the ticked contacts', the row is struck out; the reference drops it")
-    def _():
-        ui.click(ui.find("contactCheck_B'4"))
-        assert seeg.selected == ["B'4"]
-        ui.click("removeButton")
-        assert next(r for r in seeg.contacts if r["name"] == "B'4")["removed"]
-        assert "B'3-B'4" not in seeg.montageRows and "B'4-B'5" not in seeg.montageRows
-        ui.click(ui.find("contactCheck_B'4"))
-        ui.click("restoreButton")
-        assert not next(r for r in seeg.contacts if r["name"] == "B'4")["removed"] and "B'3-B'4" in seeg.montageRows
-
-    @step("HFO: switch it on, pick the fast ripple band, process again while the viewer holds the old result: S3 appears")
-    def _():
-        ui.click("hfoOn")
-        assert seeg.params["hfoOn"] is True
-        ui.click("hfo_fast_ripple")
-        assert seeg.params["hfoPreset"] == "fast_ripple"
-        assert "因果" in ui.prop("hfoFilter_fir_causal", "text") and "非因果" in ui.prop("hfoFilter_fir", "text") and "非因果" in ui.prop("hfoFilter_iir_zp", "text")
-        for f in ("fir", "iir", "iir_zp", "fir_causal"):
-            ui.click(f"hfoFilter_{f}")
-            assert seeg.params["hfoFilter"] == f and ui.prop("hfoFilterText", "text").endswith("对照（Bénar 2010）。")
-        ui.click("hfoFilter_iir")
-        seeg.setParam("outFs", 500.0)
-        seeg.setParam("lowpass", 120.0)
-        ui.click("mainIir")
-        ui.click("runButton")
-        assert wait(app, lambda: seeg.busy == "", 240), seeg.message
-        assert seeg.resultName == "最新" and "失败" not in seeg.message, seeg.message
-        assert wait(app, lambda: not parts["timeline"].busy, 120)
-        pump(app, 200)
-        ui.item("pages").setProperty("currentIndex", 2)
-        pump(app, 200)
-        assert ui.prop("stageA_S3", "text") == "S3 HFO", [x["key"] for x in backend.steps]
-        ui.click("stageA_S3")
-        assert backend.paneKeys[0] == "S3"
-        ui.click("stageA_S0")
-        assert seeg.session.result_info()["hfo"]["filter"] == "iir" and seeg.session.result_info()["hfo"]["causal"] is True and "因果 IIR" in seeg.resultSummary
-
-    @step("zero + Laplacian + HFO with a lagging filter from the buttons: the zeroed stretch is exactly 0 in the stored result and the contact is not in the neighbours' rows then")
-    def _():
-        ui.item("pages").setProperty("currentIndex", 1)
-        pump(app, 150)
-        ui.click("refLaplacian")
-        ui.click("stim_zero")
-        ui.click("bad_hold")
-        ui.click("mainIir")
-        ui.click("hfoFilter_fir_causal")
-        ui.click("runButton")
-        assert wait(app, lambda: seeg.busy == "", 240), seeg.message
-        assert seeg.resultName == "最新" and "失败" not in seeg.message, seeg.message
-        info = seeg.session.result_info()
-        assert info["handling"]["by_method"].get("zero", 0) >= 1 and info["montage"].startswith("Laplacian") and info["hfo"]["lag_s"] > 0.05
-        fs = info["main"]["fs"]
-        main = np.load(seeg.session.result_dir / "main.npy", mmap_mode="r")
-        row = info["rows"].index("A'2")  # the contact that was stimulated and saturated at 21-24 s of the first record
-        assert np.all(np.asarray(main[row, int(21.5 * fs):int(23.5 * fs)]) == 0.0), "not zero"
-        row3 = info["rows"].index("A'3")  # its neighbour's row needs A'2 (Laplacian) and is zero there too
-        assert np.all(np.asarray(main[row3, int(21.5 * fs):int(23.5 * fs)]) == 0.0)
-        assert np.abs(np.asarray(main[row, int(5 * fs):int(15 * fs)])).max() > 1  # and not zero elsewhere
-        del main
-        ui.shot("04b_zero_laplacian")
-        return seeg.resultSummary
 
     @step("the export page: type the folder, choose EDF+, click export: the files are there and say what was done")
     def _():
@@ -698,9 +692,10 @@ def main(argv: list[str]) -> int:
         names = sorted(p.name for p in out.glob("*"))
         assert f"{ids[0]}.edf" in names and f"{ids[0]}_hfo.edf" in names and f"{ids[0]}_masks.tsv" in names and "export.json" in names, names
         masks = (out / f"{ids[0]}_masks.tsv").read_text(encoding="utf-8").splitlines()
-        assert masks[0].split("\t")[-1] == "treatment" and any(l.endswith("\tzero") for l in masks[1:]), masks[:4]
+        assert masks[0].split("\t")[-1] == "treatment" and any(l.endswith("\tkept, out of reference") for l in masks[1:]), masks[:4]
         j = json.loads((out / "export.json").read_text(encoding="utf-8"))
-        assert j["records"][0]["handling"]["stim"] == "zero" and j["records"][0]["causal"]["overall"] is False and j["records"][0]["causality"]["items"]
+        r0 = next(r for r in j["records"] if r["id"] == ids[0])
+        assert "B'3" in r0["contacts_removed"] and r0["handling"]["bad"] == "exclude" and r0["causality"]["items"]
 
     @step("the export page and the records page still show after all this (no errors)")
     def _():
@@ -754,10 +749,10 @@ def main(argv: list[str]) -> int:
         assert wait(app, lambda: not parts["timeline"].busy, 120)
         assert shell.branch == "eeg" and not backend.seegMode and "Fp1" in backend.vm.names
         assert ui.visible_on_screen(ui.item("globalOperator"))
-        assert not ui.visible_on_screen(ui.item("qualityButton")) if ui.has("qualityButton") else True  # (the sEEG page is not the one showing)
+        assert not ui.visible_on_screen(ui.item("seegWorkbench"))  # (the sEEG page is not the one showing)
         ui.click("branch_seeg")
         assert wait(app, lambda: not parts["timeline"].busy, 120)
-        assert shell.branch == "seeg" and backend.seegMode and backend.vm.names[0] == "A'1" and ui.visible_on_screen(ui.item("qualityButton"))
+        assert shell.branch == "seeg" and backend.seegMode and backend.vm.names[0] == "A'1" and ui.visible_on_screen(ui.item("seegWorkbench"))
         ui.item("pages").setProperty("currentIndex", 2)
         pump(app, 200)
         assert ui.prop("badTabButton", "text") == "标出"

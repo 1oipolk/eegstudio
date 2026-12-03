@@ -268,4 +268,5 @@ def stretch_marks(it: RecordAssessment, removed: list[str]) -> list[dict]:
 
 def key(items_keys: list[str], cfg: dict) -> str:
     """What the timeline's assessment depends on: the records' aids and the thresholds of steps ① and ②."""
-    return hashlib.sha1(json.dumps([ASSESS_VERSION, items_keys, cfg["stim"], cfg["quality"]], sort_keys=True, default=str).encode()).hexdigest()[:16]
+    st = {k: cfg["stim"][k] for k in ("margin_before_s", "margin_after_s", "open_s")}  # (how the stimulation is handled does not change what is assessed: only its windows)
+    return hashlib.sha1(json.dumps([ASSESS_VERSION, items_keys, st, cfg["quality"]], sort_keys=True, default=str).encode()).hexdigest()[:16]

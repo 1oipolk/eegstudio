@@ -87,25 +87,29 @@ def test_labels_per_record_and_no_detector(parts):
 
 
 def test_removing_a_contact_and_processing_lets_go_of_the_old_result_and_shows_the_new_one(parts):
-    seeg = parts["seeg"]
-    seeg.setParam("outFs", 250.0)
-    seeg.setParam("lowpass", 100.0)
-    seeg.run()
-    assert wait(lambda: seeg.busy == "") and seeg.resultName == "最新", seeg.message
+    """Through the step page (``seegPrep``): the table of the patient, the assessment (step ②), a contact listed and confirmed for removal (step ③), the run; the viewer
+    lets go of the old result before the run and shows the new one after it."""
+    seeg, sp = parts["seeg"], parts["seeg_prep"]
+    sp.operatorName = "tester"
+    assert sp.setParam("filter.out_fs", 250) == "" and sp.setParam("filter.lowpass_hz", 100) == ""
+    sp.run()
+    assert wait(lambda: not sp.running, 120) and sp.state == "fresh", sp.message
     vm = timeline_ready(parts)
-    assert "S2" in vm.sources and vm.sources["S2"].reference == "bipolar"
-    # a second run replaces the result files that the viewer maps: the viewer lets go first (aboutToProcess -> raw state), then shows the new result
+    assert "S7" in vm.sources and vm.sources["S7"].reference == "bipolar" and "预览" not in vm.sources["S7"].label
     del vm  # (this test's own hold on the old state: the application's viewer lets go by itself)
     import gc
     gc.collect()
+    sp.runStep("s_assess")
+    assert wait(lambda: not sp.running, 120) and sp.session.assessment() is not None, sp.message
     seeg.toggleSelect("A'1")
-    seeg.removeSelected()
-    seeg.run()
-    assert wait(lambda: seeg.busy == ""), seeg.message
-    assert seeg.resultName == "最新" and "已去掉 1 个触点" in seeg.resultSummary and "失败" not in seeg.message, seeg.message
+    seeg.removeSelected()  # (on step ③'s list: in force when the step is confirmed)
+    assert "A'1" in sp.proposed and sp.session.removed_in("R1") == []
+    assert sp.confirmStep("s_contacts") and sp.session.removed_in("R1") == ["A'1"]
+    sp.run()
+    assert wait(lambda: not sp.running, 120) and sp.state == "fresh" and "失败" not in sp.message, sp.message
     assert wait(lambda: not parts["timeline"].busy)
     vm2 = parts["backend"].vm
-    assert "S2" in vm2.sources and "A'1-A'2" not in vm2.sources["S2"].names and "A'2-A'3" in vm2.sources["S2"].names
+    assert "S7" in vm2.sources and "A'1-A'2" not in vm2.sources["S7"].names and "A'2-A'3" in vm2.sources["S7"].names
     # another record of the patient: the viewer goes to it on the same timeline
     seeg.open("R2")
     assert wait(lambda: not parts["timeline"].busy)

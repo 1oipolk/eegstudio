@@ -2,9 +2,10 @@
 
 The viewer, the analysis page, the labelling backend and the timeline are ONE set in the application (``PLAN_SEEG.md``: one window, EEG and sEEG side by side); a branch is what
 they show. ``SeegBinding`` knows how to show the sEEG branch in them: the state of the open recording alone (raw signal, S1 marks), the state of all of a patient's recordings on one
-timeline (stages S0 raw / S1 marks / S2 main band / S3 HFO), the label set of each recording, the person's decisions on the marks (saved per recording), and what to do when a
-recording is opened, a result is about to be replaced (the viewer must let go of the mapped files first, on Windows) or a result is ready. While the binding is not ``active``
-(the window shows the other branch) none of these touch the viewer.
+timeline (one stage per step of the step page, ``seeg/working.py``: S0 raw ... S7 main band, S8 HFO), the label set of each recording, the person's decisions on the marks
+(saved per recording), and what to do when a recording is opened, a result is about to be replaced (the viewer must let go of the mapped files first, on Windows), a result is
+ready, or the step page asks to look at a step (preview, run up to it: the step against the one before). While the binding is not ``active`` (the window shows the other
+branch) none of these touch the viewer.
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ from ..seeg.labels import make_store
 from ..seeg.record import SeegRecord, list_records
 from ..seeg.session import SeegSession
 from ..seeg.viewer_state import build_record_state, build_timeline_state
+from ..seeg.working import build_working_state
 from ..viewer_core.timeline import Timeline
 
 PLACEHOLDER = "__none__"
@@ -47,6 +49,7 @@ class SeegBinding:
         self.placeholder = make_placeholder(self.work_dir)
         self.active = True
         self.jump: str | None = None
+        self.compare: str | None = None  # the step to compare with the one before when the next timeline is shown
         self.bound: tuple | None = None
         self._connected = False
 
@@ -60,9 +63,23 @@ class SeegBinding:
     def analysis_cache(self) -> Path:
         return self.work_dir / "seeg" / "_analysis_cache"
 
-    def single_state(self):
+    @property
+    def group(self):
+        """The patient's session of the step page, when the open record is in it."""
+        prep = getattr(self.seeg, "prep", None)
+        g = getattr(prep, "session", None) if prep is not None else None
+        rec, _ = self.current()
+        return g if g is not None and rec.id in getattr(g, "sessions", {}) else None
+
+    def single_state(self, results: bool = True):
         rec, ses = self.current()
-        return build_record_state(rec, ses)
+        g = self.group
+        if g is not None:
+            res = build_working_state(g, only=[rec.id], results=results)
+            vm = res["vm"]
+            vm.seeg_base_masks = res["base_masks"]
+            return vm, res["steps"]
+        return build_record_state(rec, ses, results=results)
 
     def show_single(self) -> None:
         """The open recording alone (raw signal + marks + the stored result): shown at once, while the timeline of the patient is being built."""
@@ -96,6 +113,9 @@ class SeegBinding:
         return out
 
     def build_timeline(self, progress, cancelled):
+        g = self.group
+        if g is not None:
+            return build_working_state(g, cache_dir=self.work_dir / "seeg" / "_timeline_cache", progress=progress)
         entries = self.patient_entries()
         if not entries:
             raise ValueError("没有 sEEG 记录可显示")
@@ -132,11 +152,17 @@ class SeegBinding:
         self.viewer.set_scope("timeline")
         self.analysis.cache_dir = self.analysis_cache
         self.analysis.rebind()
-        entries = {r.id: (r, SeegSession(r, self.work_dir / "seeg" / r.id, self.seeg.operator)) for r, _ in self.patient_entries()}
+        g = self.group
+        entries = ({rid: (s.record, s) for rid, s in g.sessions.items()} if g is not None
+                   else {r.id: (r, SeegSession(r, self.work_dir / "seeg" / r.id, self.seeg.operator)) for r, _ in self.patient_entries()})
         self.bind_labels(res["timeline"], entries)
         rid, self.jump = self.jump, None
         if rid:
             self.jump_to_record(rid)
+        key, self.compare = self.compare, None
+        if key and key in self.viewer.vm.sources:  # the step page asked to look at this step: against the one before it
+            self.viewer.compareWithPrevious(key)
+        self.apply_locks()
 
     # ------------------------------------------------------------------ events of the sEEG backend
     def on_opened(self, rid: str) -> None:
@@ -157,7 +183,7 @@ class SeegBinding:
         self.timeline.invalidate()
         rec, _ = self.current()
         ses = self.seeg.session
-        vm2, steps2 = build_record_state(rec, ses, ses.cache_dir if ses else None, results=False)
+        vm2, steps2 = self.single_state(results=False)
         vm2.inherit_view(self.viewer.vm)
         self.viewer.rebind(vm2, steps2, ses.overrides() if ses else [], ses.save_overrides if ses else (lambda o: None), getattr(vm2, "seeg_base_masks", None))
         self.viewer.set_scope("record")
@@ -178,7 +204,28 @@ class SeegBinding:
         self.seeg.recordOpened.connect(self.on_opened)
         self.seeg.aboutToProcess.connect(self.release_result)
         self.seeg.resultReady.connect(self.after_result)
+        prep = getattr(self.seeg, "prep", None)
+        if prep is not None:  # the step page: a preview / a run up to a step, a run, the locks of the steps not reached yet
+            prep.workingReady.connect(self.on_working)
+            prep.aboutToRun.connect(self.release_result)
+            prep.resultReady.connect(self.after_result)
+            prep.changed.connect(self.apply_locks)
         self.viewer.overridesChanged.connect(lambda: self.seeg.marksEdited() if self.active else None)  # a mark dismissed / added in the viewer: a result that treats it is stale
+
+    def on_working(self, key: str, enter: bool) -> None:
+        """The step page: show the timeline with the current parameters; ``enter``: the step ``key`` against the one before it."""
+        if not self.active:
+            return
+        self.compare = key if enter else None
+        self.bound = None
+        self.timeline.invalidate()
+        self.timeline.refresh()
+
+    def apply_locks(self) -> None:
+        if not self.active:
+            return
+        prep = getattr(self.seeg, "prep", None)
+        self.viewer.set_locked(list(prep.lockedStages) if prep is not None and prep.workActive else [])
 
     # ------------------------------------------------------------------ the branch comes and goes
     def activate(self) -> None:

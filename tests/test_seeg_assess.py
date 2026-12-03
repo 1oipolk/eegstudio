@@ -113,6 +113,11 @@ def test_thresholds_change_the_answer_at_once_and_the_key_follows_them(timeline)
     loose["quality"]["jump_z"] = 20.0
     assert sum(base.bad_s(c) for c in NAMES) >= sum(asx.assess_record(r1, q1, loose).bad_s(c) for c in NAMES)
     assert asx.key(["a"], cfg) != asx.key(["a"], loose) and asx.key(["a"], cfg) != asx.key(["b"], cfg) and asx.key(["a"], cfg) == asx.key(["a"], sc.defaults())
+    other = sc.defaults()
+    other["stim"].update(handling="linear", scope="all")  # how stimulation is handled does not change what is assessed; its windows do
+    assert asx.key(["a"], other) == asx.key(["a"], cfg)
+    other["stim"]["margin_after_s"] = 8.0
+    assert asx.key(["a"], other) != asx.key(["a"], cfg)
     again = asx.RecordAssessment.from_json(base.to_json())
     assert again.spans == base.spans and again.bad_s("A'3") == base.bad_s("A'3")
 

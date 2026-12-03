@@ -27,10 +27,11 @@ Rectangle {
                 Connections { target: backend; function onOperatorNeeded() { operatorBox.needed() } }
                 Connections { target: prep; function onOperatorNeeded() { operatorBox.needed() } }
                 Connections { target: seeg; function onOperatorNeeded() { operatorBox.needed() } }
+                Connections { target: seegPrep; function onOperatorNeeded() { operatorBox.needed() } }
                 Row { anchors.verticalCenter: parent.verticalCenter; x: 8; spacing: 6
                     Text { text: "操作者"; font.pixelSize: 12; color: "white"; anchors.verticalCenter: parent.verticalCenter }
                     TextField { id: operatorField; objectName: "globalOperator"; width: 190; height: 24; font.pixelSize: 12; topPadding: 2; bottomPadding: 2; placeholderText: "姓名（决定会被记录）"
-                        onTextEdited: prep.operatorName = text } } }
+                        onTextEdited: { prep.operatorName = text; seegPrep.operatorName = text } } } }
         }
         // which branch the pages ② ③ ④ show for the open recording (a branch the recording does not have, or that the person left out, is greyed out with the reason)
         Rectangle { objectName: "branchBar"; Layout.fillWidth: true; Layout.preferredHeight: visible ? 34 : 0; visible: pages.currentIndex > 0; color: "#e1e8ee"

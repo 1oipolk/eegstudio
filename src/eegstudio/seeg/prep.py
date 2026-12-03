@@ -127,6 +127,7 @@ class SeegGroupSession:
             s.marks_provider = self._marks_for
             s.handling_options = dict(pad_s=float(self.cfg["stretch"]["ref_pad_s"]), merge_gap_s=float(self.cfg["stretch"]["merge_gap_s"]))
             s.operator = self.operator
+            s.group = self
 
     def _changed_table(self) -> None:
         self._save_cfg()
@@ -485,3 +486,22 @@ class SeegGroupSession:
 
     def confirm(self, item_id: str, by: str) -> None:
         return None
+
+
+# ---------------------------------------------------------------------------------------------------- a record's session as its patient's timeline wires it
+def group_for(work_root: str | Path, records_dir: str | Path, record: SeegRecord, operator: str = "", jobs: int | None = None) -> SeegGroupSession | None:
+    """The patient's session of this record (None when the record does not use the sEEG branch)."""
+    g = SeegGroupSession(work_root, records_dir, record.meta.get("patient_key", ""), operator, jobs=jobs)
+    return g if record.id in g.sessions else None
+
+
+def wired_session(work_root: str | Path, records_dir: str | Path, record: SeegRecord, operator: str = "", group: SeegGroupSession | None = None) -> SeegSession:
+    """The record's session with the marks, aids options and handling of its patient's table (a plain session when the record is in no patient's timeline). ``group``:
+    the patient's session when it is at hand (no second one is made)."""
+    g = group if group is not None and record.id in group.sessions else group_for(work_root, records_dir, record, operator)
+    return g.sessions[record.id] if g is not None else SeegSession(record, Path(work_root) / "seeg" / record.id, operator)
+
+
+def empty_group(work_root: str | Path, records_dir: str | Path, operator: str = "") -> SeegGroupSession:
+    """A session with no record (no sEEG record is open): the step page shows its steps and says that there is nothing to process."""
+    return SeegGroupSession(work_root, records_dir, "\x00none", operator, jobs=1)

@@ -410,6 +410,8 @@ class Shell(QObject):
             self.timeline.set_callbacks(self.parts["build_timeline"], self.parts["apply_timeline"], lambda: self.cur["id"])
         self.binding.work_dir, self.binding.records_dir = p.work_root, p.work_root / "records_seeg"
         self.seeg.rebind(p.work_root / "records_seeg", p.work_root)
+        if "seeg_follow" in self.parts:  # (another folder without an sEEG record opens none: the step page must leave the old one's patient too)
+            self.parts["seeg_follow"]("")
         self._current = self.projects.current or (self.seeg.currentId if self.seeg.hasRecord else "")
         self.refresh()
 
@@ -426,8 +428,41 @@ def attach_seeg(parts: dict, branch: str | None = None) -> Shell:
     project = parts["get_project"]()
     work = project.work_root
     seeg = SeegBackend(work / "records_seeg", work, parts["operator"])
+    # the sEEG branch's step page: the patient of the open sEEG record, one step per page (the same workbench as the EEG branch's)
+    from ..seeg.prep import empty_group, group_for
+    from .seeg_prep_backend import SeegPrepBackend
+
+    def group_of(rec):
+        if rec is None:
+            return empty_group(seeg.work_root, seeg.records_dir, seeg.operator)
+        return group_for(seeg.work_root, seeg.records_dir, rec, seeg.operator) or empty_group(seeg.work_root, seeg.records_dir, seeg.operator)
+
+    sprep = SeegPrepBackend(group_of(seeg.record), parts["operator"])
+    seeg.prep = sprep
+    seeg.rewire()
+
+    def follow(rid: str) -> None:
+        """Another sEEG record is open: the step page follows its patient (the same patient: nothing changes); the record's session is the patient's."""
+        rec = seeg.record
+        g = sprep.session
+        if rec is None or rec.id not in getattr(g, "sessions", {}):
+            sprep.rebind(group_of(rec))
+        seeg.rewire()
+
+    seeg.recordOpened.connect(follow)  # (before the binding's own handler: the viewer is built from the patient's session)
+    parts["seeg_prep"], parts["seeg_follow"] = sprep, follow
     binding = SeegBinding(seeg, parts["backend"], parts["analysis"], parts["labels"], parts["timeline"], work, work / "records_seeg")
     shell = Shell(parts, seeg, binding, branch)
+    sprep.aboutToRun.connect(shell._before_seeg_run)
+
+    def after_step(*_):  # (a step was run on the page: the aids, the wall, the table, the marks of the open record follow)
+        seeg._put_wall()
+        seeg.rewire()
+
+    sprep.workingReady.connect(after_step)
+    sprep.resultReady.connect(after_step)
+    sprep.contactsChanged.connect(seeg.rewire)
+    parts["prep"].operatorChanged.connect(lambda: setattr(sprep, "operatorName", parts["prep"].operatorName))
     from .merged_export_backend import MergedExportBackend
     merged = MergedExportBackend(shell)
     parts["merged"] = merged

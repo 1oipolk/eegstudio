@@ -49,9 +49,18 @@ class AlignedBinding:
         evm, esteps = build_state(record, session.result_dir, cache) if session.has_result() else build_raw_state(record, cache)
         plain = session.stored_qc()
         progress(0.5, "载入 sEEG 一侧")
-        srec = SeegRecord(rec.seeg_dir)
-        ses = SeegSession(srec, self.work_dir / "seeg" / rid, sh.seeg.operator)
-        svm, ssteps = build_record_state(srec, ses)
+        g = getattr(sh.seeg.prep, "session", None) if getattr(sh.seeg, "prep", None) is not None else None
+        if g is not None and rid in getattr(g, "sessions", {}):  # the sEEG side as the step page has it (one stage per step; main band S7, HFO S8)
+            from ..seeg.working import build_working_state
+            ses = g.sessions[rid]
+            srec = ses.record
+            res = build_working_state(g, only=[rid])
+            svm, ssteps = res["vm"], res["steps"]
+            svm.seeg_base_masks = res["base_masks"]
+        else:
+            srec = SeegRecord(rec.seeg_dir)
+            ses = SeegSession(srec, self.work_dir / "seeg" / rid, sh.seeg.operator)
+            svm, ssteps = build_record_state(srec, ses)
         progress(0.8, "对齐")
         if abs(evm.duration - svm.duration) > 1e-6:
             raise ValueError(f"两边的时长不一样（EEG {evm.duration:.3f} s，sEEG {svm.duration:.3f} s）：不是同一个时钟")
@@ -59,7 +68,9 @@ class AlignedBinding:
         sources: dict = {}
         steps: list = []
         e_keys = [k for k in evm.sources if k in ("S0", list(evm.sources)[-1])]
-        s_keys = [k for k in svm.sources if k in ("S0", "S2", "S3")] or list(svm.sources)[:1]
+        main_key = "S7" if "S7" in svm.sources else "S2"  # (the step page's state, or a record's own: S2 main band, S3 HFO)
+        hfo_key = "S8" if "S7" in svm.sources else "S3"
+        s_keys = [k for k in svm.sources if k in ("S0", main_key, hfo_key)] or list(svm.sources)[:1]
         for k in dict.fromkeys(e_keys):
             lab = dict(esteps).get(k, k)
             sources[EEG_P + k] = PrefixedSource(evm.sources[k], EEG_P, EEG_P + k, lab, other_names=s_names)
@@ -68,7 +79,7 @@ class AlignedBinding:
             sources[SEEG_P + k] = PrefixedSource(svm.sources[k], SEEG_P, SEEG_P + k, lab, other_names=e_names)
         steps = [(k, s.label) for k, s in sources.items()]
         pa = EEG_P + (e_keys[-1] if e_keys else "S0")
-        pb = SEEG_P + ("S2" if "S2" in svm.sources else s_keys[-1])
+        pb = SEEG_P + (main_key if main_key in svm.sources else s_keys[-1])
         base_e = annotated(plain.masks) if plain is not None else list(evm.masks_raw)
         masks_base = _prefixed(base_e, EEG_P) + _prefixed(getattr(svm, "seeg_base_masks", svm.masks_raw), SEEG_P)
         eeg_ov, seeg_ov = session.overrides(), ses.overrides()

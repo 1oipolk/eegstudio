@@ -48,7 +48,7 @@ def record_masks(group, rid: str) -> list[dict]:
     confirmed = set(group.removed_in(rid))
     proposed = set(asx.removed_in(rid, group.proposed_removed(), group.cfg, rec.contacts)) - confirmed
     for c in sorted(confirmed):
-        out.append(dict(channel=c, start=0.0, end=rec.duration, status="invalid", reason="removed", source="removed"))
+        out.append(dict(channel=c, start=0.0, end=rec.duration, status="unknown", reason="removed", source="removed"))  # (drawn over the whole record; a decision of step ③, not a stretch to judge in the list)
     for c in sorted(proposed):
         out.append(dict(channel=c, start=0.0, end=rec.duration, status="suspect", reason="proposed", source="assess"))
     st = group.cfg["stim"]
@@ -94,13 +94,15 @@ def record_sources(group, rid: str, cache: Path | None, raw=None) -> dict:
     return out
 
 
-def build_working_state(group, cache_dir: str | Path | None = None, *, raw: dict | None = None, results: bool = True, progress=None) -> dict:
+def build_working_state(group, cache_dir: str | Path | None = None, *, raw: dict | None = None, results: bool = True, progress=None, only: list[str] | None = None) -> dict:
     """The patient's records (those of the group) on one timeline, one stage per step. Returns dict(vm, steps, timeline, records, skipped, raw, base_masks, overrides,
-    save_overrides) like ``viewer_state.build_timeline_state``. ``results=False``: the stored results are not mapped (while a new one is being written)."""
+    save_overrides) like ``viewer_state.build_timeline_state``. ``results=False``: the stored results are not mapped (while a new one is being written); ``only``: these
+    records of the group (the open one alone, shown at once while the timeline is built)."""
     built, skipped = [], []
-    for k, rid in enumerate(group.ids):
+    ids = [r for r in group.ids if only is None or r in only]
+    for k, rid in enumerate(ids):
         if progress:
-            progress(k / max(len(group.ids), 1), f"载入 {rid}（{k + 1}/{len(group.ids)}）")
+            progress(k / max(len(ids), 1), f"载入 {rid}（{k + 1}/{len(ids)}）")
         try:
             s = group.sessions[rid]
             cache = Path(cache_dir) / rid if cache_dir is not None else s.cache_dir

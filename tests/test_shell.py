@@ -222,7 +222,7 @@ def test_the_aligned_view_has_both_branches_of_one_recording_on_one_clock_and_is
     assert be.vm.mode == "split" and be.vm.pane_keys[0].startswith("EEG·") and be.vm.pane_keys[1].startswith("sEEG·")
     assert [c["active"] for c in sh.chips] == [False, False]  # neither branch chip is on while the aligned view is
     # each pane has its own rows (the EEG pane the scalp rows, the sEEG pane the contacts)
-    assert be.vm.display_rows(0)[0] == "EEG·Fp1" and be.vm.display_rows(1)[0] == "sEEG·A'1"
+    assert be.vm.display_rows(0)[0] == "EEG·Fp1" and be.vm.display_rows(1)[0].startswith("sEEG·A'1")  # (the sEEG pane: the main band, computed while there is no result)
     assert be.vm.duration == pytest.approx(60.0)
     # the same moment in both panes: a window of each source at the same time has the same length in seconds
     a, b = be.vm.sources[be.vm.pane_keys[0]], be.vm.sources[be.vm.pane_keys[1]]
@@ -231,7 +231,10 @@ def test_the_aligned_view_has_both_branches_of_one_recording_on_one_clock_and_is
     import numpy as np
     be.vm.jump_to(30.0, span=10.0)
     pk = be.vm.render(700, 500)
-    assert len(pk.panes) == 2 and pk.panes[0].rows[0] == "EEG·Fp1" and pk.panes[1].rows[0] == "sEEG·A'1" and len(pk.panes[0].rows) == 19 and len(pk.panes[1].rows) == 15
+    for key, t0, t1 in pk.needs:  # (a stage computed on demand: the viewer's worker prepares it, then draws)
+        be.vm.sources[key].prepare(t0, t1)
+    pk = be.vm.render(700, 500)
+    assert len(pk.panes) == 2 and pk.panes[0].rows[0] == "EEG·Fp1" and pk.panes[1].rows[0] == "sEEG·A'1-A'2" and len(pk.panes[0].rows) == 19 and len(pk.panes[1].rows) == 12  # (the sEEG pane: the main band's 12 bipolar pairs)
     for pane in pk.panes:
         assert pane.notice == "" and pane.layers and np.isfinite(pane.layers[0]["vertices"]).all() and pane.layers[0]["vertices"].shape[0] == len(pane.rows)
         assert (pane.t0, pane.t1) == (25.0, 35.0)  # the same ten seconds in both
@@ -308,7 +311,7 @@ def test_a_seeg_run_releases_the_aligned_view_first(app):
     assert not sh.aligned and sh.branch == "seeg" and be.seegMode
     assert wait(lambda: seeg.busy == "", 120) and seeg.resultName == "最新" and "失败" not in seeg.message, seeg.message
     settle(app)
-    assert "S2" in [s["key"] for s in be.steps]  # the new result is in the viewer
+    assert "S7" in [s["key"] for s in be.steps]  # the new result is in the viewer (step ⑦: the main band)
     sh.setAligned(True)
     settle(app)
-    assert any(k.endswith("S2") for k in be.vm.sources if k.startswith("sEEG·")), (list(be.vm.sources), app["timeline"].message, sh.message)  # and in the aligned view
+    assert any(k.endswith("S7") for k in be.vm.sources if k.startswith("sEEG·")), (list(be.vm.sources), app["timeline"].message, sh.message)  # and in the aligned view

@@ -11,7 +11,7 @@ from ..viewer_core.viewmodel import LANE_NAMES, LANES, MODES, ViewModel
 FILTER_PRESETS = {"无": {}, "0.5–40 Hz": dict(highpass=0.5, lowpass=40.0), "1–70 Hz": dict(highpass=1.0, lowpass=70.0),
                   "0.5–40 Hz + 50 Hz 陷波": dict(highpass=0.5, lowpass=40.0, notch=50.0, harmonics=True), "仅 50 Hz 陷波": dict(notch=50.0, harmonics=True)}
 MONTAGES = {"原样": "as_recorded", "平均参考": "average", "双极（双香蕉）": "bipolar", "ICA 成分（回顾性）": "ica", "ICA 去除后（回顾性）": "ica_clean"}
-SEEG_SHORT_NAMES = {"S0": "原始", "S1": "标出", "S2": "主频带", "S3": "HFO"}  # (the stages of the sEEG branch: not the EEG branch's S1 = quality masks ... S7)
+SEEG_SHORT_NAMES = {"S0": "原始", "S1": "①刺激", "S2": "②评估", "S3": "③剔除", "S4": "④坏段", "S5": "⑤高通", "S6": "⑥低通", "S7": "⑦参考", "S8": "⑧HFO"}  # (the sEEG steps, seeg/working.py)
 SHORT_NAMES = {"S0": "原始", "S1": "质量掩码", "S2": "修复", "S3": "高通+陷波", "S4": "去伪迹", "S5": "重参考", "S6": "低通+降采样", "S7": "最终"}
 ROW_HEIGHTS = ["自适应", "24", "32", "40", "56", "80", "120"]
 BAD_DISPLAY = {"原样": "as_is", "置零": "zero", "隐藏": "hide"}
@@ -43,7 +43,7 @@ TAB_SCENES = {0: "bad", 1: "move", 2: "analysis", 3: "judge", 4: "move"}  # the 
 TAB_TOOLS = {0: "badbox", 1: "browse", 2: "analysis", 3: "annotate", 4: "browse"}  # the tool when the page's switch is on (or the page has none)
 ARMABLE = {"bad": ("box", "lines"), "judge": ("box", "lines"), "analysis": ("box", "lines")}
 LANE_H = 14  # px of one label lane (the same number as in Viewer.qml)
-REASON_NAMES = {"stim": "电刺激", "removed": "触点已去掉", "flat": "平直", "saturation": "饱和", "nonfinite": "无数据", "recovery_hold": "恢复保持", "manual": "人工标坏", "composite_outlier": "综合离群", "low_std": "幅度过低",
+REASON_NAMES = {"stim": "电刺激", "removed": "触点已剔除", "proposed": "列入剔除（待确认）", "soft": "多项特征离群", "nbcorr": "与邻点不相关", "burst": "短时突发", "common": "全部触点同时", "flat": "平直", "saturation": "饱和", "nonfinite": "无数据", "recovery_hold": "恢复保持", "manual": "人工标坏", "composite_outlier": "综合离群", "low_std": "幅度过低",
                 "line_noise": "工频", "quality_warmup": "预热"}
 DENSE_LABELS = 40  # more labels than this in view: drawn as rectangles in scene-graph items instead of one QML item each (and picked by position)
 

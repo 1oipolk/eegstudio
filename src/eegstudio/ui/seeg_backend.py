@@ -49,7 +49,8 @@ class _TfSignals(QObject):
 
 
 STATE_NAMES = {"none": "没有", "fresh": "最新", "stale": "已过期"}
-REASON_TEXT = {"stim": "电刺激", "saturation": "限幅（饱和）", "flat": "平直", "manual": "人工标出"}
+REASON_TEXT = {"stim": "电刺激", "saturation": "限幅（饱和）", "flat": "平直", "soft": "多项特征离群", "nbcorr": "与邻点不相关", "burst": "短时突发",
+               "common": "全部触点同时", "manual": "人工标出"}
 DETAIL_SPANS = [30, 120, 600, 1800]  # seconds of the detail picture
 TIME_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14400]
 PRESET_NAMES = {"ripple": "涟波 80–240 Hz", "fast_ripple": "快涟波 250–490 Hz", "custom": "自定义"}
@@ -69,6 +70,7 @@ class SeegBackend(QObject):
         super().__init__()
         self.records_dir, self.work_root = Path(records_dir), Path(work_root)
         self.operator = operator
+        self.prep = None  # the step page's backend (``SeegPrepBackend``) when the window has one: its patient's session wires the records' sessions
         self.images = Images()
         self._busy, self._progress, self._label, self._message = "", 0.0, "", ""
         self._rec: SeegRecord | None = None
@@ -138,8 +140,29 @@ class SeegBackend(QObject):
             self._put_wall()
             self._changed()
 
+    def _group(self, rec: SeegRecord):
+        g = getattr(self.prep, "session", None) if self.prep is not None else None
+        return g if g is not None and rec.id in getattr(g, "sessions", {}) else None
+
+    def _wired(self, rec: SeegRecord, groups: dict | None = None) -> SeegSession:
+        """The record's session as its patient's timeline wires it (marks of the assessment, the table's handling): what the step page processes."""
+        from ..seeg.prep import group_for, wired_session
+        g = self._group(rec)
+        if g is None and groups is not None:  # (a list of records: one patient's session for all of its records)
+            pk = rec.meta.get("patient_key", "")
+            if pk not in groups:
+                groups[pk] = group_for(self.work_root, self.records_dir, rec, self.operator, jobs=1)
+            g = groups[pk]
+        return wired_session(self.work_root, self.records_dir, rec, self.operator, group=g)
+
     def entries(self) -> list[tuple[SeegRecord, SeegSession]]:
-        return [(r, SeegSession(r, self.work_root / "seeg" / r.id, self.operator)) for r in (SeegRecord(d) for d in self._dirs())]
+        groups: dict = {}
+        out = []
+        for d in self._dirs():
+            r = SeegRecord(d)
+            s = self._wired(r, groups)
+            out.append((s.record, s))
+        return out
 
     @pyqtSlot(str)
     def open(self, rid: str) -> None:
@@ -150,7 +173,7 @@ class SeegBackend(QObject):
         if self._rec is not None:
             self._rec.close()
         self._rec = SeegRecord(d)
-        self._ses = SeegSession(self._rec, self.work_root / "seeg" / rid, self.operator)
+        self._ses = self._wired(self._rec)
         self._selected = []
         self._wall_shaft = ""
         self._message = ""
@@ -169,6 +192,12 @@ class SeegBackend(QObject):
     def session(self) -> SeegSession | None:
         return self._ses
 
+    def rewire(self) -> None:
+        """The step page's patient changed (or its table): the open record's session is taken from it again."""
+        if self._rec is not None:
+            self._ses = self._wired(self._rec)
+        self._changed()
+
     @property
     def record(self) -> SeegRecord | None:
         return self._rec
@@ -181,14 +210,16 @@ class SeegBackend(QObject):
     def _refresh(self) -> None:
         try:
             recs = []
+            groups: dict = {}
             for d in self._dirs():
                 r = SeegRecord(d)
-                s = SeegSession(r, self.work_root / "seeg" / r.id)
+                s = self._wired(r, groups)
                 recs.append(dict(id=r.id, start=r.start_local.replace("T", " ")[:16], hours=round(r.duration / 3600, 2), fs=f"{r.fs:g} Hz", contacts=len(r.contacts), shafts=len(r.shafts),
                                  stim=r.meta.get("stim", {}).get("total", 0), quality=s.quality_state(), qualityName=STATE_NAMES[s.quality_state()], result=s.result_state(),
                                  resultName=STATE_NAMES[s.result_state()], removed=len(s.removed), current=self._rec is not None and r.id == self._rec.id, patient=r.meta.get("patient_key", "")[:6]))
                 r.close()
             rows, shafts = [], []
+            proposed = set(self.prep.proposed) if self.prep is not None else set()
             if self._rec is not None and self._ses is not None:
                 q = self._ses.quality() if self._ses.quality_state() != "none" else None
                 table = {t["contact"]: t for t in q.table("name")} if q is not None else {}
@@ -198,6 +229,7 @@ class SeegBackend(QObject):
                     t = table.get(c)
                     removed = self._ses.removal_info(c)
                     rows.append(dict(name=c, shaft=c.split("'")[0], selected=c in self._selected, removed=removed is not None, removedBy=removed["by"] if removed else "",
+                                     proposed=c in proposed,
                                      score=t["score"] if t else 0, flagged=", ".join(t["persistent"] + t["hard"]) if t else "",
                                      std=round(t["m_std"], 1) if t else None, nbcorr=round(t["m_nbcorr"], 2) if t and t["m_nbcorr"] == t["m_nbcorr"] else None,
                                      line50=round(t["m_line50"], 1) if t and t["m_line50"] == t["m_line50"] else None, slope=round(t["m_slope"], 2) if t and t["m_slope"] == t["m_slope"] else None,
@@ -343,23 +375,54 @@ class SeegBackend(QObject):
         self._selected = [c for c in self._selected if c not in names]
         self._changed(f"已{verb} {len(done)} 个触点（整段记录）：{', '.join(done[:8])}" + (" …" if len(done) > 8 else "") + "；处理结果因此已过期，重新处理后生效" if done else f"这些触点已经{verb}过了")
 
+    def _propose(self, names: list[str], on: bool) -> None:
+        """With the step page: the contacts go on step ③'s list (or off it); removed for the whole timeline when the person confirms that step."""
+        if not names:
+            self._changed("先在触点表里选触点")
+            return
+        for n in names:
+            self.prep.setProposed(n, on)
+        self._selected = [c for c in self._selected if c not in names]
+        self._changed(("已列入" if on else "已移出") + f"第 ③ 步的剔除名单：{', '.join(names[:8])}" + (" …" if len(names) > 8 else "") + "（确认第 ③ 步时在这个病人的所有记录里生效）")
+
     @pyqtSlot()
     def removeSelected(self):
-        """Take the selected contacts out of the record for good (a person's decision; the whole record)."""
+        """Take the selected contacts out (with the step page: on step ③'s list; alone: out of the record for good, a person's decision)."""
+        if self.prep is not None and self._group(self._rec) is not None:
+            return self._propose(list(self._selected), True)
         self._decide(lambda c: self._ses.remove(c, "from the contact table"), "去掉")
 
     @pyqtSlot()
     def restoreSelected(self):
+        if self.prep is not None and self._group(self._rec) is not None:
+            return self._propose(list(self._selected), False)
         self._decide(lambda c: self._ses.restore(c), "恢复")
 
     @pyqtSlot()
     def removeFocus(self):
-        """Take the contact whose picture is shown out of the record (whole record; a person's decision)."""
+        """Take the contact whose picture is shown out (see ``removeSelected``)."""
+        if self.prep is not None and self._group(self._rec) is not None:
+            return self._propose([self._focus] if self._focus else [], True)
         self._decide(lambda c: self._ses.remove(c, "from the time-frequency picture"), "去掉", [self._focus] if self._focus else [])
 
     @pyqtSlot()
     def restoreFocus(self):
+        if self.prep is not None and self._group(self._rec) is not None:
+            return self._propose([self._focus] if self._focus else [], False)
         self._decide(lambda c: self._ses.restore(c), "恢复", [self._focus] if self._focus else [])
+
+    def _set_montage(self, spec) -> None:
+        """A reference edited by clicking: into the patient's table when the step page has one (step ⑦ for every record), else into this record's parameters."""
+        g = self._group(self._rec) if self._rec is not None else None
+        if g is None:
+            self._ses.set_montage(spec)
+            return
+        import copy
+        cfg = copy.deepcopy(g.cfg)
+        cfg["reference"].update(kind=spec.kind, scope=spec.scope, pairs=copy.deepcopy(spec.pairs), groups=copy.deepcopy(spec.groups))
+        g.set_table(cfg)
+        self.prep.external_change()
+        self._ses = self._wired(self._rec)
 
     # ------------------------------------------------------------------ parameters
     def _p(self) -> ProcessParams:
@@ -531,7 +594,7 @@ class SeegBackend(QObject):
             self._changed("双极配对：请在触点表里恰好选两个触点")
             return
         a, b = self._selected
-        self._ses.set_montage(mt.toggle_pair(self._ses.params.montage if self._ses.params.montage.kind == "bipolar" else mt.MontageSpec("bipolar"), a, b, self._rec.shafts, self._ses.removed))
+        self._set_montage(mt.toggle_pair(self._ses.params.montage if self._ses.params.montage.kind == "bipolar" else mt.MontageSpec("bipolar"), a, b, self._rec.shafts, self._ses.removed))
         self._selected = []
         self._changed(f"双极配对 {a}–{b} 已加入或去掉；现在是手动配对")
 
@@ -543,7 +606,7 @@ class SeegBackend(QObject):
             return
         self._group_no += 1
         spec = self._ses.params.montage if self._ses.params.montage.kind == "average" else mt.MontageSpec("average", "shaft")
-        self._ses.set_montage(mt.set_group(spec, self._selected, f"g{self._group_no}", self._rec.contacts, self._rec.shafts))
+        self._set_montage(mt.set_group(spec, self._selected, f"g{self._group_no}", self._rec.contacts, self._rec.shafts))
         n = len(self._selected)
         self._selected = []
         self._changed(f"{n} 个触点已放进一个新的平均组；现在是手动分组")
@@ -553,7 +616,7 @@ class SeegBackend(QObject):
         if self._ses is None or not self._selected:
             return
         spec = self._ses.params.montage if self._ses.params.montage.kind == "average" else mt.MontageSpec("average", "shaft")
-        self._ses.set_montage(mt.set_group(spec, self._selected, None, self._rec.contacts, self._rec.shafts))
+        self._set_montage(mt.set_group(spec, self._selected, None, self._rec.contacts, self._rec.shafts))
         self._selected = []
         self._changed("选中的触点已从平均里去掉（不参与任何平均组）")
 
@@ -562,7 +625,7 @@ class SeegBackend(QObject):
         if self._ses is None:
             return
         m = self._ses.params.montage
-        self._ses.set_montage(mt.MontageSpec(m.kind, m.scope))
+        self._set_montage(mt.MontageSpec(m.kind, m.scope))
         self._changed("手动配对/分组已清除")
 
     # ------------------------------------------------------------------ jobs
@@ -586,6 +649,8 @@ class SeegBackend(QObject):
         if name == "quality":
             self._put_wall()
             self._changed("判断触点用的辅助已算好：按分数排序，只是线索，是否去掉由你定")
+            if self.prep is not None:
+                self.prep.external_change()
         elif name == "process":
             self._changed("处理完成（" + self.resultSummary + "）")
             self.resultReady.emit()
@@ -610,6 +675,11 @@ class SeegBackend(QObject):
             return
         ses = self._ses
         gc.collect()  # (let go of the old aids' memory maps: on Windows a folder with a mapped file cannot be replaced)
+        g = ses.group
+        if g is not None:  # a record of a patient's timeline: the aids of every record of the patient, and the assessment over the timeline (step ②)
+            self._start("quality", "质量评估：这个病人所有记录的辅助（约 1–3 分钟/小时）…",
+                        lambda: g.ensure_working(progress=lambda f, label="": self._sig.progress.emit(float(f), label), cancelled=lambda: self._flag["cancel"]))
+            return
         self._start("quality", "计算触点辅助（整段记录，约 1–3 分钟/小时）…",
                     lambda: ses.compute_quality(progress=lambda f: self._sig.progress.emit(float(f), ""), cancelled=lambda: self._flag["cancel"]))
 

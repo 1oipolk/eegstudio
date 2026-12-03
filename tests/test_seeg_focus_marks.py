@@ -128,7 +128,7 @@ def test_the_picture_needs_neither_the_aids_nor_a_result_and_a_new_record_starts
 
 
 def test_marks_summary_handling_text_and_the_new_parameters(be):
-    assert be.marksNeedAids is True and be.marksSummary == [] and "不改信号" in be.handlingText
+    assert be.marksNeedAids is True and be.marksSummary == [] and "没有要处理的段" in be.handlingText  # (the patient's table: short stretches "out of the reference")
     be.computeQuality()
     assert wait(lambda: be.busy == "") and be.marksNeedAids is False
     got = {m["key"]: m for m in be.marksSummary}

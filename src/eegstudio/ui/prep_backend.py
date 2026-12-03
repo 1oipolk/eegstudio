@@ -68,6 +68,7 @@ class PrepBackend(QObject):
     compareRequested = pyqtSignal(str)
     progressChanged = pyqtSignal()  # separate from ``changed``: a progress tick must not rebuild every step chip and parameter row
     workingReady = pyqtSignal(str, bool)  # (snapshot key of the step, enter): the working preview can be shown / refreshed
+    aboutToRun = pyqtSignal()  # a run (or a run up to a step) is about to start: whoever maps stored results lets go of them first (Windows cannot replace mapped files)
     scanRequested = pyqtSignal()  # "scan every record now" (the detector runs in the labelling page's worker; its progress is shown here too)
 
     # ------------------------------------------------------------------ S8: the automatic detection (a setting of the work folder)
@@ -578,6 +579,7 @@ class PrepBackend(QObject):
         self._progress, self._label, self._message = 0.0, "开始", ""
         self._flag["cancel"] = False
         self.changed.emit()
+        self.aboutToRun.emit()
         self._pool.start(_Run(self.session, self._sig, self._flag, name))
 
     @pyqtSlot()
@@ -592,6 +594,7 @@ class PrepBackend(QObject):
         self._running, self._run_card, self._progress, self._label, self._message = True, "", 0.0, "开始", ""
         self._flag["cancel"] = False
         self.changed.emit()
+        self.aboutToRun.emit()
         self._pool.start(_Run(self.session, self._sig, self._flag))
 
     @pyqtSlot()

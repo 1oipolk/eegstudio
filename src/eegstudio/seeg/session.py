@@ -29,6 +29,9 @@ from .quality import QUALITY_VERSION, Quality, compute_quality
 from .record import SeegRecord
 
 
+AIDS_DEFAULTS = dict(fine_s=1.0)  # compute_quality's own defaults
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -52,6 +55,7 @@ class SeegSession:
         self.aids_options: dict = {}  # passed to compute_quality (e.g. fine_s), part of the aids' key
         self.marks_provider = None  # callable(session) -> the automatic marks (stimulation with the step's margins + the timeline assessment's stretches)
         self.handling_options: dict = {}  # passed to handled_intervals (pad_s, merge_gap_s)
+        self.group = None  # the patient's session that wires this one (its table is the parameters)
 
     # ------------------------------------------------------------------ locations
     @property
@@ -95,11 +99,20 @@ class SeegSession:
         problems = params.problems(self.record.fs)
         if problems:
             return problems
+        if self.group is not None:  # a record of a patient's timeline: the parameters are the patient's table (every record), not this record's own
+            from .config import from_params
+            self.group.set_table(from_params(params, base=self.group.cfg))
+            return []
         self.params = params
         self.save_params()
         return []
 
     def set_montage(self, spec: MontageSpec) -> None:
+        if self.group is not None:
+            p = ProcessParams.from_json(self.params.to_json())
+            p.montage = spec
+            self.set_params(p)
+            return
         self.params.montage = spec
         self.save_params()
 
@@ -164,7 +177,8 @@ class SeegSession:
         return hashlib.sha1(blob.encode()).hexdigest()[:16]
 
     def quality_key(self) -> str:
-        extra = [sorted(self.aids_options.items())] if self.aids_options else []
+        opts = {k: v for k, v in self.aids_options.items() if AIDS_DEFAULTS.get(k) != v}  # (the default options give the same key as a session that sets none)
+        extra = [sorted(opts.items())] if opts else []
         return hashlib.sha1(json.dumps([self.record_identity(), QUALITY_VERSION, *extra]).encode()).hexdigest()[:16]
 
     # ------------------------------------------------------------------ quality aids

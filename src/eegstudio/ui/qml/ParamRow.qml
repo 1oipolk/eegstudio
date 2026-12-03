@@ -12,7 +12,7 @@ Item {
     readonly property string err: p.error
     readonly property bool isText: p.kind === "pairs"  // a list written as text (electrode pairs)
     // the channels of a record are buttons: a click leaves one out (red, struck through), another click puts it back
-    readonly property real extraH: isText ? 44 : p.kind === "channels" && chipsLoader.item ? Math.max(0, chipsLoader.item.height - 26) : 0
+    readonly property real extraH: isText ? 44 : (p.kind === "channels" || p.kind === "candidates") && chipsLoader.item ? Math.max(0, chipsLoader.item.height - 26) : 0
     readonly property int base: compact ? 46 : 30
     readonly property real helpH: showHelp && p.help !== "" ? helpText.contentHeight + 2 : 0
     width: parent ? parent.width : 300
@@ -25,7 +25,15 @@ Item {
         ToolTip.visible: tip.hovered && p.help !== ""; ToolTip.text: p.help
         HoverHandler { id: tip } }
     Loader { id: chipsLoader; x: row.compact ? 0 : 210; y: row.compact ? 18 : 2
-        sourceComponent: p.kind === "bool" ? boolEdit : p.kind === "choice" ? choiceEdit : p.kind === "channels" ? channelsEdit : row.isText ? pairsEdit : numberEdit }
+        sourceComponent: p.kind === "bool" ? boolEdit : p.kind === "choice" ? choiceEdit : p.kind === "channels" ? channelsEdit : p.kind === "candidates" ? candidatesEdit : row.isText ? pairsEdit : numberEdit }
+    // a list to tick (the sEEG step ③: the contacts listed for removal, with their share of bad time and why; ticked = removed)
+    Component { id: candidatesEdit
+        Column { width: row.compact ? row.width : Math.max(row.width - 215, 240); spacing: 1
+            Repeater { model: row.p.rows || []
+                CheckBox { objectName: "cand_" + modelData.name; width: parent.width; implicitHeight: 22; topPadding: 0; bottomPadding: 0; font.pixelSize: 11
+                    text: modelData.text; checked: modelData.removed; onToggled: { var r = row, k = r.p.key, n = modelData.name; r.be.toggleChannel(k, n) } } }  // (the list is rebuilt by the click)
+            Text { visible: (row.p.rows || []).length === 0; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"
+                text: "还没有列入剔除的触点（先运行第 ② 步的质量评估；也可以在右边的触点表里选中触点手动列入）" } } }
     Component { id: channelsEdit
         Column { width: row.compact ? row.width : Math.max(row.width - 215, 240); spacing: 3
             Flow { objectName: "channelChips_" + row.p.key; width: parent.width; spacing: 4
@@ -48,7 +56,7 @@ Item {
             TextArea { id: pairsText; objectName: "param_" + row.p.key; font.pixelSize: 12; wrapMode: TextArea.Wrap; selectByMouse: true; text: row.p.value
                 placeholderText: row.p.kind === "channels" ? "C3, T3 …（留空＝全部进入）" : "Fp1-F3, F3-C3 …"
                 background: Rectangle { color: "white"; border.color: row.err !== "" ? "#d0364a" : "#9fb0bf"; radius: 2 }
-                onEditingFinished: { row.be.setParam(row.p.key, text); text = row.p.value }
+                onEditingFinished: { var r = row, k = r.p.key; r.be.setParam(k, text); if (r && r.p) text = r.p.value }
                 Keys.onPressed: (e) => { if ((e.key === Qt.Key_Return || e.key === Qt.Key_Enter) && (e.modifiers & Qt.ControlModifier)) { row.be.setParam(row.p.key, text); e.accepted = true } } } } }
     Component { id: numberEdit
         Row { spacing: 4
@@ -56,7 +64,7 @@ Item {
             TextField { id: tf; objectName: "param_" + row.p.key; width: row.compact ? 90 : 80; height: 26; font.pixelSize: 12; topPadding: 2; bottomPadding: 2; horizontalAlignment: Text.AlignHCenter
                 text: Number(row.p.value).toString(); selectByMouse: true
                 background: Rectangle { color: "white"; border.color: row.err !== "" ? "#d0364a" : "#9fb0bf"; radius: 2 }
-                onEditingFinished: { row.be.setParam(row.p.key, text); text = Number(row.p.value).toString() } }
+                onEditingFinished: { var r = row, k = r.p.key; r.be.setParam(k, text); if (r && r.p) text = Number(r.p.value).toString() } }  // (the rows are rebuilt by the edit: this one may be gone)
             CB { text: "＋"; onClicked: row.be.setParam(row.p.key, row.p.value + row.p.step) } } }
     Text { id: helpText; objectName: "paramHelp"; visible: row.helpH > 0; x: 0; y: row.base + row.extraH - 2; width: row.width; font.pixelSize: 10; color: "#6b7a89"; wrapMode: Text.WordWrap; text: row.p.help }
     Text { visible: row.err !== ""; x: row.compact ? 0 : 210; y: row.base + row.extraH + row.helpH; width: row.width - (row.compact ? 0 : 210); font.pixelSize: 10; color: "#d0364a"; wrapMode: Text.WordWrap; text: row.err }
