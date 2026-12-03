@@ -255,7 +255,7 @@ def preview(read, samples: int, fitted: Fitted, t0: float, t1: float, keys=("S1"
 
 #### 4.5.2 运行到此步
 
-`PrepSession.run_step(card)` 先确保工作状态是当前的（质量检测、ASR 校准），然后用 `run_to_step` 让整段记录流过各步，直到该步对应的快照为止（`src/eegstudio/pipeline/session.py:317-356`、`src/eegstudio/pipeline/runner.py:335-347`）。途经的每一个启用步骤都有一个 `StreamingEnvelope` 接收器：信号块不保留，只保留每 128 个输入采样（S6 为每 64 个输出采样）的最小值/最大值，再逐级合并成金字塔（`src/eegstudio/pipeline/session.py:34`、`src/eegstudio/pipeline/session.py:279-287`、`src/eegstudio/viewer_core/envelope.py:196-226`）。结果原子地写入 `work/stages/S?.npz`（`save_stage`，`src/eegstudio/viewer_core/source.py:355-361`），各步的指纹写入 `work/stages.json`（`src/eegstudio/pipeline/session.py:312-315`）。P14 记录的规模：88 小时数据每一步约 190 MB（`docs/p14_findings.md` §1）。查看器里，跨度超过 200 s 时直接用存好的金字塔绘图，短跨度仍按需计算真实采样（`src/eegstudio/viewer_core/source.py:319`）。
+`PrepSession.run_step(card)` 先确保工作状态是当前的（质量检测、ASR 校准），然后用 `run_to_step` 让整段记录流过各步，直到该步对应的快照为止（`src/eegstudio/pipeline/session.py:317-356`、`src/eegstudio/pipeline/runner.py:335-347`）。途经的每一个启用步骤都有一个 `StreamingEnvelope` 接收器：信号块不保留，只保留每 128 个输入采样（S6 为每 64 个输出采样）的最小值/最大值，再逐级合并成金字塔（`src/eegstudio/pipeline/session.py:34`、`src/eegstudio/pipeline/session.py:279-287`、`src/eegstudio/viewer_core/envelope.py:196-226`）。结果原子地写入 `work/stages/S?.npz`（`save_stage`，`src/eegstudio/viewer_core/source.py:449-455`），各步的指纹写入 `work/stages.json`（`src/eegstudio/pipeline/session.py:312-315`）。P14 记录的规模：88 小时数据每一步约 190 MB（`docs/p14_findings.md` §1）。查看器里，跨度超过 200 s 时直接用存好的金字塔绘图，短跨度仍按需计算真实采样（`src/eegstudio/viewer_core/source.py:319`）。
 
 第一步（`qc_mask`）只做质量检测，最后一步（`residual`）等于全部运行（`src/eegstudio/pipeline/session.py:327-334`）。被关闭的步骤不运行，只记一次“已处理”（`src/eegstudio/pipeline/session.py:335-337`）。
 

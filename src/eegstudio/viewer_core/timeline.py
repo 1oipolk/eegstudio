@@ -286,7 +286,9 @@ class TimelineSource(SignalSource):
     (not processed yet, or the step is off in its parameters) is empty there. Mixed sampling rates (raw 500 / 2000 Hz) are brought to the highest by
     repetition for ``window``; ``envelope`` needs no common rate."""
 
-    def __init__(self, key: str, label: str, names: list[str], timeline: Timeline, parts: list[tuple[Segment, SignalSource | None]]):
+    def __init__(self, key: str, label: str, names: list[str], timeline: Timeline, parts: list[tuple[Segment, SignalSource | None]], union: bool = False):
+        """``union``: the rows ANY record has at this stage (a record that lacks one is empty there; e.g. a contact one record keeps and the others remove), instead of
+        the rows every record has."""
         have = [s for _, s in parts if s is not None]
         if not have:
             raise ValueError("no record has this stage")
@@ -295,7 +297,11 @@ class TimelineSource(SignalSource):
         parts = [(seg, s if s is not None and s.reference == self.reference else None) for seg, s in parts]
         have = [s for _, s in parts if s is not None]
         wanted = list(names)
-        if self.reference == "bipolar":  # the rows are pairs: the pairs every record has (the electrodes of the viewer do not apply)
+        if union:
+            pool = [n for s in have for n in s.names]
+            order = list(wanted) + [n for n in dict.fromkeys(pool) if n not in wanted] if self.reference != "bipolar" else list(dict.fromkeys(pool))
+            names = [n for n in order if n in set(pool)]
+        elif self.reference == "bipolar":  # the rows are pairs: the pairs every record has (the electrodes of the viewer do not apply)
             names = [n for n in have[0].names if all(n in s.names for s in have)]
         else:  # the electrodes every record has at this stage (a stage lacks what the person left out)
             names = [n for n in wanted if all(n in s.names for s in have)]
@@ -307,7 +313,7 @@ class TimelineSource(SignalSource):
         self.uses_pyramid = all(s.uses_pyramid for s in have)
         caps = [s.max_window_s for s in have if s.max_window_s is not None]
         self.max_window_s = min(caps) if caps else None
-        self._rows = {id(s): [s.names.index(n) for n in self.names] for s in have}
+        self._rows = {id(s): [s.names.index(n) if n in s.names else -1 for n in self.names] for s in have}
 
     def _overlap(self, t0: float, t1: float):
         for seg, src in self.parts:
@@ -338,15 +344,15 @@ class TimelineSource(SignalSource):
                 continue
             l, h = src.envelope(a, b, j1 - j0)
             rows = self._rows[id(src)]
-            lo[:, j0:j1] = np.fmin(lo[:, j0:j1], l[rows][:, : j1 - j0])
-            hi[:, j0:j1] = np.fmax(hi[:, j0:j1], h[rows][:, : j1 - j0])
+            lo[:, j0:j1] = np.fmin(lo[:, j0:j1], _take(l, rows)[:, : j1 - j0])
+            hi[:, j0:j1] = np.fmax(hi[:, j0:j1], _take(h, rows)[:, : j1 - j0])
         return lo, hi
 
     def window(self, t0, t1):
         n = int(round((t1 - t0) * self.fs))
         out = np.full((len(self.names), n), np.nan, np.float32)
         for seg, src, a, b in self._overlap(t0, t1):
-            w = src.window(a, b)[self._rows[id(src)]]
+            w = _take(src.window(a, b), self._rows[id(src)])
             if src.fs != self.fs:
                 w = _resample(w, src.fs, self.fs)
             i = int(round((seg.offset + a - t0) * self.fs))  # >= 0: the part starts inside the asked span
@@ -366,12 +372,14 @@ class TimelineSource(SignalSource):
             if src is None:
                 continue
             try:
-                amps.append(src.robust_amplitude()[self._rows[id(src)]])
+                amps.append(_take(src.robust_amplitude()[:, None], self._rows[id(src)])[:, 0])
             except NotAvailable:
                 continue
         if not amps:
             raise NotAvailable("no amplitude reference")
-        return np.median(np.stack(amps), axis=0).astype(np.float32)
+        with np.errstate(all="ignore"):
+            out = np.nanmedian(np.stack(amps), axis=0)
+        return np.where(np.isfinite(out), out, 1.0).astype(np.float32)
 
     def baseline(self):
         if getattr(self, "_base_cache", None) is None:
@@ -379,8 +387,21 @@ class TimelineSource(SignalSource):
         return self._base_cache
 
     def _baseline(self):
-        bases = [src.baseline()[self._rows[id(src)]] for _, src in self.parts if src is not None]
-        return np.median(np.stack(bases), axis=0).astype(np.float32)
+        bases = [_take(src.baseline()[:, None], self._rows[id(src)])[:, 0] for _, src in self.parts if src is not None]
+        with np.errstate(all="ignore"):
+            out = np.nanmedian(np.stack(bases), axis=0)
+        return np.where(np.isfinite(out), out, 0.0).astype(np.float32)
+
+
+def _take(arr: np.ndarray, rows: list[int]) -> np.ndarray:
+    """``arr[rows]`` where a row of -1 (this source lacks it) is NaN."""
+    if all(r >= 0 for r in rows):
+        return arr[rows]
+    out = np.full((len(rows),) + arr.shape[1:], np.nan, np.float32)
+    ok = [i for i, r in enumerate(rows) if r >= 0]
+    if ok:
+        out[ok] = arr[[rows[i] for i in ok]]
+    return out
 
 
 def _resample(w: np.ndarray, fs_from: float, fs_to: float) -> np.ndarray:

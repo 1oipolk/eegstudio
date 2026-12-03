@@ -1,0 +1,144 @@
+"""The viewer's state while the person works through the sEEG steps (Qt-free): the patient's records on one timeline, one stage per step.
+
+    S0 原始 · S1 ① 电刺激段 · S2 ② 质量评估 · S3 ③ 剔除坏触点后 · S4 ④ 短时坏段处理后 · S5 ⑤ 高通+陷波（显示用） · S6 ⑥ 主频带（参考前） · S7 ⑦ 主频带（参考后） · S8 ⑧ HFO
+
+S0-S3 are the raw signal (S1-S3 share its pyramid; what differs is what is looked at: the stimulation windows, the assessed stretches, the contacts struck out);
+S4 is the raw signal unless the handling of stretches changes it (zero / hold / neighbours / linear: then computed on demand); S5 and S6 are computed on demand for a
+window, or drawn from the stored stage after "run up to this step" (``seeg/stages.py``); S7 is the stored result when it is the current one, else computed on demand;
+S8 is the stored HFO band of a current result. The masks are one list for every stage: contacts removed (confirmed: ``removed``; listed but not confirmed yet:
+``proposed``, as suspect), the stimulation windows, every stretch the assessment found; the person's decisions on them (dismiss, own marks) apply on top.
+"""
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+
+import numpy as np
+
+from ..pipeline.masks import annotated
+from ..viewer_core import quality_view as qv
+from ..viewer_core.reference import BIPOLAR, SEEG
+from ..viewer_core.source import ArraySource, ComputedSource, ComputedStagedSource
+from ..viewer_core.timeline import Timeline, TimelineSource, shift_masks
+from ..viewer_core.viewmodel import ViewModel
+from . import assess as asx
+from . import config as sc
+from . import marks as mk
+from .chain import changes_raw, stage_rows, window
+from .stages import stage_file
+from .viewer_state import raw_source, shift_overrides, split_overrides
+
+STEP_STAGES = ("S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8")
+LABELS = {"S0": "原始（单极）", "S1": "① 电刺激段（原始）", "S2": "② 质量评估（原始，所有坏段）", "S3": "③ 剔除坏触点后（原始）", "S4": "④ 短时坏段处理后",
+          "S5": "⑤ 高通 + 陷波（显示用）", "S6": "⑥ 主频带（参考前）", "S7": "⑦ 主频带（参考后）", "S8": "⑧ HFO"}
+SHORT = {"S0": "原始", "S1": "①刺激", "S2": "②评估", "S3": "③剔除", "S4": "④坏段", "S5": "⑤高通", "S6": "⑥低通", "S7": "⑦参考", "S8": "⑧HFO"}
+
+
+def _copy(src, key: str):
+    s = copy.copy(src)
+    s.key, s.label = key, LABELS[key]
+    return s
+
+
+def record_masks(group, rid: str) -> list[dict]:
+    """The masks of one record in its own time, without the person's decisions (see the module's description)."""
+    s = group.sessions[rid]
+    rec = s.record
+    out: list[dict] = []
+    confirmed = set(group.removed_in(rid))
+    proposed = set(asx.removed_in(rid, group.proposed_removed(), group.cfg, rec.contacts)) - confirmed
+    for c in sorted(confirmed):
+        out.append(dict(channel=c, start=0.0, end=rec.duration, status="invalid", reason="removed", source="removed"))
+    for c in sorted(proposed):
+        out.append(dict(channel=c, start=0.0, end=rec.duration, status="suspect", reason="proposed", source="assess"))
+    st = group.cfg["stim"]
+    out += [m for m in mk.auto_marks(rec, s.quality(), (st["margin_before_s"], st["margin_after_s"]), st["open_s"]) if m["reason"] == "stim" and m["channel"] not in confirmed]
+    a = group.assessment()
+    it = next((x for x in a["items"] if x.id == rid), None) if a is not None else None
+    if it is not None:
+        out += asx.stretch_marks(it, sorted(confirmed))
+    return out
+
+
+def record_sources(group, rid: str, cache: Path | None, raw=None) -> dict:
+    s = group.sessions[rid]
+    rec = s.record
+    p = sc.to_params(group.cfg)
+    removed = group.removed_in(rid)
+    kept = [c for c in rec.contacts if c not in set(removed)]
+    iv = s.intervals()
+    s0 = raw if raw is not None else raw_source(rec, cache)
+    out = {"S0": s0, "S1": _copy(s0, "S1"), "S2": _copy(s0, "S2"), "S3": _copy(s0, "S3")}
+    out["S4"] = (ComputedSource("S4", LABELS["S4"], kept, rec.fs, rec.duration, lambda a, b: window(rec, p, removed, iv, "S4", a, b, warmup=0.0), reference=SEEG,
+                                left_out=removed, baseline=s0.baseline()[[rec.names.index(c) for c in kept]])
+                 if changes_raw(p.stim_handling) or changes_raw(p.bad_handling) else _copy(s0, "S4"))
+    for key, card in (("S5", "s_hp"), ("S6", "s_lp")):
+        fs = rec.fs if key == "S5" else p.out_fs
+        f = stage_file(group, rid, card)
+        args = (key, LABELS[key], kept, fs, rec.duration, (lambda a, b, key=key: window(rec, p, removed, iv, key, a, b)))
+        out[key] = ComputedStagedSource(*args, reference=SEEG, left_out=removed, stage_file=f) if f is not None else ComputedSource(*args, reference=SEEG, left_out=removed)
+    ref = BIPOLAR if p.montage.kind == "bipolar" else SEEG
+    if s.result_state() == "fresh":
+        info = s.result_info()
+        d = s.result_dir
+        left = set(rec.names) - set(info["rows"]) if ref != BIPOLAR else set()
+        out["S7"] = ArraySource("S7", LABELS["S7"], info["rows"], info["main"]["fs"], np.load(d / "main.npy", mmap_mode="r"), first_block=16, cache=d / "pyramid_main.npz",
+                                reference=ref, left_out=left)
+        if info.get("hfo") and (d / "hfo.npy").exists():
+            out["S8"] = ArraySource("S8", LABELS["S8"], info["rows"], info["hfo"]["out_fs"], np.load(d / "hfo.npy", mmap_mode="r"), first_block=16,
+                                    cache=d / "pyramid_hfo.npz", reference=ref, left_out=left)
+    else:
+        rows = stage_rows(rec, p, removed, "S7")
+        out["S7"] = ComputedSource("S7", LABELS["S7"] + "（预览）", rows, p.out_fs, rec.duration, lambda a, b: window(rec, p, removed, iv, "S7", a, b), reference=ref,
+                                   left_out=set(rec.names) - set(rows) if ref != BIPOLAR else set())
+    return out
+
+
+def build_working_state(group, cache_dir: str | Path | None = None, *, raw: dict | None = None, results: bool = True, progress=None) -> dict:
+    """The patient's records (those of the group) on one timeline, one stage per step. Returns dict(vm, steps, timeline, records, skipped, raw, base_masks, overrides,
+    save_overrides) like ``viewer_state.build_timeline_state``. ``results=False``: the stored results are not mapped (while a new one is being written)."""
+    built, skipped = [], []
+    for k, rid in enumerate(group.ids):
+        if progress:
+            progress(k / max(len(group.ids), 1), f"载入 {rid}（{k + 1}/{len(group.ids)}）")
+        try:
+            s = group.sessions[rid]
+            cache = Path(cache_dir) / rid if cache_dir is not None else s.cache_dir
+            cache.mkdir(parents=True, exist_ok=True)
+            srcs = record_sources(group, rid, cache, (raw or {}).get(rid))
+            if not results:
+                srcs = {k2: v for k2, v in srcs.items() if not isinstance(v, ArraySource)}
+            built.append((rid, srcs))
+        except Exception as e:  # one unreadable record must not hide the others
+            skipped.append((rid, f"{type(e).__name__}: {e}"))
+    if not built:
+        raise ValueError("没有可显示的记录：" + "；".join(f"{i} {r}" for i, r in skipped))
+    recs = {rid: group.sessions[rid].record for rid, _ in built}
+    names = list(dict.fromkeys(c for rid, _ in built for c in recs[rid].contacts))
+    tl = Timeline.build([(rid, recs[rid].start_local, recs[rid].duration) for rid, _ in built])
+    by_id = dict(built)
+    sources = {}
+    for key in STEP_STAGES:
+        pieces = [(seg, by_id[seg.id].get(key)) for seg in tl.segments]
+        if any(src is not None for _, src in pieces):
+            label = next(src.label for _, src in pieces if src is not None)
+            sources[key] = TimelineSource(key, label, names, tl, pieces, union=True)
+    base, overrides, sessions = [], [], {}
+    for rid, _ in built:
+        off = tl.segment(rid).offset
+        base += shift_masks(annotated(record_masks(group, rid)), off)
+        sessions[rid] = group.sessions[rid]
+        overrides += shift_overrides(group.sessions[rid].overrides(), off)
+    masks = qv.apply_overrides(base, overrides)
+    last = "S7" if "S7" in sources else list(sources)[-1]
+    vm = ViewModel(sources, names, tl.total, masks_raw=masks, masks_final=[], flags_final=[], labels=[], panes=("S0", last), timeline=tl)
+    if progress:
+        progress(1.0, "完成")
+
+    def save_overrides(decisions: list) -> None:
+        for rid, mine in split_overrides(decisions, tl).items():
+            if rid in sessions:
+                sessions[rid].save_overrides(mine)
+
+    return dict(vm=vm, steps=[(k, s.label) for k, s in sources.items()], timeline=tl, records=[seg.id for seg in tl.segments], skipped=skipped,
+                raw={rid: srcs["S0"] for rid, srcs in built}, base_masks=base, overrides=overrides, save_overrides=save_overrides)

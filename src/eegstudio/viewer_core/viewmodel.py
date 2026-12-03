@@ -546,8 +546,10 @@ class ViewModel:
             c = cache[key] = (masks, len(masks), pair_masks(masks, names))
         return c[2]
 
+    raw_mask_keys = ("S0", "S1")  # the stages that show the first masks (``masks_raw``): EEG's raw signal and its quality masks; the sEEG branch's steps set their own
+
     def _mask_source(self, key: str):
-        if key in ("S0", "S1") or not self.masks_final:
+        if key in self.raw_mask_keys or not self.masks_final:
             return self.masks_raw
         if not self.show_flags:
             return self.masks_final

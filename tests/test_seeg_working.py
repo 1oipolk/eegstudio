@@ -1,0 +1,97 @@
+"""The intermediate stages of the sEEG steps (``seeg/chain.py``), their stored pyramids ("run up to this step", ``seeg/stages.py``) and the viewer state of the step page
+(``seeg/working.py``): a streamed stage is the final chain's own output; a window computed on demand agrees with it after its warm-up."""
+import numpy as np
+import pytest
+
+from eegstudio.seeg import chain as ch
+from eegstudio.seeg import config as sc
+from eegstudio.seeg import montage as mt
+from eegstudio.seeg import process as pr
+from eegstudio.seeg.prep import SeegGroupSession
+from eegstudio.seeg.stages import run_stage, stage_file, stage_state
+from eegstudio.seeg.working import build_working_state
+from seegfile import contact_names
+from test_seeg_causal import make, run
+from test_seeg_prep import work  # noqa: F401  (fixture)
+
+NAMES = contact_names()
+
+
+@pytest.mark.parametrize("mf", ["iir", "iir_zp", "fir"])
+def test_the_streamed_stage_is_the_final_chains_output(tmp_path, mf):
+    rec, _ = make(tmp_path, "REC")
+    iv = {"B'3": [(20000, 24000, "exclude")], "A'2": [(30000, 31000, "zero")]}
+    for spec in (mt.MontageSpec("average", "shaft"), mt.MontageSpec("bipolar")):
+        p = pr.ProcessParams(montage=spec, out_fs=250.0, lowpass_hz=100.0, main_filter=mf)
+        _, out = run(rec, tmp_path, f"r{mf}{spec.kind}", p, intervals=iv)
+        s7 = np.concatenate(list(ch.blocks(rec, p, set(), iv, "S7", 0, rec.samples)), axis=1)
+        assert s7.shape == out["main"].shape
+        np.testing.assert_allclose(s7, out["main"], atol=1e-9)  # the same chain, the same numbers
+        s6 = np.concatenate(list(ch.blocks(rec, p, set(), iv, "S6", 0, rec.samples)), axis=1)
+        mono = mt.build(mt.MontageSpec("monopolar"), rec.contacts, rec.shafts)
+        assert s6.shape == (len(rec.contacts), out["main"].shape[1]) and mono.names == rec.contacts
+
+
+@pytest.mark.parametrize("mf", ["iir", "fir"])
+def test_a_window_on_demand_agrees_with_the_streamed_stage_after_its_warm_up(tmp_path, mf):
+    rec, _ = make(tmp_path, "REC")
+    p = pr.ProcessParams(montage=mt.MontageSpec("bipolar"), out_fs=250.0, lowpass_hz=100.0, main_filter=mf)
+    full = np.concatenate(list(ch.blocks(rec, p, set(), {}, "S7", 0, rec.samples)), axis=1)
+    w, t = ch.window(rec, p, set(), {}, "S7", 35.0, 40.0)
+    assert t == pytest.approx(35.0) and w.shape[1] == 5 * 250
+    ref = full[:, 35 * 250:40 * 250]
+    assert np.abs(w - ref).max() < 0.02 * np.abs(ref).max()  # (the causal filter has settled after 20 s: what is left is the start-up's tail)
+    s5, t5 = ch.window(rec, p, set(), {}, "S5", 30.0, 31.0)
+    assert s5.shape == (len(rec.contacts), 1000) and t5 == pytest.approx(30.0) and abs(float(np.nanmedian(s5))) < 20.0  # (the DC offset is gone)
+    s4, _ = ch.window(rec, p, set(), {"B'3": [(20000, 24000, "zero")]}, "S4", 19.0, 25.0, warmup=0.0)
+    i = rec.contacts.index("B'3")
+    assert np.all(s4[i, 1000:5000] == 0.0) and np.abs(s4[i, :900]).max() > 0  # the stretch as zero treats it
+
+
+def test_run_up_to_a_step_stores_its_stage_and_a_change_makes_it_stale(work):  # noqa: F811
+    g = SeegGroupSession(work, work / "records_seeg", "p1", "tester", jobs=1)
+    g.ensure_working()
+    assert g.stage_state("s_hp") == "none" and g.stage_state("s_lp") == "none"
+    info = g.run_step("s_lp")
+    assert info["failed"] == [] and g.stage_state("s_lp") == "ran" and g.stage_counts("s_lp") == dict(ran=2, total=2)
+    f = stage_file(g, "P1", "s_lp")
+    with np.load(f) as z:
+        assert int(z["samples"]) == 120 * 500  # (120 s at the output rate, 500 Hz)
+    g.set_value("filter.lowpass_hz", 100)
+    assert stage_state(g, "P1", "s_lp") == "stale" and g.stage_state("s_lp") == "stale" and stage_file(g, "P1", "s_lp") is None
+    run_stage(g, "P1", "s_hp")
+    assert stage_state(g, "P1", "s_hp") == "ran"
+
+
+def test_the_working_state_has_a_stage_per_step_and_the_masks_of_the_steps(work):  # noqa: F811
+    g = SeegGroupSession(work, work / "records_seeg", "p1", "tester", jobs=1)
+    g.ensure_working()
+    st = build_working_state(g)
+    vm = st["vm"]
+    assert list(vm.sources) == ["S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7"] and st["records"] == ["P1", "P2"]  # (S8 only with a current HFO result)
+    reasons = {(m["channel"], m["reason"]) for m in vm.masks_raw}
+    assert ("A'3", "proposed") in reasons and not any(r == "removed" for _, r in reasons)  # listed for removal, not confirmed yet
+    assert any(c == "B'2" and "saturation" in r for c, r in reasons)
+    g.set_exception("P2", "A'3", "keep")
+    g.confirm_step("s_contacts", "tester")
+    st = build_working_state(g)
+    vm = st["vm"]
+    assert any(m["channel"] == "A'3" and m["reason"] == "removed" for m in vm.masks_raw)
+    s6 = vm.sources["S6"]
+    assert "A'3" in s6.names  # (P2 keeps it: the timeline has the row, empty in P1)
+    seg1 = st["timeline"].segment("P1")
+    w = s6.window(seg1.offset + 30.0, seg1.offset + 32.0)
+    assert np.all(np.isnan(w[s6.names.index("A'3")])) and np.isfinite(w[s6.names.index("B'1")]).all()
+    seg2 = st["timeline"].segment("P2")
+    w2 = s6.window(seg2.offset + 30.0, seg2.offset + 32.0)
+    assert np.isfinite(w2[s6.names.index("A'3")]).all()
+    g.run()
+    st = build_working_state(g)
+    assert st["vm"].sources["S7"].label.startswith("⑦") and "预览" not in st["vm"].sources["S7"].label  # (now the stored result)
+    lo, hi = st["vm"].sources["S7"].envelope(0.0, st["vm"].duration, 400)
+    assert np.isfinite(lo).any()
+    g.run_step("s_lp")
+    big = build_working_state(g)["vm"].sources["S6"]
+    lo, hi = big.envelope(0.0, big.duration, 300)  # a long span: from the stored pyramid at once
+    assert big.pyramid_for(0.0, big.duration) and np.isfinite(lo).any()
+    assert ch.changes_raw("zero") and not ch.changes_raw("exclude") and sc.defaults()["stretch"]["handling"] == "exclude"

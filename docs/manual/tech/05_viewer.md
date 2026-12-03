@@ -15,7 +15,7 @@
 一帧的流程：
 
 - 输入（滚轮、拖动、键盘）进入 `ViewerBackend` 的槽，改 `ViewModel` 的状态（视口、光标、选区），然后 `schedule()` 申请一帧（`src/eegstudio/ui/viewer_backend.py:760-768`）。
-- `refresh()` 调 `ViewModel.render(width, height)`（`src/eegstudio/viewer_core/viewmodel.py:652-733`），得到一个纯数据的 `Packet`（`src/eegstudio/viewer_core/viewmodel.py:89-94`）：每个窗格一个 `PaneRender`（顶点数组、行名与行中心、掩码矩形、标签几何、刻度、记录/间隔带、坏道泳道），外加概览条数据、状态栏文字和 `needs`（还需要工作线程准备的 `(信号源, t0, t1)`）。
+- `refresh()` 调 `ViewModel.render(width, height)`（`src/eegstudio/viewer_core/viewmodel.py:654-735`），得到一个纯数据的 `Packet`（`src/eegstudio/viewer_core/viewmodel.py:89-94`）：每个窗格一个 `PaneRender`（顶点数组、行名与行中心、掩码矩形、标签几何、刻度、记录/间隔带、坏道泳道），外加概览条数据、状态栏文字和 `needs`（还需要工作线程准备的 `(信号源, t0, t1)`）。
 - 后端把顶点交给 `WaveItem.set_vertices`，把掩码、坏道泳道、密集标签、概览条交给各自的 `MaskItem.set_rects`，其余（标题、行名、少量标签、刻度文字）作为 `QVariantList` 属性交给 QML（`src/eegstudio/ui/viewer_backend.py:774-818`）。
 - `needs` 里的每一项以 `(key, round(a,3), round(b,3))` 去重后放进只有一个线程的 `QThreadPool`（`src/eegstudio/ui/viewer_backend.py:104-105`、`757-761`）；`_Prepare.run` 调信号源的 `prepare`，完成发 `done`、失败发 `failed`（`src/eegstudio/ui/viewer_backend.py:56-66`），回到主线程后再 `refresh()`。异常在工作线程里一律捕获并显示在窗格里，因为 PyQt6 中未捕获的槽异常会直接终止进程（`docs/p4_findings.md` “踩坑”）。
 
@@ -82,7 +82,7 @@
 | `ready` / `prepare` | 廉价检查 / 可能很慢的准备（在工作线程里调） |
 | `robust_amplitude` / `baseline` | 自动增益的幅值参考、显示用基线 |
 
-视图模型据此决定走哪条路（`_decide_path`，`src/eegstudio/viewer_core/viewmodel.py:639-650`）：
+视图模型据此决定走哪条路（`_decide_path`，`src/eegstudio/viewer_core/viewmodel.py:641-652`）：
 
 - **金字塔路径**：原始记录和最终结果，任意跨度立即可画。
 - **采样路径**：按需计算的步骤快照、差值窗格是“必须”用采样；显示滤波和导联变换是“想要”用采样（滤波和线性组合不能作用在最小/最大值上）。采样路径只在跨度 `≤ MAX_SAMPLE_SPAN_S = 300 s` 时可用（`src/eegstudio/viewer_core/viewmodel.py:28`）。超过时，“必须”的情况窗格显示“放大到 5 分钟以内才能显示此视图”而不画错图；“想要”的情况退回未滤波的原始包络并给出提示。
@@ -96,7 +96,7 @@
 | `ReaderSource`（`src/eegstudio/viewer_core/source.py:181-247`） | S0 原始、S1（信号同 S0，掩码是 S1 的产物） | 金字塔建在 int16 计数上（全部通道时直接用记录的内存映射，不复制，`src/eegstudio/viewer_core/source.py:212-227`），每通道乘增益 |
 | `StepSource`（`src/eegstudio/viewer_core/source.py:250-316`） | S2–S6 按需计算的步骤快照 | 没有金字塔；只算短窗口 |
 | `StagedSource`（`src/eegstudio/viewer_core/source.py:322-352`） | 已经“运行到此步”或整段运行过的步骤 | 存了整段输出的金字塔，任意跨度可画 |
-| `TimelineSource`（`src/eegstudio/viewer_core/timeline.py:284-383`） | 时间线上同一阶段的所有记录 | 见 5.4 |
+| `TimelineSource`（`src/eegstudio/viewer_core/timeline.py:284-390`） | 时间线上同一阶段的所有记录 | 见 5.4 |
 
 #### 5.3.3 按需计算的步骤快照（带预热）
 
@@ -109,7 +109,7 @@
 
 #### 5.3.4 运行到此步：存储的阶段包络
 
-`PrepSession.run_step(card)`（`src/eegstudio/pipeline/session.py:317-356`）把整条记录跑到这一步，途中每个阶段的输出都喂给一个 `StreamingEnvelope`（`src/eegstudio/viewer_core/envelope.py:196-240`）：它只保留每 `block` 个采样的最小/最大值（输入采样率阶段 128，S6 输出采样率阶段 64，`src/eegstudio/pipeline/session.py:34`），信号本身不保存；结束时按同样的 4 倍规则生成各层，`save_stage` 原子地写成 `stages/S?.npz`（`src/eegstudio/viewer_core/source.py:355-361`）。整段运行（`run`）也会把所有阶段的包络随结果保存（`src/eegstudio/pipeline/session.py:251-253`）。
+`PrepSession.run_step(card)`（`src/eegstudio/pipeline/session.py:317-356`）把整条记录跑到这一步，途中每个阶段的输出都喂给一个 `StreamingEnvelope`（`src/eegstudio/viewer_core/envelope.py:196-240`）：它只保留每 `block` 个采样的最小/最大值（输入采样率阶段 128，S6 输出采样率阶段 64，`src/eegstudio/pipeline/session.py:34`），信号本身不保存；结束时按同样的 4 倍规则生成各层，`save_stage` 原子地写成 `stages/S?.npz`（`src/eegstudio/viewer_core/source.py:449-455`）。整段运行（`run`）也会把所有阶段的包络随结果保存（`src/eegstudio/pipeline/session.py:251-253`）。
 
 只要存储的阶段与当前参数、质量掩码、人工决定的签名一致（`stage_files`，`src/eegstudio/pipeline/session.py:304-310`），组装状态时就用 `StagedSource` 代替 `StepSource`（`src/eegstudio/ui/app.py:65-66`）：
 
@@ -135,7 +135,7 @@
 #### 5.4.2 钟点、刻度与定位
 
 - `locate(t)` 返回包含 `t` 的段和段内时间，在间隔里返回 `(None, nan)`（`src/eegstudio/viewer_core/timeline.py:102-107`）；`clock_text(t)` 给“YYYY-MM-DD HH:MM:SS.d”，间隔里给“（记录之间的间隔）”，没有钟点的记录给“+H:MM:SS”（`src/eegstudio/viewer_core/timeline.py:125-134`）。
-- `ticks(t0, t1, target, px)`（`src/eegstudio/viewer_core/timeline.py:153-182`）：从 `STEPS`（0.05 s 到 1 天，`src/eegstudio/viewer_core/timeline.py:23`）里选第一个 `≥ 0.6 × 跨度/target` 的步长，在每段内按该段自己的钟点取整点；刻度时间用整数毫秒计算，避免浮点漂移；跨零点或每段第一个刻度带日期；每个在视野内开始的记录都给自己的开始钟点一个刻度（短记录可能一个整点都不含）；最后 `_declutter` 按每字符约 6.3 像素去掉会重叠的标签，记录开始优先（`src/eegstudio/viewer_core/timeline.py:259-271`）。视图模型传入 `target = max(3, width/100)`（`src/eegstudio/viewer_core/viewmodel.py:728`）。
+- `ticks(t0, t1, target, px)`（`src/eegstudio/viewer_core/timeline.py:153-182`）：从 `STEPS`（0.05 s 到 1 天，`src/eegstudio/viewer_core/timeline.py:23`）里选第一个 `≥ 0.6 × 跨度/target` 的步长，在每段内按该段自己的钟点取整点；刻度时间用整数毫秒计算，避免浮点漂移；跨零点或每段第一个刻度带日期；每个在视野内开始的记录都给自己的开始钟点一个刻度（短记录可能一个整点都不含）；最后 `_declutter` 按每字符约 6.3 像素去掉会重叠的标签，记录开始优先（`src/eegstudio/viewer_core/timeline.py:259-271`）。视图模型传入 `target = max(3, width/100)`（`src/eegstudio/viewer_core/viewmodel.py:730`）。
 - `find_clock(text)` 接受“HH:MM[:SS]”“MM-DD HH:MM[:SS]”“YYYY-MM-DD HH:MM[:SS]”，从第一条记录开始找第一个覆盖该时刻的记录（跨零点的记录覆盖两天），找不到返回 None 而不去猜最近的（`src/eegstudio/viewer_core/timeline.py:195-228`）。工具栏的跳转框调 `ViewerBackend.jumpClock`（`src/eegstudio/ui/viewer_backend.py:318-327`）。
 
 #### 5.4.3 记录列表与跨记录导航
@@ -148,10 +148,10 @@
 
 `build_timeline_state`（`src/eegstudio/ui/timeline_state.py:55-125`）为每条记录建好单记录的信号源，取所有记录共有的通道（`src/eegstudio/ui/timeline_state.py:92`），按阶段 S0…S7 各建一个 `TimelineSource`（`src/eegstudio/ui/timeline_state.py:98-102`），掩码平移到时间线时间。`TimelineSource`：
 
-- `envelope` 把视图按像素切给覆盖到的每条记录，各自取包络后用 `np.fmin` / `np.fmax` 合并，没有数据的地方 NaN（`src/eegstudio/viewer_core/timeline.py:330-343`）；
-- `window` 把不同采样率（500 / 2000 Hz）统一到最高采样率：整数倍时重复采样，否则线性插值（`src/eegstudio/viewer_core/timeline.py:345-356`、`373-378`）；
-- `pyramid_for` 用整个视图的长度判断，而不是视图落在某条记录里的那一小段（`src/eegstudio/viewer_core/timeline.py:320-321`）；
-- 幅值参考和基线取各记录的中位数，并缓存（`src/eegstudio/viewer_core/timeline.py:358-383`）。
+- `envelope` 把视图按像素切给覆盖到的每条记录，各自取包络后用 `np.fmin` / `np.fmax` 合并，没有数据的地方 NaN（`src/eegstudio/viewer_core/timeline.py:336-349`）；
+- `window` 把不同采样率（500 / 2000 Hz）统一到最高采样率：整数倍时重复采样，否则线性插值（`src/eegstudio/viewer_core/timeline.py:351-362`、`373-378`）；
+- `pyramid_for` 用整个视图的长度判断，而不是视图落在某条记录里的那一小段（`src/eegstudio/viewer_core/timeline.py:326-327`）；
+- 幅值参考和基线取各记录的中位数，并缓存（`src/eegstudio/viewer_core/timeline.py:364-390`）。
 
 ### 5.5 视口与交互
 
@@ -176,13 +176,13 @@
 
 ### 5.6 视图模型：窗格、模式、泳道
 
-- **模式**：`single | split | overlay | diff`（`src/eegstudio/viewer_core/viewmodel.py:41`）。`_pane_specs` 决定每个窗格画哪些源：叠加是一个窗格两层，差值是“A”和“A − B”两个窗格（`src/eegstudio/viewer_core/viewmodel.py:629-637`）。差值按采样相减，两个阶段采样率不同时拒绝并说明；差值行按 `nanmedian` 居中，因为两步之差带着被去掉的直流（`src/eegstudio/viewer_core/viewmodel.py:703-711`）。
-- **行与通道**：显示的行名来自导联（`_rows`，`src/eegstudio/viewer_core/viewmodel.py:412-425`），再按“文件顺序 / 临床顺序”排序并去掉隐藏、只保留独显的通道（`_visible`，`src/eegstudio/viewer_core/viewmodel.py:427-430`）。行中心 `(k + 0.5)·row_h − v_offset`（`src/eegstudio/viewer_core/viewmodel.py:670`）。
+- **模式**：`single | split | overlay | diff`（`src/eegstudio/viewer_core/viewmodel.py:41`）。`_pane_specs` 决定每个窗格画哪些源：叠加是一个窗格两层，差值是“A”和“A − B”两个窗格（`src/eegstudio/viewer_core/viewmodel.py:631-639`）。差值按采样相减，两个阶段采样率不同时拒绝并说明；差值行按 `nanmedian` 居中，因为两步之差带着被去掉的直流（`src/eegstudio/viewer_core/viewmodel.py:705-713`）。
+- **行与通道**：显示的行名来自导联（`_rows`，`src/eegstudio/viewer_core/viewmodel.py:412-425`），再按“文件顺序 / 临床顺序”排序并去掉隐藏、只保留独显的通道（`_visible`，`src/eegstudio/viewer_core/viewmodel.py:427-430`）。行中心 `(k + 0.5)·row_h − v_offset`（`src/eegstudio/viewer_core/viewmodel.py:672`）。
 - **裁剪**：每条曲线限制在本行高的 ±0.45（`CLIP_ROWS = 0.9`），大伪迹不会穿过相邻通道（`src/eegstudio/viewer_core/viewmodel.py:40`、`554-555`）。
 - **坏段显示**：`as_is`（原样）、`zero`（画成约 1.2 像素粗的基线）、`hide`（NaN，不画），只作用于硬掩码 `invalid / unknown`（`src/eegstudio/viewer_core/viewmodel.py:512-527`）。
-- **标签泳道**：`LANES = ["bad", "doctor", "model", "manual"]`，最终事件画在人工泳道（`src/eegstudio/viewer_core/viewmodel.py:29-30`）；关掉的泳道，其标签在波形上也不画（`lane_of`，`src/eegstudio/viewer_core/viewmodel.py:562-565`）。`_label_geometry` 把标签换算成像素 `x / w`，医生标记的文字只能用到同泳道下一个标记为止；视野内医生标记多于 `MAX_THROUGH_MARKS = 60` 时，只有起点/终点类和选中的标记画穿过波形的竖线，其余只留在泳道里（`src/eegstudio/viewer_core/viewmodel.py:44-45`、`430-451`）。起点红 ▶、终点蓝 ◀，黑白打印也能区分（`src/eegstudio/viewer_core/viewmodel.py:32`、`38`）。
-- **坏道泳道**（`bad_spans`）：任一通道被遮蔽的时间段（按状态并集），用 `union_spans`（`src/eegstudio/viewer_core/quality_view.py:153-159`）算一次后按掩码列表缓存，每帧只做一次向量比较（`src/eegstudio/viewer_core/viewmodel.py:567-600`）。
-- **掩码来源**：S0/S1 显示第一轮质量掩码，其后显示处理后的掩码（可选加上提示性标记）（`_mask_source`，`src/eegstudio/viewer_core/viewmodel.py:549-557`）。
+- **标签泳道**：`LANES = ["bad", "doctor", "model", "manual"]`，最终事件画在人工泳道（`src/eegstudio/viewer_core/viewmodel.py:29-30`）；关掉的泳道，其标签在波形上也不画（`lane_of`，`src/eegstudio/viewer_core/viewmodel.py:564-567`）。`_label_geometry` 把标签换算成像素 `x / w`，医生标记的文字只能用到同泳道下一个标记为止；视野内医生标记多于 `MAX_THROUGH_MARKS = 60` 时，只有起点/终点类和选中的标记画穿过波形的竖线，其余只留在泳道里（`src/eegstudio/viewer_core/viewmodel.py:44-45`、`430-451`）。起点红 ▶、终点蓝 ◀，黑白打印也能区分（`src/eegstudio/viewer_core/viewmodel.py:32`、`38`）。
+- **坏道泳道**（`bad_spans`）：任一通道被遮蔽的时间段（按状态并集），用 `union_spans`（`src/eegstudio/viewer_core/quality_view.py:153-159`）算一次后按掩码列表缓存，每帧只做一次向量比较（`src/eegstudio/viewer_core/viewmodel.py:569-602`）。
+- **掩码来源**：S0/S1 显示第一轮质量掩码，其后显示处理后的掩码（可选加上提示性标记）（`_mask_source`，`src/eegstudio/viewer_core/viewmodel.py:551-559`）。
 
 ### 5.7 渲染性能
 
@@ -190,13 +190,13 @@
 
 | 做法 | 位置 |
 |---|---|
-| 每个信号源的基线/幅值参考只算一次（原来每帧对 23 个记录的金字塔取中位数，约 114 ms/帧） | `_stats_cache`（`src/eegstudio/viewer_core/source.py:167-172`、`186-190`），`TimelineSource` 的 `_amp_cache` / `_base_cache`（`src/eegstudio/viewer_core/timeline.py:358-383`），视图模型的 `_amp_cache`（`src/eegstudio/viewer_core/viewmodel.py:432-456`） |
+| 每个信号源的基线/幅值参考只算一次（原来每帧对 23 个记录的金字塔取中位数，约 114 ms/帧） | `_stats_cache`（`src/eegstudio/viewer_core/source.py:167-172`、`186-190`），`TimelineSource` 的 `_amp_cache` / `_base_cache`（`src/eegstudio/viewer_core/timeline.py:364-390`），视图模型的 `_amp_cache`（`src/eegstudio/viewer_core/viewmodel.py:432-456`） |
 | 掩码一次转成数组表，帧里只比较数字；同一行同一状态、相距 ≤ 0.5 像素的矩形合并，最窄 1 像素 | `MaskTable`（`src/eegstudio/viewer_core/quality_view.py:49-76`），`merge_pixel_rects`（`src/eegstudio/viewer_core/quality_view.py:104-121`），表按掩码列表对象缓存（`src/eegstudio/viewer_core/viewmodel.py:529-533`） |
 | 掩码画成少量几何节点：一个 `MaskItem`，每种状态一个节点，只画滚动后可见的行 | `MaskItem`（`src/eegstudio/ui/wave_item.py:89-144`），`_draw_masks`（`src/eegstudio/ui/viewer_backend.py:735-758`） |
 | 视野内标签多于 `DENSE_LABELS = 40` 时画成两个 `MaskItem` 里的矩形（泳道小块、穿过波形的线），点击按位置找最近的（4 像素内）；选中的标签仍是 QML 元素，便于拖边界 | `src/eegstudio/ui/viewer_backend.py:48`、`636-685` |
-| 概览条（掩码密度分 6 档不透明度、标签块、记录块）放进一个 `MaskItem`，只在内容签名变化时重建；每帧只动视窗框和光标 | `_draw_overview`（`src/eegstudio/ui/viewer_backend.py:656-683`）；密度向量化并缓存（`src/eegstudio/viewer_core/quality_view.py:79-101`、`src/eegstudio/viewer_core/viewmodel.py:750-756`） |
+| 概览条（掩码密度分 6 档不透明度、标签块、记录块）放进一个 `MaskItem`，只在内容签名变化时重建；每帧只动视窗框和光标 | `_draw_overview`（`src/eegstudio/ui/viewer_backend.py:656-683`）；密度向量化并缓存（`src/eegstudio/viewer_core/quality_view.py:79-101`、`src/eegstudio/viewer_core/viewmodel.py:752-758`） |
 | 帧合并：同一轮事件循环里到达的输入只画一次（鼠标/滚轮每秒几百个事件） | `schedule`（`src/eegstudio/ui/viewer_backend.py:760-772`） |
-| 掩码加标记的拼接列表按对象缓存，避免下游缓存每帧失效 | `src/eegstudio/viewer_core/viewmodel.py:554-557` |
+| 掩码加标记的拼接列表按对象缓存，避免下游缓存每帧失效 | `src/eegstudio/viewer_core/viewmodel.py:556-559` |
 
 `docs/p13_findings.md` 在真实工作文件夹（23 个记录、88.7 小时，1100×680 小窗，D3D11）测得每次输入事件主线程耗时中位数：
 
@@ -224,7 +224,7 @@
 
 ### 5.9 仅显示的处理：滤波、导联、自动增益
 
-这些变换**不写回任何数据**，状态栏标注“仅显示”“显示滤波（不写入数据）”（`src/eegstudio/viewer_core/viewmodel.py:772-772`）。
+这些变换**不写回任何数据**，状态栏标注“仅显示”“显示滤波（不写入数据）”（`src/eegstudio/viewer_core/viewmodel.py:774-774`）。
 
 #### 5.9.1 显示滤波（零相位）
 
@@ -276,7 +276,7 @@
 
 视图模型（`_amp_reference`，`src/eegstudio/viewer_core/viewmodel.py:432-456`）取第一个能给出幅值的信号源（单记录状态里通常是 S0 原始）作为所有窗格共用的参考；导联变换后参考为 `max(|M| @ A, 1)`；“自动增益”（默认关闭，`ViewModel.gain_mode` 默认 `"fixed"`）关掉时固定 100 µV；ICA 成分固定 25 µV（成分按每标准差 10 µV 显示）。每行像素/µV：
 
-`px_per_uv = 0.45 × row_h / A × 窗格增益 × 通道增益`（`src/eegstudio/viewer_core/viewmodel.py:739`）
+`px_per_uv = 0.45 × row_h / A × 窗格增益 × 通道增益`（`src/eegstudio/viewer_core/viewmodel.py:741`）
 
 即稳健幅值的信号恰好到达半行高的 0.45 倍，再被 ±0.45 行裁剪。显示前减去基线（仅显示；开高通时不减），差值窗格按行中位数居中。
 
@@ -353,7 +353,7 @@
 | numpy | `np.maximum.accumulate`、`np.maximum.reduceat`、`np.lexsort` | 掩码矩形的向量化合并 | `src/eegstudio/viewer_core/quality_view.py:110-119` |
 | numpy | `np.lib.format.open_memmap`、`np.load(mmap_mode="r")` | 通道子集的计数缓存、内存映射读取 | `src/eegstudio/viewer_core/source.py:221-227` |
 | numpy | `np.savez` / `np.load` | 金字塔与阶段包络的磁盘缓存 | `src/eegstudio/viewer_core/source.py:29-43`、`298-304` |
-| numpy | `np.fmin` / `np.fmax` | 多记录包络合并（忽略 NaN） | `src/eegstudio/viewer_core/timeline.py:341-342` |
+| numpy | `np.fmin` / `np.fmax` | 多记录包络合并（忽略 NaN） | `src/eegstudio/viewer_core/timeline.py:347-347` |
 | numpy | `np.linalg.eigh`、`np.linalg.svd`、`np.linalg.qr` | ICA 白化、对称去相关、初值 | `src/eegstudio/viewer_core/ica.py:77`、`87`、`93` |
 | scipy.signal | `butter(output="sos")`、`sosfiltfilt` | 显示滤波（零相位） | `src/eegstudio/viewer_core/display.py:49-57` |
 | scipy.signal | `iirnotch`、`filtfilt` | 显示陷波 | `src/eegstudio/viewer_core/display.py:61-63` |
@@ -484,7 +484,7 @@ def coarse_stats(lo: np.ndarray, hi: np.ndarray) -> tuple[np.ndarray, np.ndarray
 
 **摘录 5：一层曲线——增益、基线、坏段显示、裁剪、顶点。**
 
-src/eegstudio/viewer_core/viewmodel.py:736-748
+src/eegstudio/viewer_core/viewmodel.py:738-750
 ```
     def _layer(self, lo, hi, vis, width, height, ref, pane, key, color, centres, rect_masks, names, baseline=None):
         row_h = self._row_h

@@ -352,6 +352,100 @@ class StagedSource(StepSource):
             super()._check(t0, t1)
 
 
+class ComputedSource(SignalSource):
+    """A stage computed on demand for a short window by a function of the branch (``compute(t0, t1) -> (samples, time of the first sample)``), cached with a margin
+    around what was asked (panning inside it costs nothing). The sEEG branch's steps use it (the EEG branch's ``StepSource`` is bound to the EEG pipeline)."""
+
+    uses_pyramid = False
+
+    def __init__(self, key: str, label: str, names: list[str], fs: float, duration: float, compute, *, reference: str = SYSTEM, left_out=(), baseline=None,
+                 max_window_s: float = MAX_STEP_WINDOW_S):
+        self.key, self.label, self.names, self.fs, self.duration = key, label, list(names), float(fs), float(duration)
+        self.compute, self.reference, self.left_out = compute, reference, frozenset(left_out)
+        self.max_window_s = max_window_s
+        self._baseline = None if baseline is None else np.asarray(baseline, np.float32)
+        self._cache: tuple[float, float, np.ndarray] | None = None
+
+    def baseline(self):
+        return np.zeros(len(self.names), np.float32) if self._baseline is None else self._baseline
+
+    def _clamp(self, t0, t1):
+        return max(t0, 0.0), min(t1, self.duration)
+
+    def _check(self, t0, t1):
+        if t1 - t0 > self.max_window_s:
+            raise NotAvailable(f"{self.label}: 放大到 {self.max_window_s / 60:.0f} 分钟以内才能按需计算（当前 {(t1 - t0) / 60:.1f} 分钟；“运行到此步”之后任意缩放都能看）")
+
+    def ready(self, t0, t1, need_samples=False):
+        if t1 - t0 > self.max_window_s:
+            return True
+        a, b = self._clamp(t0, t1)
+        return b <= a or (self._cache is not None and self._cache[0] <= a + 1e-9 and self._cache[1] >= b - 1e-9)
+
+    def prepare(self, t0, t1):
+        self._check(t0, t1)
+        if self.ready(t0, t1):
+            return
+        lo, hi = self._clamp(t0, t1)
+        span = hi - lo
+        a, b = max(0.0, lo - span), min(self.duration, hi + span)
+        try:
+            arr, start = self.compute(a, b)
+        except ValueError as e:
+            raise NotAvailable(f"{self.label}：{e}") from e
+        self._cache = (start, start + arr.shape[1] / self.fs, arr.astype(np.float32))
+
+    def window(self, t0, t1):
+        self._check(t0, t1)
+        n = int(round((t1 - t0) * self.fs))
+        out = np.full((len(self.names), n), np.nan, np.float32)
+        lo, hi = self._clamp(t0, t1)
+        if hi <= lo:
+            return out
+        self.prepare(lo, hi)
+        a, _, arr = self._cache
+        i = int(round((lo - a) * self.fs))
+        off = int(round((lo - t0) * self.fs))
+        seg = arr[:, max(i, 0):max(i, 0) + (n - off)]
+        out[:, off:off + seg.shape[1]] = seg
+        return out
+
+    def envelope(self, t0, t1, px):
+        w = self.window(t0, t1)
+        return MinMaxPyramid(w, self.fs).window(0.0, w.shape[1] / self.fs, px)
+
+
+class ComputedStagedSource(ComputedSource):
+    """A ``ComputedSource`` whose whole-record min/max pyramid is stored ("run up to this step"): any span is drawn at once; a short one still from real samples."""
+
+    def __init__(self, *a, stage_file: str | Path, **kw):
+        super().__init__(*a, **kw)
+        with np.load(stage_file) as z:
+            levels = [(int(b), z[f"lo{i}"], z[f"hi{i}"]) for i, b in enumerate(z["blocks"])]
+            n = int(z["samples"])
+        self.pyr = MinMaxPyramid(np.broadcast_to(np.zeros(1, np.float32), (len(self.names), n)), self.fs, first_block=int(levels[0][0]), levels=levels)
+        self.pyr.levels[0] = self.pyr.levels[1]
+
+    def pyramid_for(self, t0, t1):
+        return (t1 - t0) > STAGE_SHORT_SPAN
+
+    def envelope(self, t0, t1, px):
+        if self.pyramid_for(t0, t1):
+            return self.pyr.window(t0, t1, px)
+        return super().envelope(t0, t1, px)
+
+    def ready(self, t0, t1, need_samples=False):
+        return True if self.pyramid_for(t0, t1) and not need_samples else super().ready(t0, t1, need_samples)
+
+    def prepare(self, t0, t1):
+        if not self.pyramid_for(t0, t1):
+            super().prepare(t0, t1)
+
+    def _check(self, t0, t1):
+        if not self.pyramid_for(t0, t1):
+            super()._check(t0, t1)
+
+
 def save_stage(path: str | Path, env, samples_in_stage: int) -> None:
     """Write the pyramid of a streamed stage (``StreamingEnvelope``) next to the others; atomic."""
     levels = env.levels()
