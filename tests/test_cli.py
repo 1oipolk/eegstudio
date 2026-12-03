@@ -29,7 +29,7 @@ def test_survey_confirm_extract_process_end_to_end(root, tmp_path, capsys):
     assert main(["ingest-confirm", str(plan), "--by", "tester", "--all-defaults"]) == 0
     assert main(["ingest-extract", str(plan), "--out", str(tmp_path / "rec")]) == 0
     manifest = json.loads((tmp_path / "rec" / "ingest_manifest.json").read_text(encoding="utf-8"))["results"]
-    assert manifest["EEGREC"] == "done" and manifest["SCALPSEEG"] == "done" and manifest["SEEGONLY"].startswith("skipped")
+    assert manifest["EEGREC"] == "done" and manifest["SCALPSEEG"] == "done" and manifest["SEEGONLY:seeg"].startswith("skipped: no output folder")  # (the sEEG-only file goes to the sEEG branch; no --out-seeg given)
     with ScalpRecord(tmp_path / "rec" / "EEGREC") as s:
         assert s.samples == 5000 and len(s.names) == 25
     out = tmp_path / "proc"

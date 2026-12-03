@@ -13,7 +13,7 @@ from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtProperty, pyqtSign
 
 from ..ingest.channels import AUX, SCALP, SEEG, UNKNOWN
 from ..ingest.extract import extract_batch
-from ..ingest.plan import IngestPlan, LayoutDecision, confirm_layout, resolve_channels, survey
+from ..ingest.plan import branch_reason, branches_of_type, effective_branches, effective_type, IngestPlan, LayoutDecision, confirm_layout, resolve_channels, survey
 from ..project import TYPE_NAMES, Project
 
 KIND_NAMES = {SCALP: "头皮", SEEG: "sEEG 触点", AUX: "辅助（EKG 等）", UNKNOWN: "未识别"}
@@ -53,6 +53,7 @@ class ImportBackend(QObject):
         self.operator = operator
         self._busy, self._progress, self._label, self._message = "", 0.0, "", ""
         self._load(project)
+        self._message = self._load_note.lstrip("；")
         self._verify = True
         self._chan_filter = "头皮+辅助+未识别"
         self._flag = {"cancel": False}
@@ -73,7 +74,10 @@ class ImportBackend(QObject):
         self.dir = project.work_root / "import"
         self.dir.mkdir(parents=True, exist_ok=True)
         self.plan_path = self.dir / "plan.json"
-        self.plan = IngestPlan.load(self.plan_path) if self.plan_path.exists() else None
+        self.plan = IngestPlan.load(self.plan_path) if self.plan_path.exists() else None  # (``load`` brings old branch choices in line with the rule)
+        self._load_note = self._reset_note(getattr(self.plan, "reset_layouts", []))
+        if self.plan is not None and self._load_note:
+            self.plan.save(self.plan_path)  # (the corrected choices are kept)
         self._folder = self.plan.root if self.plan else ""
         self._no21e = missing_21e(self.plan) if self.plan else set()
         self._edits = {}  # layout -> {"overrides": {str(index): {"kind", "name"}}, "aux": [names]} edited but not yet confirmed
@@ -81,7 +85,7 @@ class ImportBackend(QObject):
 
     def rebind(self, project: Project) -> None:
         self._load(project)
-        self._message = ""
+        self._message = self._load_note.lstrip("；")
         self._refresh()
         self._panel_open = bool(self.plan) and (self._snap.get("todo", 0) > 0 or any(not l["confirmed"] for l in self._snap.get("layouts", [])))
         self.changed.emit()
@@ -121,12 +125,17 @@ class ImportBackend(QObject):
         d = decision or self.plan.decision(r.layout)
         if not d.confirmed or r.layout in self._edits:
             return []
-        out = []
-        if "eeg" in d.branches and r.record_type != "seeg_only" and not self._extracted(r.id):
-            out.append("eeg")
-        if "seeg" in d.branches and r.record_type.startswith("seeg") and not self._extracted_seeg(r.id):
-            out.append("seeg")
-        return out
+        try:
+            eff = effective_branches(r, d)  # (what the confirmed classification allows: the same rule as the extraction)
+        except ValueError:
+            return []
+        return [b for b in eff if not (self._extracted if b == "eeg" else self._extracted_seeg)(r.id)]
+
+    def _allowed(self, r) -> list[str]:
+        try:
+            return effective_branches(r, self.plan.decision(r.layout))
+        except ValueError:
+            return []
 
     def _refresh(self) -> None:
         try:
@@ -143,18 +152,23 @@ class ImportBackend(QObject):
                 try:
                     cp = resolve_channels(rep, dec)
                     counts = dict(scalp=len(cp.scalp), seeg=len(cp.seeg), aux=len(cp.aux), skipped=len(cp.skipped))
-                    can_eeg, can_seeg = bool(cp.scalp) and rep.record_type != "seeg_only", bool(cp.seeg)
+                    rtype = effective_type(rep, dec)  # (by the classification as it stands, the person's edits included)
                 except ValueError as e:
                     counts, err = dict(scalp=0, seeg=0, aux=0, skipped=0), str(e)
-                    can_eeg = can_seeg = False
+                    rtype = rep.record_type
+                can = branches_of_type(rtype) if not err else []
+                can_eeg, can_seeg = "eeg" in can, "seeg" in can
+                eff = [b for b in dec.branches if b in can]  # a branch the file cannot go to is never shown as chosen
                 edited = fp in self._edits
                 status = "已修改，需重新确认" if edited and stored.confirmed else "已确认" if stored.confirmed else "待确认"
-                layouts.append(dict(fp=fp, short=fp[:8], files=len(recs), type=rep.record_type, typeName=TYPE_NAMES.get(rep.record_type, rep.record_type), fs=f"{rep.fs:g} Hz",
+                layouts.append(dict(fp=fp, short=fp[:8], files=len(recs), type=rtype, typeName=TYPE_NAMES.get(rtype, rtype) + ("（按你的修改）" if rtype != rep.record_type else ""), fs=f"{rep.fs:g} Hz",
                                     channels=len(rep.channels), counts=counts, status=status, confirmed=stored.confirmed and not edited, by=stored.confirmed_by if stored.confirmed else "",
                                     at=stored.confirmed_at[:16].replace("T", " ") if stored.confirmed else "", error=err, selected=fp == self._selected,
-                                    example=rep.id, extractable=rep.record_type != "seeg_only" or "seeg" in dec.branches,
-                                    branchEeg="eeg" in dec.branches, branchSeeg="seeg" in dec.branches, canEeg=can_eeg, canSeeg=can_seeg,
-                                    branchText=" + ".join(n for b, n in (("eeg", "EEG"), ("seeg", "sEEG")) if b in dec.branches),
+                                    example=rep.id, extractable=bool(eff),
+                                    branchEeg="eeg" in eff, branchSeeg="seeg" in eff, canEeg=can_eeg, canSeeg=can_seeg,
+                                    whyNotEeg="" if can_eeg else ("通道名有重复" if err else branch_reason(rtype if rtype != "seeg_with_scalp" else "seeg_only")),
+                                    whyNotSeeg="" if can_seeg else ("通道名有重复" if err else branch_reason(rtype if rtype != "seeg_with_scalp" else "eeg_only")),
+                                    branchText=" + ".join(n for b, n in (("eeg", "EEG"), ("seeg", "sEEG")) if b in eff) or "不能提取",
                                     warn=(f"{sum(1 for x in recs if x.id in self._no21e)} 个文件缺少 .21E（电极名文件）：通道名来自默认表，可能不对" if any(x.id in self._no21e for x in recs) else "")))
             channels = []
             if self._selected in plan.layouts():
@@ -168,7 +182,7 @@ class ImportBackend(QObject):
                         continue
                     channels.append(dict(index=c["index"], original=c["original"], name=name, kind=kind, kindIndex=KINDS.index(kind), kindName=KIND_NAMES[kind], evidence=c["evidence"],
                                          edited=bool(o), aux=kind == AUX, auxOn=name in aux_on, auxSeegOn=name in set(dec.include_aux_seeg)))
-            ready = [r for r in plan.records if plan.decision(r.layout).confirmed and r.layout not in self._edits and (r.record_type != "seeg_only" or "seeg" in plan.decision(r.layout).branches)]
+            ready = [r for r in plan.records if plan.decision(r.layout).confirmed and r.layout not in self._edits and self._allowed(r)]
             todo = [r for r in ready if self._wanted(r)]
             types: dict[str, int] = {}
             for r in plan.records:
@@ -293,10 +307,15 @@ class ImportBackend(QObject):
         """Give the selected layout to a branch ("eeg" / "seeg") or take it away; needs a new confirmation (the person decides, by name)."""
         if self.plan is None or self._selected not in self.plan.layouts() or branch not in ("eeg", "seeg"):
             return
+        row = next((l for l in self._g("layouts", []) if l["fp"] == self._selected), None)
+        if on and row is not None and not row["canEeg" if branch == "eeg" else "canSeeg"]:
+            self._changed(f"这种布局不能走 {'EEG' if branch == 'eeg' else 'sEEG'} 支线：" + row["whyNotEeg" if branch == "eeg" else "whyNotSeeg"])
+            return
         e = self._edit(self._selected)
-        cur = set(e["branches"])
+        can = [b for b in ("eeg", "seeg") if row is None or row["canEeg" if b == "eeg" else "canSeeg"]]
+        cur = {b for b in e["branches"] if b in can}
         (cur.add if on else cur.discard)(branch)
-        if not cur:
+        if not cur and can:
             self._changed("至少要选一个支线（EEG 或 sEEG）")
             return
         e["branches"] = [b for b in ("eeg", "seeg") if b in cur]
@@ -359,6 +378,7 @@ class ImportBackend(QObject):
                 if d is not None and d.confirmed:
                     plan.decisions[fp] = d
                     carried += 1
+        reset = plan.normalize_branches()  # (choices carried over from an older plan)
         self.plan, self._edits, self._busy = plan, {}, ""
         self._no21e = set(getattr(plan, "missing_21e", set()))
         self._selected = next((fp for fp, recs in plan.layouts().items() if recs[0].record_type != "seeg_only"), next(iter(plan.layouts()), ""))
@@ -366,7 +386,11 @@ class ImportBackend(QObject):
         self._panel_open = True
         n = len(plan.records)
         warn = f"；注意：{len(self._no21e)} 个文件旁边没有 .21E 电极名文件，通道名按 NK 默认表推断，请仔细核对分类" if self._no21e else ""
-        self._changed(f"扫描完成：{n} 个文件" + (f"；{carried} 种布局沿用了以前的确认" if carried else "") + "。请检查每种布局的通道分类并确认。" + warn if n else "这个文件夹里没有 .EEG 文件")
+        self._changed(f"扫描完成：{n} 个文件" + (f"；{carried} 种布局沿用了以前的确认" if carried else "") + "。请检查每种布局的通道分类并确认。" + warn + self._reset_note(reset) if n else "这个文件夹里没有 .EEG 文件")
+
+    @staticmethod
+    def _reset_note(reset: list[str]) -> str:
+        return (f"；{len(reset)} 种布局以前被确认给了它不能走的支线（只有 sEEG 触点的文件给了 EEG 支线，什么也不会提取），已改回待确认，建议是 sEEG 支线" if reset else "")
 
     # ------------------------------------------------------------------ layouts and channels
     @pyqtSlot(str)

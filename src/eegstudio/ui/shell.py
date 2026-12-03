@@ -88,8 +88,7 @@ class Shell(QObject):
             if r.on(b):
                 out[b] = (True, "")
             elif not r.exists(b):
-                out[b] = (False, ("这个录制没有头皮导联（只有 sEEG 触点）" if r.has_contacts else "导入时没有勾选 EEG 支线") if b == "eeg" else
-                                 ("植入前的 EEG 记录，没有 sEEG 触点" if r.record_type == "eeg_only" else "这个录制没有 sEEG 触点的记录（导入时没有勾选 sEEG 支线）"))
+                out[b] = (False, r.missing_reason(b))  # (the file has no such leads, or the import did not give them to the branch)
             else:
                 out[b] = (False, f"你没有让这个录制走 {BRANCH_NAMES[b]} 支线（① 记录页可以打开）")
         return out
@@ -116,9 +115,12 @@ class Shell(QObject):
                     notes.append(er["note"])
                 if r.has_scalp and r.has_contacts and not r.pairable:
                     notes.append("两边不能一起用：" + r.pair_reason())
+                if r.record_type == "seeg_with_scalp":  # a file with both kinds of leads of which one branch has not been imported (yet)
+                    notes += [f"{'头皮导联' if b == 'eeg' else '触点'}还没交给 {BRANCH_NAMES[b]} 支线" for b in BRANCHES if not r.exists(b)]
                 fs = float(meta.get("fs") or 0)
                 rows.append(dict(id=r.id, start=(r.start_local or "")[:16].replace("T", " "), type=r.record_type, typeName=TYPE_NAMES.get(r.record_type, r.record_type), fsText=f"{fs:g} Hz",
                                  hours=round(float(meta.get("samples") or 0) / fs / 3600, 2) if fs else 0.0, patient=r.patient_key[:6],
+                                 eegWhy="" if r.exists("eeg") else r.missing_reason("eeg"), seegWhy="" if r.exists("seeg") else r.missing_reason("seeg"),
                                  hasEeg=r.has_scalp, useEeg=r.use.get("eeg", True), eegState=(er or {}).get("state", "none"), eegStateText=(er or {}).get("stateText", "—"), eegPending=(er or {}).get("pending", 0),
                                  hasSeeg=r.has_contacts, useSeeg=r.use.get("seeg", True), seegQuality=(sr or {}).get("qualityName", "—"), seegResult=(sr or {}).get("result", "none"),
                                  seegResultText=(sr or {}).get("resultName", "—"), seegRemoved=(sr or {}).get("removed", 0), labelText=(er or {}).get("labelText", "—"),

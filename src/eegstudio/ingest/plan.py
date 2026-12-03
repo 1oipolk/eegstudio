@@ -33,11 +33,27 @@ class RecordInfo:
     channels: list[dict]  # {index, original, name, kind, evidence}
 
 
+BRANCHES = ("eeg", "seeg")
+
+
+def branches_of_type(rtype: str) -> list[str]:
+    """The branches a file of this type can go to: EEG needs the 19 core scalp leads, sEEG at least 8 contacts (``channels.record_type``)."""
+    return [b for b, ok in (("eeg", rtype in ("eeg_only", "seeg_with_scalp")), ("seeg", rtype in ("seeg_only", "seeg_with_scalp"))) if ok]
+
+
+def default_branches(rtype: str) -> list[str]:
+    """The proposal before a person chooses: the EEG branch where it is possible (unchanged for EEG files and sEEG files with scalp leads), the sEEG branch for a file that
+    has only contacts, none for a file in which neither was recognised (the person can reclassify its channels)."""
+    can = branches_of_type(rtype)
+    return ["eeg"] if "eeg" in can else can
+
+
 @dataclass
 class LayoutDecision:
     overrides: dict = field(default_factory=dict)  # str(index) -> {"kind": ..., "name": ...}
     include_aux: list[str] = field(default_factory=list)  # canonical aux names to copy with the scalp signal (e.g. ["EKG"])
     branches: list[str] = field(default_factory=lambda: ["eeg"])  # which branches take this layout: "eeg" (scalp leads), "seeg" (contacts); both when both are listed
+    # (the default here is only for old plans; ``IngestPlan.decision`` proposes by the file's type, and only the branches the confirmed classification allows count: ``effective_branches``)
     include_aux_seeg: list[str] = field(default_factory=list)  # aux names to copy with the contacts (the sEEG branch's own choice)
     confirmed: bool = False
     confirmed_by: str = ""
@@ -66,7 +82,34 @@ class IngestPlan:
                     confirmed_layouts=sum(1 for d in self.decisions.values() if d.confirmed))
 
     def decision(self, layout: str) -> LayoutDecision:
-        return self.decisions.setdefault(layout, LayoutDecision())
+        if layout not in self.decisions:
+            rep = next((r for r in self.records if r.layout == layout), None)
+            self.decisions[layout] = LayoutDecision(branches=default_branches(rep.record_type) if rep is not None else ["eeg"])
+        return self.decisions[layout]
+
+    def normalize_branches(self) -> list[str]:
+        """Bring the stored branch choices in line with what each layout allows (plans written before the rule existed proposed the EEG branch for every layout, also for
+        files with only contacts). A choice that was never confirmed becomes the proposal for the file's type; a confirmed choice keeps the branches it allows; a confirmed
+        choice that allows none (an sEEG-only layout confirmed for the EEG branch: it never extracted anything) goes back to "to be confirmed". Returns those layouts."""
+        reset = []
+        for fp, recs in self.layouts().items():
+            d = self.decisions.get(fp)
+            if d is None:
+                continue
+            try:
+                t = effective_type(recs[0], d)
+            except ValueError:  # (duplicate names after the overrides: shown as an error on the page)
+                continue
+            if not d.confirmed:
+                d.branches = default_branches(t)
+                continue
+            ok = [b for b in d.branches if b in branches_of_type(t)]
+            if ok:
+                d.branches = ok
+            elif branches_of_type(t):
+                d.branches, d.confirmed, d.confirmed_by, d.confirmed_at = default_branches(t), False, "", ""
+                reset.append(fp)
+        return reset
 
     # ------------------------------------------------------------------ persistence
     def save(self, path: str | Path) -> None:
@@ -76,9 +119,13 @@ class IngestPlan:
 
     @classmethod
     def load(cls, path: str | Path) -> "IngestPlan":
+        """The saved plan, with its branch choices brought in line with the rule (``normalize_branches``; the layouts that went back to "to be confirmed" are in
+        ``plan.reset_layouts``)."""
         d = json.loads(Path(path).read_text(encoding="utf-8"))
-        return cls(d["root"], d["created"], [RecordInfo(**r) for r in d["records"]],
+        plan = cls(d["root"], d["created"], [RecordInfo(**r) for r in d["records"]],
                    {k: LayoutDecision(**v) for k, v in d.get("decisions", {}).items()})
+        plan.reset_layouts = plan.normalize_branches()
+        return plan
 
 
 def survey(root: str | Path, progress=None) -> IngestPlan:
@@ -104,27 +151,36 @@ def survey(root: str | Path, progress=None) -> IngestPlan:
 
 
 def confirm_layout(plan: IngestPlan, layout: str, *, by: str, overrides: dict | None = None, include_aux: list[str] | None = None,
-                   branches: list[str] | None = None, include_aux_seeg: list[str] | None = None) -> LayoutDecision:
+                   branches: list[str] | None = None, include_aux_seeg: list[str] | None = None, where_possible: bool = False) -> LayoutDecision:
     """Record a person's decision for one layout. ``overrides`` maps a source channel index to {"kind": ..., "name": ...}.
-    ``branches``: which branches take the layout (``["eeg"]``, ``["seeg"]`` or both; unchanged when None)."""
+    ``branches``: which branches take the layout (``["eeg"]``, ``["seeg"]`` or both; unchanged when None). A branch the layout cannot go to (by the confirmed
+    classification) is refused, unless ``where_possible`` (a bulk confirmation of many layouts: "these branches where the file allows them")."""
     if layout not in plan.layouts():
         raise KeyError(f"unknown layout {layout}")
     if not by.strip():
         raise ValueError("confirmation needs the name of the person who confirms")
-    d = plan.decision(layout)
+    old = plan.decision(layout)
     for idx, o in (overrides or {}).items():
         if o.get("kind") not in (None, *KINDS):
             raise ValueError(f"bad kind {o.get('kind')!r}")
-    d.overrides = {str(k): dict(v) for k, v in (overrides or d.overrides).items()}
-    d.include_aux = list(include_aux if include_aux is not None else d.include_aux)
-    d.include_aux_seeg = list(include_aux_seeg if include_aux_seeg is not None else d.include_aux_seeg)
     if branches is not None:
-        bad = [b for b in branches if b not in ("eeg", "seeg")]
+        bad = [b for b in branches if b not in BRANCHES]
         if bad or not branches:
             raise ValueError(f"branches must be a non-empty subset of eeg, seeg (got {branches!r})")
-        d.branches = [b for b in ("eeg", "seeg") if b in branches]
+    # the new decision is checked as a whole before it replaces the old one (a refused confirmation leaves the old one as it was)
+    d = LayoutDecision(overrides={str(k): dict(v) for k, v in (overrides or old.overrides).items()},
+                       include_aux=list(include_aux if include_aux is not None else old.include_aux),
+                       branches=[b for b in BRANCHES if b in branches] if branches is not None else list(old.branches),
+                       include_aux_seeg=list(include_aux_seeg if include_aux_seeg is not None else old.include_aux_seeg))
+    rep = plan.layouts()[layout][0]
+    t = effective_type(rep, d)  # (with the overrides just given: the classification the person confirms; raises for duplicate names)
+    can = branches_of_type(t)
+    if branches is not None and not where_possible and not set(d.branches) <= set(can):
+        raise ValueError(f"这种布局不能走 {'、'.join(b for b in d.branches if b not in can)} 支线（按确认的通道分类：{branch_reason(t)}）")
+    d.branches = [b for b in d.branches if b in can] or default_branches(t)
     d.confirmed, d.confirmed_by = True, by.strip()
     d.confirmed_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    plan.decisions[layout] = d
     return d
 
 
@@ -170,3 +226,22 @@ def resolve_channels(record: RecordInfo, decision: LayoutDecision) -> ChannelPla
     chosen = {c.index for c in scalp + aux + seeg}
     seeg_aux = [c for c in infos if c.kind == AUX and c.name in set(decision.include_aux_seeg)]
     return ChannelPlan(scalp, aux, seeg, [c for c in infos if c.index not in chosen], seeg_aux)
+
+
+def effective_type(record: RecordInfo, decision: LayoutDecision) -> str:
+    """The file's type by the classification as confirmed (the person's overrides included), not by the automatic one: e.g. contacts the automatic rule did not
+    recognise and the person marked as contacts make a file that was "unknown" a sEEG file. Raises ValueError like ``resolve_channels``."""
+    cp = resolve_channels(record, decision)
+    return record_type(cp.scalp + cp.seeg)
+
+
+def effective_branches(record: RecordInfo, decision: LayoutDecision) -> list[str]:
+    """The chosen branches that the confirmed classification allows (what extraction does)."""
+    can = branches_of_type(effective_type(record, decision))
+    return [b for b in decision.branches if b in can]
+
+
+def branch_reason(rtype: str) -> str:
+    """Why a branch is not possible for a file of this type (for the page)."""
+    return {"eeg_only": "没有 sEEG 触点（少于 8 个）", "seeg_only": "没有完整的头皮 19 导", "unknown": "既没有完整的头皮 19 导，也没有 sEEG 触点；可以在通道表里改分类",
+            "seeg_with_scalp": ""}.get(rtype, "")

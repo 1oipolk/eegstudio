@@ -79,7 +79,7 @@ def test_confirmation_needs_a_name_and_extraction_needs_confirmation(imp, nkt):
     assert sum(1 for l in imp.layouts if l["confirmed"]) == 1 and next(l for l in imp.layouts if l["confirmed"])["by"] == "tester"
     imp.confirmAll()
     assert all(l["confirmed"] and l["by"] == "tester" for l in imp.layouts) and "3 种" in imp.message or "2 种" in imp.message
-    assert imp.todo == 2  # the sEEG-only file is registered, never extracted
+    assert imp.todo == 3  # the sEEG-only file goes to the sEEG branch by default
 
 
 def test_channel_edits_need_a_new_confirmation_and_feed_the_extraction(imp, nkt):
@@ -92,7 +92,7 @@ def test_channel_edits_need_a_new_confirmation_and_feed_the_extraction(imp, nkt)
     imp.setAuxOn(aux["index"], True)
     row = next(l for l in imp.layouts if l["fp"] == sc["fp"])
     assert row["status"] == "已修改，需重新确认" and row["counts"]["aux"] == 1 and not row["confirmed"]
-    assert imp.todo == 1  # the edited layout waits for its new confirmation; the EEG layout is still confirmed
+    assert imp.todo == 2  # the edited layout waits for its new confirmation; the EEG layout and the sEEG-only one are still confirmed
     first = next(c for c in imp.channels if c["kind"] == "scalp")
     imp.setChannelName(first["index"], "FpONE")
     assert next(c for c in imp.channels if c["index"] == first["index"])["name"] == "FpONE" and next(c for c in imp.channels if c["index"] == first["index"])["edited"]
@@ -120,13 +120,13 @@ def test_extraction_writes_records_without_the_folder_name_and_is_resumable(imp,
     imp.extract()
     assert imp.busy == "extract"
     assert wait(lambda: imp.busy == "")
-    assert got == [1] and "2 个成功" in imp.message and imp.todo == 0 and "已提取 2" in imp.extractInfo
+    assert got == [1] and imp.todo == 0 and "已提取 3" in imp.extractInfo, imp.message
     recs = imp.project.records_dir
     assert sorted(p.name for p in recs.iterdir() if (p / "done.json").exists()) == ["EEGREC", "SCALPSEEG"] and not (recs / "SEEGONLY").exists()
     meta = json.loads((recs / "SCALPSEEG" / "meta.json").read_text(encoding="utf-8"))
     assert "Some Patient Name" not in json.dumps(meta) and "Some Patient Name" not in (recs / "SCALPSEEG" / "seeg_registry.json").read_text(encoding="utf-8")
     assert any(c["name"].upper().startswith("EKG") and c["kind"] == "aux" for c in meta["channels"])  # the ticked auxiliary channel came along
-    assert {e.id for e in imp.project.entries()} == {"EEGREC", "SCALPSEEG"}
+    assert {e.id for e in imp.project.entries()} == {"EEGREC", "SCALPSEEG"} and (imp.seeg_dir / "SEEGONLY" / "done.json").exists()
     imp.extract()
     assert "没有可提取" in imp.message  # nothing is done twice
 
@@ -140,7 +140,7 @@ def test_a_new_scan_keeps_earlier_confirmations_of_identical_layouts(imp, nkt, t
     write_recording(nkt, "EEGREC2", EEG_LAYOUT, seed=9, fs=500, samples=5000)
     again.scan()
     assert wait(lambda: again.busy == "")
-    assert "沿用" in again.message and all(l["confirmed"] for l in again.layouts if l["type"] != "x") and again.todo == 3
+    assert "沿用" in again.message and all(l["confirmed"] for l in again.layouts if l["type"] != "x") and again.todo == 4
 
 
 def test_channel_filter_hides_the_shaft_contacts_by_default(imp, nkt):
@@ -164,8 +164,16 @@ def test_the_import_gives_each_layout_to_the_branches_the_person_chooses(imp, nk
     eeg = next(l for l in imp.layouts if l["type"] == "eeg_only")
     assert (sc["branchEeg"], sc["branchSeeg"], sc["canEeg"], sc["canSeeg"]) == (True, False, True, True)  # the default is the EEG branch: nothing changes for the EEG workflow
     assert (only["canEeg"], only["canSeeg"], eeg["canEeg"], eeg["canSeeg"]) == (False, True, True, False)
+    # a branch the file cannot take is never shown as chosen (unticked and greyed out, with the reason); the sEEG-only file is proposed for the sEEG branch
+    assert (only["branchEeg"], only["branchSeeg"], only["branchText"]) == (False, True, "sEEG") and "19" in only["whyNotEeg"] and only["whyNotSeeg"] == ""
+    assert (eeg["branchSeeg"], eeg["whyNotSeeg"] != "", sc["whyNotEeg"], sc["whyNotSeeg"]) == (False, True, "", "")
+    imp.selectLayout(only["fp"])
+    imp.setBranch("eeg", True)
+    assert "不能走 EEG" in imp.message and next(l for l in imp.layouts if l["fp"] == only["fp"])["branchText"] == "sEEG"
+    imp.setBranch("seeg", False)
+    assert "至少要选一个支线" in imp.message
     imp.confirmAll()
-    assert imp.todo == 2  # EEG + scalp-with-seeg go to the EEG branch only; the sEEG-only file waits for a choice
+    assert imp.todo == 3  # EEG + scalp-with-seeg go to the EEG branch, the sEEG-only file to the sEEG branch
     imp.selectLayout(sc["fp"])
     imp.setBranch("seeg", True)
     row = next(l for l in imp.layouts if l["fp"] == sc["fp"])
@@ -177,10 +185,6 @@ def test_the_import_gives_each_layout_to_the_branches_the_person_chooses(imp, nk
     imp.setBranch("eeg", True)
     aux = next(c for c in imp.channels if c["kind"] == "aux" and c["name"].upper().startswith("EKG"))
     imp.setSeegAuxOn(aux["index"], True)
-    imp.confirmSelected()
-    imp.selectLayout(only["fp"])
-    imp.setBranch("seeg", True)
-    imp.setBranch("eeg", False)
     imp.confirmSelected()
     assert next(l for l in imp.layouts if l["fp"] == only["fp"])["branchText"] == "sEEG"
     assert imp.todo == 3  # the EEG file, the scalp-with-seeg file (both branches), the sEEG-only file
@@ -197,3 +201,49 @@ def test_the_import_gives_each_layout_to_the_branches_the_person_chooses(imp, nk
     assert imp.seegFolder == str(seeg)
     imp.extract()
     assert "没有可提取" in imp.message
+
+
+def test_an_old_plan_that_gave_an_seeg_only_layout_to_the_eeg_branch_is_corrected(imp, nkt):
+    """Plans written before the rule proposed the EEG branch for every layout: an sEEG-only layout confirmed that way never extracted anything (the EEG box was ticked and
+    greyed out, so it could not even be unticked). Loading such a plan puts it back to 'to be confirmed' with the sEEG branch proposed, and says so."""
+    scanned(imp, nkt)
+    data = json.loads((imp.dir / "plan.json").read_text(encoding="utf-8"))
+    only_fp = next(r["layout"] for r in data["records"] if r["id"] == "SEEGONLY")
+    eeg_fp = next(r["layout"] for r in data["records"] if r["id"] == "EEGREC")
+    for fp in {r["layout"] for r in data["records"]}:
+        data["decisions"].setdefault(fp, dict(overrides={}, include_aux=[], include_aux_seeg=[], confirmed=False, confirmed_by="", confirmed_at=""))["branches"] = ["eeg"]  # (the old default, also for the sEEG-only layout)
+    data["decisions"][only_fp].update(confirmed=True, confirmed_by="old", confirmed_at="2026-11-01T00:00:00+00:00")
+    data["decisions"][eeg_fp].update(confirmed=True, confirmed_by="old", confirmed_at="2026-11-01T00:00:00+00:00")
+    (imp.dir / "plan.json").write_text(json.dumps(data), encoding="utf-8")
+    again = ImportBackend(imp.project, "x")
+    only = next(l for l in again.layouts if l["fp"] == only_fp)
+    assert not only["confirmed"] and (only["branchEeg"], only["branchSeeg"]) == (False, True) and "改回待确认" in again.message
+    assert next(l for l in again.layouts if l["fp"] == eeg_fp)["confirmed"]  # a confirmation that was possible stays
+    assert json.loads((imp.dir / "plan.json").read_text(encoding="utf-8"))["decisions"][only_fp]["confirmed"] is False  # (kept on disk)
+
+
+def test_reclassifying_channels_changes_which_branches_a_layout_can_take(imp, nkt):
+    """Which branches a layout can take follows the classification the person confirms, not the automatic one: an EEG file whose unrecognised channels are marked as
+    contacts can go to the sEEG branch, and the record says what the file is by that classification."""
+    scanned(imp, nkt)
+    imp.operatorName = "tester"
+    eeg = next(l for l in imp.layouts if l["type"] == "eeg_only")
+    imp.selectLayout(eeg["fp"])
+    imp.setChannelFilter("全部")
+    assert not next(l for l in imp.layouts if l["fp"] == eeg["fp"])["canSeeg"]
+    from eegstudio.ui.import_backend import KINDS  # (the kinds are indexed as on the page)
+    scalp = [c for c in imp.channels if c["kind"] == "scalp"]
+    for i, c in enumerate(scalp[-8:]):  # eight scalp leads renamed as contacts of one shaft and marked as contacts: 11 scalp leads are left (no full 19), 8 contacts
+        imp.setChannelName(c["index"], f"Z'{i + 1}")
+        imp.setChannelKind(c["index"], KINDS.index("seeg"))
+    row = next(l for l in imp.layouts if l["fp"] == eeg["fp"])
+    assert row["type"] == "seeg_only" and "按你的修改" in row["typeName"] and (row["canEeg"], row["canSeeg"]) == (False, True) and not row["branchEeg"]
+    imp.setBranch("seeg", True)
+    imp.confirmSelected()
+    row = next(l for l in imp.layouts if l["fp"] == eeg["fp"])
+    assert row["confirmed"] and row["branchText"] == "sEEG", (row, imp.message)
+    imp.extract()
+    assert wait(lambda: imp.busy == "")
+    meta = json.loads((imp.seeg_dir / "EEGREC" / "meta.json").read_text(encoding="utf-8"))
+    assert meta["record_type"] == "seeg_only" and [c["name"] for c in meta["channels"]] == [f"Z'{i}" for i in range(1, 9)]
+    assert not (imp.project.records_dir / "EEGREC" / "done.json").exists()

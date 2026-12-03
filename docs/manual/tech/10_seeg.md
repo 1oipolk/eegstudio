@@ -29,7 +29,7 @@
 
 ### 10.3 提取
 
-- **支线选择**：`LayoutDecision.branches`（默认 `["eeg"]`，不改变 EEG 工作流）；`["seeg"]`、`["eeg", "seeg"]` 由确认布局的人选择（导入页的勾选框，或 `ingest-confirm --branches`）；sEEG 辅助通道另有 `include_aux_seeg`。
+- **支线选择**：`LayoutDecision.branches`。能走哪条支线由**确认后的通道分类**决定（`plan.effective_type`：人改过的类别也算；EEG 要完整的头皮 19 导，sEEG 要至少 8 个触点，即 `channels.record_type`），提取只做选中且可走的那些（`plan.effective_branches`）；写进记录的 `record_type` 也是确认后的类型。默认（`plan.default_branches`）：能走 EEG 的走 EEG（EEG 文件和含头皮的 sEEG 文件，不改变 EEG 工作流），只有触点的走 sEEG，两者都认不出的什么也不选。单个布局被明确给了走不了的支线时 `confirm_layout` 拒绝并写原因；批量确认（`where_possible=True`，命令行的 `--all-defaults --branches`）只取可走的。旧计划里把只有触点的布局确认给了 EEG（以前所有布局默认 EEG，导入页的 EEG 勾又是灰的、取消不了，这种确认什么也不提取）的，读计划时（`IngestPlan.normalize_branches`）改回待确认、建议 sEEG，并在导入页提示；`["seeg"]`、`["eeg", "seeg"]` 由确认布局的人选择（导入页的勾选框，或 `ingest-confirm --branches`）；sEEG 辅助通道另有 `include_aux_seeg`。
 - `extract_batch(plan, out_dir, out_seeg=…)`：EEG 记录写 `out_dir`，sEEG 记录写 `out_seeg`（工作文件夹里的 `records_seeg`）；结果表里 sEEG 的键是 `"<id>:seeg"`。同一个文件交给两条支线时**只读一遍**（`stream_copy`：数据区按样本交错，读几列和读全部一样慢；5-6 盘的 4 小时文件约 3.3 分钟）。
 - sEEG 记录文件夹：`signal.npy`（int16，行 × 采样点，原采样率；只含触点和选中的辅助通道，不含未知输入和头皮）、`meta.json`（每行 `uid`、`name`、`kind`、`source_index`、`uv_per_count`、`shaft`、`contact`；`shafts`；`stim` 摘要；来源只存文件名；`extraction.skipped`）、`doctor_events.json`、`stim.json`、`done.json`。
 - 开发测试集（11 个文件，7 种布局）的实测：EEG + sEEG 一共 16 条记录，共读 425 秒（含逐点核验）；sEEG 记录 18.9 GB（原文件约 35 GB）。

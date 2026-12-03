@@ -941,6 +941,47 @@ def main(argv: list[str]) -> int:
         shell.setBranch("seeg")
         assert wait(app, lambda: not parts["timeline"].busy, 120)
 
+    @step("the import page: an sEEG-only layout has the EEG box unticked and greyed out with the reason, the sEEG box ticked; a file with both kinds of leads can take either or both")
+    def _():
+        from nkfile import EEG_LAYOUT, SEEG_ONLY_LAYOUT, SEEG_SCALP_LAYOUT, write_recording
+        nkt = scratch / "nkt_source"
+        write_recording(nkt, "IMPEEG", EEG_LAYOUT, seed=1, fs=500, samples=2000)
+        write_recording(nkt, "IMPBOTH", SEEG_SCALP_LAYOUT, seed=2, fs=500, samples=2000)
+        write_recording(nkt, "IMPONLY", SEEG_ONLY_LAYOUT, seed=3, fs=500, samples=2000)
+        importer = parts["importer"]
+        ui.item("pages").setProperty("currentIndex", 0)
+        pump(app, 100)
+        importer.setFolder(str(nkt))
+        importer.scan()
+        assert wait(app, lambda: importer.busy == "" and importer.plan is not None, 60), importer.message
+        importer.setPanelOpen(True)
+        pump(app, 200)
+        rows = {l["type"]: l for l in importer.layouts}
+        ui.click("layout_" + rows["seeg_only"]["short"])
+        pump(app, 100)
+        assert importer.selectedLayout == rows["seeg_only"]["fp"]
+        assert ui.prop("branchEeg", "checked") is False and ui.prop("branchEeg", "enabled") is False, (ui.prop("branchEeg", "checked"), ui.prop("branchEeg", "enabled"))
+        assert ui.prop("branchSeeg", "checked") is True and ui.prop("branchSeeg", "enabled") is True
+        assert ui.visible_on_screen(ui.item("branchWhyNot")) and "不能走 EEG" in ui.prop("branchWhyNot", "text"), ui.prop("branchWhyNot", "text")
+        ui.click("branchEeg")  # (greyed out: nothing happens)
+        assert ui.prop("branchEeg", "checked") is False and next(l for l in importer.layouts if l["fp"] == rows["seeg_only"]["fp"])["branchText"] == "sEEG"
+        ui.click("layout_" + rows["seeg_with_scalp"]["short"])
+        pump(app, 100)
+        assert ui.prop("branchEeg", "checked") is True and ui.prop("branchEeg", "enabled") is True and ui.prop("branchSeeg", "checked") is False and ui.prop("branchSeeg", "enabled") is True
+        assert not ui.visible_on_screen(ui.item("branchWhyNot"))
+        ui.click("branchSeeg")
+        row = next(l for l in importer.layouts if l["fp"] == rows["seeg_with_scalp"]["fp"])
+        assert ui.prop("branchSeeg", "checked") is True and row["branchText"] == "EEG + sEEG" and row["status"] == "待确认", (ui.prop("branchSeeg", "checked"), row["branchText"], row["status"])
+        ui.click("branchEeg")
+        assert next(l for l in importer.layouts if l["fp"] == rows["seeg_with_scalp"]["fp"])["branchText"] == "sEEG"  # (either branch alone is fine)
+        ui.click("branchSeeg")  # the last one cannot be taken away
+        assert "至少要选一个支线" in importer.message and ui.prop("branchSeeg", "checked") is True, (importer.message, ui.prop("branchSeeg", "checked"))
+        ui.click("layout_" + rows["eeg_only"]["short"])
+        pump(app, 100)
+        assert ui.prop("branchSeeg", "enabled") is False and ui.prop("branchSeeg", "checked") is False and "不能走 sEEG" in ui.prop("branchWhyNot", "text")
+        ui.shot("11_import_branches")
+        importer.setPanelOpen(False)
+
     @step("Qt reported no QML errors or warnings (binding loops, undefined properties, type errors) during all of this")
     def _():
         bad = [m for m in QT_MESSAGES if not any(k in m for k in KNOWN_WARNINGS)]

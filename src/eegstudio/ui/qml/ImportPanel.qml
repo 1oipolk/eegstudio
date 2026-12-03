@@ -8,7 +8,7 @@ Rectangle {
     color: "#eef2f5"
     property var kindNames: ["头皮", "sEEG 触点", "辅助（EKG 等）", "未识别"]
     // the layout being inspected (its branch choice is shown and changed here)
-    readonly property var sel: importer.layouts.find(l => l.selected) || ({ canEeg: false, canSeeg: false, branchEeg: false, branchSeeg: false })
+    readonly property var sel: importer.layouts.find(l => l.selected) || ({ canEeg: false, canSeeg: false, branchEeg: false, branchSeeg: false, whyNotEeg: "", whyNotSeeg: "" })
     component CB: Button { font.pixelSize: 12; implicitHeight: 26; implicitWidth: Math.max(implicitContentWidth + leftPadding + rightPadding, 28); topPadding: 2; bottomPadding: 2; leftPadding: 10; rightPadding: 10 }
 
     ColumnLayout { anchors.fill: parent; anchors.margins: 8; spacing: 5
@@ -36,6 +36,9 @@ Rectangle {
             Text { font.pixelSize: 12; font.bold: true; color: "#243746"; text: "这种布局交给" }
             CheckBox { objectName: "branchEeg"; text: "EEG 支线（头皮导联）"; font.pixelSize: 12; enabled: panel.sel.canEeg; checked: panel.sel.branchEeg; onToggled: importer.setBranch("eeg", checked) }
             CheckBox { objectName: "branchSeeg"; text: "sEEG 支线（触点）"; font.pixelSize: 12; enabled: panel.sel.canSeeg; checked: panel.sel.branchSeeg; onToggled: importer.setBranch("seeg", checked) }
+            // a branch the layout cannot go to is unticked and greyed out, with the reason (by the channel classification as it stands: reclassifying channels can change it)
+            Text { objectName: "branchWhyNot"; font.pixelSize: 10; color: "#8795a3"; visible: !panel.sel.canEeg || !panel.sel.canSeeg
+                text: (!panel.sel.canEeg ? "不能走 EEG：" + panel.sel.whyNotEeg : "") + (!panel.sel.canEeg && !panel.sel.canSeeg ? "；" : "") + (!panel.sel.canSeeg ? "不能走 sEEG：" + panel.sel.whyNotSeeg : "") }
             Text { font.pixelSize: 10; color: "#6b7a89"; elide: Text.ElideMiddle; Layout.fillWidth: true; visible: panel.sel.branchSeeg; text: "sEEG 记录提取到 " + importer.seegFolder }
         }
         RowLayout { Layout.fillWidth: true; visible: importer.channels.length > 0 || importer.layouts.length > 0
@@ -77,6 +80,6 @@ Rectangle {
             CB { text: "取消"; visible: importer.busy !== ""; onClicked: importer.cancel() }
         }
         Text { Layout.fillWidth: true; font.pixelSize: 10; color: "#8a5a00"; wrapMode: Text.WordWrap
-            text: "确认需要操作者姓名（窗口右上角的“操作者”框，或启动脚本的参数）。未确认的布局不会被提取；布局默认只交给 EEG 支线，仅含 sEEG 触点的文件要勾选 sEEG 支线才会提取（到工作文件夹里的 records_seeg）。提取可以随时取消，下次从断点继续。" }
+            text: "确认需要操作者姓名（窗口右上角的“操作者”框，或启动脚本的参数）。未确认的布局不会被提取。默认：EEG 文件和含头皮导联的 sEEG 文件交给 EEG 支线，只有触点的文件交给 sEEG 支线（提取到工作文件夹里的 records_seeg）；含头皮的 sEEG 文件要同时做 sEEG，就再勾上 sEEG 支线（文件只读一遍）。走不了的支线是灰的，旁边写原因；在通道表里改了分类，能走哪条支线会跟着变。提取可以随时取消，下次从断点继续。" }
     }
 }

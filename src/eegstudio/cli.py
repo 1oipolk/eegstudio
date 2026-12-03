@@ -32,7 +32,7 @@ def _cmd_confirm(a) -> int:
         n = confirm_all_defaults(plan, by=a.by)
         if a.branches:  # the explicit bulk confirmation can also say which branches take the layouts
             for fp in plan.layouts():
-                confirm_layout(plan, fp, by=a.by, branches=a.branches, include_aux_seeg=a.include_aux_seeg)
+                confirm_layout(plan, fp, by=a.by, branches=a.branches, include_aux_seeg=a.include_aux_seeg, where_possible=True)  # (an sEEG-only layout gets only sEEG)
     else:
         print("nothing to do: pass --layout FINGERPRINT (repeatable) or --all-defaults", file=sys.stderr)
         return 2

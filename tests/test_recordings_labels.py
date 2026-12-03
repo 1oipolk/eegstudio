@@ -50,6 +50,16 @@ def test_recordings_have_the_branches_that_took_them_and_a_clock_that_is_checked
     assert s["pairable"] and s["eeg"] and s["seeg"] and s["useEeg"] and s["useSeeg"]
 
 
+def test_a_missing_branch_says_whether_the_file_lacks_the_leads_or_the_import_left_them_out(tmp_path):
+    work = make_work(tmp_path)
+    fake_eeg_record(work, "S2", start="2026-01-01T12:00:00")  # a file with scalp leads AND contacts whose contacts were not given to the sEEG branch
+    write_seeg_record(work / "records_seeg", "O1", fs=FS, seconds=5, names=NAMES, start_local="2026-01-01T13:00:00")  # contacts only (seegfile writes seeg_only)
+    recs = {r.id: r for r in rc.list_recordings(work)}
+    s2, e1, o1 = recs["S2"], recs["E1"], recs["O1"]
+    assert "有 sEEG 触点" in s2.missing_reason("seeg") and "导入" in s2.missing_reason("seeg") and s2.pair_reason() == s2.missing_reason("seeg")
+    assert "植入前" in e1.missing_reason("seeg") and "19" in o1.missing_reason("eeg") and "导入时" not in o1.missing_reason("eeg")
+
+
 def test_the_same_clock_is_a_fact_that_can_fail(tmp_path):
     work = make_work(tmp_path, seeg_start="2026-01-01T10:00:07")
     r = rc.get_recording(work, "R1")

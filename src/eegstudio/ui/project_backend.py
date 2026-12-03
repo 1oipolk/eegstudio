@@ -8,7 +8,7 @@ from ..project import Project, batch_process
 
 STATE_TEXT = dict(none="未处理", fresh="已处理", stale="参数已改", error="出错")
 LABEL_TEXT = dict(done="审阅完成", some="有人工段", draft="有未完成的人工段", none="—")  # (the person's segments are the final labels; doctor / model labels do not count)
-TYPE_FILTERS = {"全部": None, "EEG": "eeg_only", "sEEG文件·头皮导联": "seeg_with_scalp", "仅sEEG（不可处理）": "seeg_only"}
+TYPE_FILTERS = {"全部": None, "EEG": "eeg_only", "sEEG文件·头皮导联": "seeg_with_scalp", "仅sEEG": "seeg_only"}  # (the EEG branch cannot process those; the sEEG branch can)
 
 
 class _Signals(QObject):

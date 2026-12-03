@@ -18,7 +18,7 @@ import numpy as np
 
 from .nk import GAIN_RULE_VERSION, NkRecording
 from .nk_meta import read_cmt, read_log
-from .plan import ChannelPlan, IngestPlan, RecordInfo, resolve_channels
+from .plan import ChannelPlan, IngestPlan, RecordInfo, branch_reason, branches_of_type, effective_branches, effective_type, resolve_channels
 from .scalp_record import KIND
 
 
@@ -109,14 +109,13 @@ def scalp_job(record: RecordInfo, plan: IngestPlan, out_dir: Path) -> tuple[Path
     final, part = out_dir / record.id, out_dir / f"{record.id}.partial"
     if (final / "done.json").exists():
         return None
-    if record.record_type == "seeg_only":
-        raise ValueError(f"{record.id} is seeg_only: nothing to extract (register it for the sEEG pipeline)")
     decision = plan.decision(record.layout)
     if not decision.confirmed:
         raise PermissionError(f"layout {record.layout} of {record.id} has not been confirmed by a person")
     cp: ChannelPlan = resolve_channels(record, decision)
-    if not cp.scalp:
-        raise ValueError(f"{record.id}: no scalp channels after the confirmed decision")
+    t = effective_type(record, decision)
+    if "eeg" not in branches_of_type(t):  # (by the confirmed classification, not the automatic one)
+        raise ValueError(f"{record.id} is {t} by the confirmed classification: nothing for the EEG branch ({branch_reason(t)})")
     return final, part, cp, [c.index for c in cp.extract]
 
 
@@ -130,7 +129,7 @@ def finish_scalp(record: RecordInfo, plan: IngestPlan, cp: ChannelPlan, src: Pat
     channels = [dict(name=c.name, original=c.original, kind=c.kind, source_index=c.index, uv_per_count=gains[c.index]) for c in cp.extract]
     log, cmt = sidecars(src)
     meta = dict(schema=1, gain_rule=GAIN_RULE_VERSION, gain_word=gain_word, kind=KIND, id=record.id, fs=record.fs, samples=record.samples, start_local=record.start_local, model=record.model,
-                patient_key=record.patient_key, record_type=record.record_type, channels=channels,
+                patient_key=record.patient_key, record_type=effective_type(record, decision), channels=channels,
                 source=dict(name=src.name, root_id=hashlib.sha1(str(plan.root).encode("utf-8")).hexdigest()[:10], size=st.st_size, mtime_ns=st.st_mtime_ns,
                             layout=record.layout, source_channels=len(record.channels)),  # (no folder path: it may contain a patient's name; the import plan keeps the mapping locally)
                 decision=dict(overrides=decision.overrides, include_aux=decision.include_aux, confirmed_by=decision.confirmed_by,
@@ -199,21 +198,20 @@ def extract_batch(plan: IngestPlan, out_dir: str | Path, *, only: list[str] | No
     chosen = [r for r in plan.records if only is None or r.id in only]
     for i, r in enumerate(chosen):
         decision = plan.decision(r.layout)
-        want_eeg = "eeg" in decision.branches
-        want_seeg = "seeg" in decision.branches
-        if want_eeg and r.record_type == "seeg_only":
-            results[r.id] = "skipped: seeg_only (registered only)"
-            want_eeg = False
-        if not want_eeg and not want_seeg:
-            continue
         if not decision.confirmed:
             results[r.id] = "skipped: layout not confirmed"
             continue
+        try:  # the chosen branches that the confirmed classification allows (an sEEG-only file never goes to the EEG branch, whatever an old plan says)
+            branches = effective_branches(r, decision)
+        except ValueError as e:
+            results[r.id] = f"failed: ValueError: {e}"
+            continue
+        if not branches:
+            results[r.id] = f"skipped: no branch for this file ({branch_reason(effective_type(r, decision))})"
+            continue
+        want_eeg, want_seeg = "eeg" in branches, "seeg" in branches
         if want_seeg and out_seeg is None:
             results[f"{r.id}:seeg"] = "skipped: no output folder for the sEEG branch"
-            want_seeg = False
-        if want_seeg and not r.record_type.startswith("seeg"):
-            results[f"{r.id}:seeg"] = "skipped: the file has no contacts"
             want_seeg = False
         if not want_eeg and not want_seeg:
             continue

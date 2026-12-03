@@ -82,14 +82,14 @@ Rectangle {
                     // the EEG branch of the recording: taken in or left out, its state
                     Row { width: 168; spacing: 2
                         CheckBox { objectName: "useEeg_" + modelData.id; width: 24; height: 24; padding: 0; enabled: modelData.hasEeg; checked: modelData.hasEeg && modelData.useEeg
-                            ToolTip.visible: hovered; ToolTip.text: !modelData.hasEeg ? "这个录制没有 EEG 支线的记录" : "让这个录制走 EEG 支线（去掉勾：EEG 页面里不再有它）"; onClicked: shell.setUse(modelData.id, "eeg", checked) }
+                            ToolTip.visible: hovered; ToolTip.text: !modelData.hasEeg ? modelData.eegWhy : "让这个录制走 EEG 支线（去掉勾：EEG 页面里不再有它）"; onClicked: shell.setUse(modelData.id, "eeg", checked) }
                         Rectangle { width: 9; height: 9; radius: 5; y: 8; color: modelData.hasEeg && modelData.useEeg ? page.stateColor[modelData.eegState] : "#d3dbe2" }
                         Text { width: 130; font.pixelSize: 11; color: modelData.hasEeg && modelData.useEeg ? "#243746" : "#9aa7b4"; elide: Text.ElideRight
                             text: !modelData.hasEeg ? "—" : !modelData.useEeg ? "没用" : modelData.eegStateText + (modelData.eegState !== "none" && modelData.eegPending > 0 ? "（待确认 " + modelData.eegPending + "）" : "") } }
                     // the sEEG branch
                     Row { width: 176; spacing: 2
                         CheckBox { objectName: "useSeeg_" + modelData.id; width: 24; height: 24; padding: 0; enabled: modelData.hasSeeg; checked: modelData.hasSeeg && modelData.useSeeg
-                            ToolTip.visible: hovered; ToolTip.text: !modelData.hasSeeg ? "这个录制没有 sEEG 触点的记录" : "让这个录制走 sEEG 支线（去掉勾：sEEG 页面里不再有它）"; onClicked: shell.setUse(modelData.id, "seeg", checked) }
+                            ToolTip.visible: hovered; ToolTip.text: !modelData.hasSeeg ? modelData.seegWhy : "让这个录制走 sEEG 支线（去掉勾：sEEG 页面里不再有它）"; onClicked: shell.setUse(modelData.id, "seeg", checked) }
                         Rectangle { width: 9; height: 9; radius: 5; y: 8; color: modelData.hasSeeg && modelData.useSeeg ? page.stateColor[modelData.seegResult] : "#d3dbe2" }
                         Text { width: 138; font.pixelSize: 11; color: modelData.hasSeeg && modelData.useSeeg ? "#243746" : "#9aa7b4"; elide: Text.ElideRight
                             text: !modelData.hasSeeg ? "—" : !modelData.useSeeg ? "没用" : modelData.seegResultText + (modelData.seegRemoved > 0 ? "（去掉 " + modelData.seegRemoved + "）" : "") } }

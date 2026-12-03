@@ -43,7 +43,7 @@ def test_table_filters_and_notes(pb):
     assert set(rows) == {"E1", "S1", "O1"} and rows["E1"]["current"] and rows["S1"]["typeName"].startswith("sEEG") and rows["S1"]["fsText"] == "1000 Hz"
     assert "无法处理" in rows["O1"]["note"] and "无 A1/A2" in rows["S1"]["note"] and rows["E1"]["stateText"] == "未处理"
     assert "EEG 1" in pb.summary and "待处理 2" in pb.summary
-    pb.setTypeFilter("仅sEEG（不可处理）")
+    pb.setTypeFilter("仅sEEG")
     assert [r["id"] for r in pb.rows] == ["O1"]
     pb.setTypeFilter("EEG")
     assert [r["id"] for r in pb.rows] == ["E1"]

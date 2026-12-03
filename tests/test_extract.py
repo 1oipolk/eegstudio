@@ -86,9 +86,9 @@ def test_overrides_change_kind_and_duplicate_names_are_refused(root):
     confirm_layout(plan, rec.layout, by="tester", overrides={idx: {"kind": "scalp", "name": "Oz"}})
     cp = resolve_channels(rec, plan.decision(rec.layout))
     assert "Oz" in [c.name for c in cp.scalp]
-    confirm_layout(plan, rec.layout, by="tester", overrides={idx: {"name": "Fp1"}})
-    with pytest.raises(ValueError, match="unique"):
-        resolve_channels(rec, plan.decision(rec.layout))
+    with pytest.raises(ValueError, match="unique"):  # a confirmation that makes two names the same is refused, and the confirmed decision stays as it was
+        confirm_layout(plan, rec.layout, by="tester", overrides={idx: {"name": "Fp1"}})
+    assert plan.decision(rec.layout).overrides[str(idx)]["name"] == "Oz"
     with pytest.raises(ValueError, match="kind"):
         confirm_layout(plan, rec.layout, by="tester", overrides={idx: {"kind": "banana"}})
 
@@ -160,7 +160,7 @@ def test_batch_skips_seeg_only_and_unconfirmed_and_writes_manifest(root, tmp_pat
     sc = next(x for x in plan.records if x.id == "SCALPSEEG")
     confirm_layout(plan, sc.layout, by="tester")
     res = ex.extract_batch(plan, tmp_path / "out", verify=False)
-    assert res["SCALPSEEG"] == "done" and res["EEGREC"].startswith("skipped: layout not confirmed") and res["SEEGONLY"].startswith("skipped: seeg_only")
+    assert res["SCALPSEEG"] == "done" and res["EEGREC"].startswith("skipped: layout not confirmed") and res["SEEGONLY"] == "skipped: layout not confirmed"  # (an sEEG-only file waits for its confirmation like any other)
     manifest = (tmp_path / "out" / "ingest_manifest.json").read_text(encoding="utf-8")
     assert json.loads(manifest)["results"] == res
     assert "root" not in json.loads(manifest) and json.dumps(str(r))[1:-1] not in manifest  # the source folder (often a patient's name) is not in the shared records folder

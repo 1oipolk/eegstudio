@@ -90,12 +90,24 @@ class Recording:
                 why.append(f"{name}不同（EEG {a.get(key)}，sEEG {b.get(key)}）")
         return dict(aligned=not why, reasons=why, fs=b.get("fs"), samples=b.get("samples"), start_local=b.get("start_local"))
 
+    def missing_reason(self, branch: str) -> str:
+        """Why this recording has no record of ``branch``: the file does not have those leads, or it has them and the import did not give them to the branch (then the
+        import page can: tick the branch for the file's layout and extract; the other branch's record is left as it is)."""
+        t = self.record_type
+        if branch == "eeg":
+            if t == "seeg_with_scalp":
+                return "文件里有头皮导联，但导入时没有交给 EEG 支线（① 导入里给这种布局勾上 EEG 支线再提取）"
+            return "只有 sEEG 触点，没有完整的头皮 19 导" if t == "seeg_only" else "导入时没有交给 EEG 支线"
+        if t == "seeg_with_scalp":
+            return "文件里有 sEEG 触点，但导入时没有交给 sEEG 支线（① 导入里给这种布局勾上 sEEG 支线再提取）"
+        return "植入前的 EEG 记录，没有 sEEG 触点" if t == "eeg_only" else "导入时没有交给 sEEG 支线"
+
     def pair_reason(self) -> str:
         """Why the 'both' features are greyed out (empty when they are available)."""
         if self.pairable:
             return ""
         if not (self.has_scalp and self.has_contacts):
-            return "这个录制只有一边的导联" if self.record_type != "eeg_only" else "植入前的 EEG 记录，没有 sEEG"
+            return self.missing_reason("eeg" if not self.has_scalp else "seeg")
         off = [n for b, n in (("eeg", "EEG"), ("seeg", "sEEG")) if not self.use.get(b, True)]
         if off:
             return f"你只走了一条支线（{'、'.join(off)} 没开）"

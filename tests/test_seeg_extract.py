@@ -55,7 +55,7 @@ def root(tmp_path):
 def _confirmed(root_dir, **kw):
     plan = survey(root_dir)
     for lay in {x.layout for x in plan.records}:
-        confirm_layout(plan, lay, by="tester", **kw)
+        confirm_layout(plan, lay, by="tester", where_possible=True, **kw)
     return plan
 
 
@@ -133,17 +133,20 @@ def test_a_seeg_only_file_has_no_eeg_branch_and_the_batch_reports_each_branch(ro
     r, _, only = root
     plan = _confirmed(r, branches=["eeg", "seeg"])
     res = ex.extract_batch(plan, tmp_path / "eeg", out_seeg=tmp_path / "seeg")
-    assert res["S128"] == "done" and res["S128:seeg"] == "done" and res["ONLY"].startswith("skipped: seeg_only") and res["ONLY:seeg"] == "done"
+    assert res["S128"] == "done" and res["S128:seeg"] == "done" and "ONLY" not in res and res["ONLY:seeg"] == "done"  # (asked for both: the sEEG-only file gets the branch it can take)
     assert sorted(p.name for p in list_records(tmp_path / "seeg")) == ["ONLY", "S128"]
     with SeegRecord(tmp_path / "seeg" / "ONLY") as s:
         assert s.names == CONTACTS  # no aux chosen: contacts only (EKG was not chosen)
         np.testing.assert_array_equal(s.read_digital(0, 900), (only[:, :len(CONTACTS)].astype(np.int32) - 32768).T)
         assert {c["uv_per_count"] for c in s.channels} == {0.09765625}  # this file's gain word is 512
-    # the default of a layout is the EEG branch only: nothing changes for the existing workflow
+    # the defaults: the EEG branch where it is possible (unchanged for EEG files and sEEG files with scalp leads), the sEEG branch for a file with only contacts
     plan2 = _confirmed(r)
-    assert plan2.decision(plan2.records[0].layout).branches == ["eeg"]
+    by_id = {x.id: plan2.decision(x.layout).branches for x in plan2.records}
+    assert by_id == {"S128": ["eeg"], "ONLY": ["seeg"]}
     res2 = ex.extract_batch(plan2, tmp_path / "eeg2")
-    assert set(res2) == {"S128", "ONLY"} and res2["ONLY"].startswith("skipped: seeg_only")
+    assert set(res2) == {"S128", "ONLY:seeg"} and res2["ONLY:seeg"].startswith("skipped: no output folder")
+    with pytest.raises(ValueError, match="不能走 eeg"):  # one layout explicitly given a branch it cannot take: refused, with the reason
+        confirm_layout(plan2, next(x.layout for x in plan2.records if x.id == "ONLY"), by="tester", branches=["eeg"])
 
 
 def test_a_batch_without_an_sEEG_folder_says_so(root, tmp_path):

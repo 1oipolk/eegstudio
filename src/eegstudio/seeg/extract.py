@@ -15,7 +15,7 @@ from pathlib import Path
 
 from ..ingest.extract import _gain, _sha256_file, finish_scalp, scalp_job, sidecars, stream_copy
 from ..ingest.nk import GAIN_RULE_VERSION, NkRecording
-from ..ingest.plan import ChannelPlan, IngestPlan, RecordInfo, resolve_channels
+from ..ingest.plan import ChannelPlan, IngestPlan, RecordInfo, branch_reason, branches_of_type, effective_type, resolve_channels
 from .record import KIND
 from .shafts import BRANCH_SEEG, group_shafts, parse_contact, uid
 from .stim import parse_stim, stim_summary
@@ -30,8 +30,9 @@ def seeg_job(record: RecordInfo, plan: IngestPlan, out_dir: Path) -> tuple[Path,
     if not decision.confirmed:
         raise PermissionError(f"layout {record.layout} of {record.id} has not been confirmed by a person")
     cp = resolve_channels(record, decision)
-    if not cp.seeg:
-        raise ValueError(f"{record.id}: no contacts in this file (nothing for the sEEG branch)")
+    t = effective_type(record, decision)
+    if "seeg" not in branches_of_type(t):  # (at least 8 contacts by the confirmed classification: the same rule as the import page)
+        raise ValueError(f"{record.id} is {t} by the confirmed classification: nothing for the sEEG branch ({branch_reason(t)})")
     return final, part, cp, [c.index for c in cp.extract_seeg]
 
 
@@ -49,7 +50,7 @@ def finish_seeg(record: RecordInfo, plan: IngestPlan, cp: ChannelPlan, src: Path
     chosen = {c.index for c in cp.extract_seeg}
     skipped = [dict(name=c["name"], kind=c["kind"]) for c in record.channels if c["index"] not in chosen]
     meta = dict(schema=1, kind=KIND, branch=BRANCH_SEEG, gain_rule=GAIN_RULE_VERSION, gain_word=rec.header.gain_word, id=record.id, fs=record.fs, samples=record.samples,
-                start_local=record.start_local, model=record.model, patient_key=record.patient_key, record_type=record.record_type, channels=channels,
+                start_local=record.start_local, model=record.model, patient_key=record.patient_key, record_type=effective_type(record, decision), channels=channels,
                 shafts=[s.to_json() for s in shafts], stim=stim_summary(stims),
                 source=dict(name=src.name, root_id=hashlib.sha1(str(plan.root).encode("utf-8")).hexdigest()[:10], size=st.st_size, mtime_ns=st.st_mtime_ns,
                             layout=record.layout, source_channels=len(record.channels)),  # (no folder path: it may contain a patient's name)
