@@ -88,17 +88,18 @@ def test_the_timeline_lists_only_what_is_bad_for_a_large_share(timeline):
     tl = asx.timeline(items, cfg)
     rows = {r["name"]: r for r in tl["contacts"]}
     assert tl["candidates"] == ["A'3"] and rows["A'3"]["share"] > 0.9 and rows["A'3"]["records"] == 2 and "坏时间" in rows["A'3"]["why"]
-    assert not rows["B'2"]["candidate"] and rows["B'2"]["hard_share"] == pytest.approx(20.0 / (2 * SEC - 11.0), rel=0.01)  # intermittent: its stretches go to step ④
+    assert not rows["B'2"]["candidate"] and rows["B'2"]["hard_share"] == pytest.approx(20.0 / (2 * SEC - 11.0), rel=0.01)  # intermittent: its stretches go to step ②
     assert rows["B'2"]["reasons"]["saturation"] == pytest.approx(20.0, abs=0.05) and set(rows["A'3"]["per_record"]) == {"R1", "R2"}
     strict = sc.defaults()
     strict["contacts"]["hard_share_max"] = 0.01  # a stricter limit on hard faults takes B'2 in
     assert asx.timeline(items, strict)["candidates"] == ["A'3", "B'2"]
-    # the person's choices: a candidate unticked, one added by hand, a record's own exceptions
-    cfg["contacts"].update(keep=[], extra=["H'4"], exceptions={"R2": dict(keep=["A'3"], remove=["B'5"])})
+    # the person's choices: the candidates are suggestions only (nothing removed until ticked), the ticks, a record's own exceptions
+    assert asx.removed_contacts(tl, cfg) == []
+    cfg["contacts"].update(remove=["A'3", "H'4"], exceptions={"R2": dict(keep=["A'3"], remove=["B'5"])})
     removed = asx.removed_contacts(tl, cfg)
     assert removed == ["A'3", "H'4"]
     assert asx.removed_in("R1", removed, cfg, NAMES) == ["A'3", "H'4"] and asx.removed_in("R2", removed, cfg, NAMES) == ["H'4", "B'5"]
-    cfg["contacts"]["keep"] = ["A'3"]
+    cfg["contacts"]["remove"] = ["H'4"]
     assert asx.removed_contacts(tl, cfg) == ["H'4"]
     marks = asx.stretch_marks(items[0], ["A'3"])
     assert not any(m["channel"] == "A'3" for m in marks) and any(m["channel"] == "B'2" and "saturation" in m["reason"].split(";") for m in marks)

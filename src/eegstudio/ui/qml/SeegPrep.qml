@@ -4,11 +4,11 @@ import QtQuick.Layouts
 import QtQuick.Dialogs
 
 // ② the sEEG branch's preprocessing over the patient's timeline, one step per page (the same workbench as the EEG branch's, bound to ``seegPrep``):
-//   ① stimulation  ② assessment over the timeline  ③ contacts removed (in force when confirmed)  ④ short bad stretches  ⑤ high-pass + notch  ⑥ low-pass + decimation
-//   ⑦ reference  ⑧ HFO band  ⑨ audit
+//   ① quality assessment over the timeline + the contacts removed (suggestions are not ticked; in force when confirmed)  ② bad stretches (stimulation + short stretches)
+//   ③ high-pass + notch  ④ low-pass + decimation  ⑤ reference  ⑥ HFO band  ⑦ audit
 //   left:  the steps and the selected step's parameters, preview / run up to it / confirm it
-//   right: what the step needs to be judged: the time-frequency picture of a contact, the spectrogram wall and the contact table (②③), the marks in the viewer (①④),
-//          the reference editor (⑦), the causality of the parameters (⑤⑥⑧⑨)
+//   right: what the step needs to be judged: the time-frequency picture of a contact, the spectrogram wall and the contact table (①), the marks in the viewer (②),
+//          the reference editor (⑤), the causality of the parameters (③④⑥⑦)
 Rectangle {
     id: page
     color: "#f4f7f9"
@@ -16,7 +16,7 @@ Rectangle {
     component Lbl: Text { font.pixelSize: 12; color: "#243746"; verticalAlignment: Text.AlignVCenter }
     readonly property var kindColor: ({ "causal": "#2e9b5b", "range": "#c98a00", "noncausal": "#c4552b", "note": "#8795a3" })
     readonly property string step: seegPrep.selected
-    readonly property int pane: step === "s_assess" || step === "s_contacts" ? 0 : step === "s_stim" || step === "s_stretch" ? 1 : step === "s_ref" ? 2 : 3
+    readonly property int pane: step === "s_assess" ? 0 : step === "s_stretch" ? 1 : step === "s_ref" ? 2 : 3
 
     FileDialog { id: exportDialog; title: "导出 sEEG 参数"; fileMode: FileDialog.SaveFile; nameFilters: ["参数文件 (*.json)"]; defaultSuffix: "json"; onAccepted: seegPrep.exportParams(selectedFile.toString()) }
     FileDialog { id: importDialog; title: "导入 sEEG 参数"; fileMode: FileDialog.OpenFile; nameFilters: ["参数文件 (*.json)"]; onAccepted: seegPrep.importParams(selectedFile.toString()) }
@@ -60,7 +60,7 @@ Rectangle {
                 // 0 (② ③): the contacts' pictures, the wall, the table, and (③) a record's own exceptions
                 ColumnLayout { spacing: 0
                     SeegFocus { id: focusPanel; Layout.fillWidth: true; Layout.preferredHeight: Math.max(240, page.height * 0.36) }
-                    Rectangle { objectName: "exceptionsRow"; visible: page.step === "s_contacts" && seeg.focus !== "" && seegPrep.recordIds.length > 1; Layout.fillWidth: true; Layout.preferredHeight: visible ? 30 : 0; color: "#e9eef2"
+                    Rectangle { objectName: "exceptionsRow"; visible: page.step === "s_assess" && seeg.focus !== "" && seegPrep.recordIds.length > 1; Layout.fillWidth: true; Layout.preferredHeight: visible ? 30 : 0; color: "#e9eef2"
                         Row { x: 6; anchors.verticalCenter: parent.verticalCenter; spacing: 4
                             Lbl { text: seeg.focus + " 在单个记录里例外：" }
                             Repeater { model: seegPrep.recordIds
@@ -92,15 +92,15 @@ Rectangle {
                                     property var at: { var rows = seeg.wallLayout.rows; for (var r = 0; r < rows.length; r++) { var c = rows[r].names.indexOf(seeg.focus); if (c >= 0) return [r, c] } return [-1, -1] }
                                     x: at[1] >= 0 ? at[1] * seeg.wallLayout.cw : -1000; y: at[0] >= 0 ? at[0] * seeg.wallLayout.ch : -1000 }
                                 MouseArea { objectName: "wallArea"; anchors.fill: parent; onClicked: function (m) { var n = seeg.wallContactAt(m.x, m.y); if (n !== "") { seeg.setFocus(n); focusPanel.forceActiveFocus() } } } } }
-                        Text { visible: seeg.qualityName === "没有"; anchors.centerIn: parent; font.pixelSize: 12; color: "#6b7a89"; text: "谱图墙在第 ② 步“运行质量评估”之后出现（上面的时频图不需要）" } }
+                        Text { visible: seeg.qualityName === "没有"; anchors.centerIn: parent; font.pixelSize: 12; color: "#6b7a89"; text: "谱图墙在第 ① 步“运行质量评估”之后出现（上面的时频图不需要）" } }
                     RowLayout { Layout.fillWidth: true; Layout.margins: 6; spacing: 6
                         Lbl { font.bold: true; text: "触点（" + seeg.contacts.length + "）" }
                         Lbl { font.pixelSize: 11; color: "#6b7a89"; text: "这个记录的线索；剔除对这个病人的所有记录" }
                         Item { Layout.fillWidth: true }
                         CB { text: seeg.sortBy === "score" ? "按分数排序" : "按文件顺序"; onClicked: seeg.setSort(seeg.sortBy === "score" ? "name" : "score") }
                         CB { text: "清除选择"; onClicked: seeg.clearSelection() }
-                        CB { objectName: "removeButton"; text: "列入剔除"; onClicked: seeg.removeSelected() }
-                        CB { objectName: "restoreButton"; text: "移出剔除"; onClicked: seeg.restoreSelected() } }
+                        CB { objectName: "removeButton"; text: "勾选剔除"; onClicked: seeg.removeSelected() }
+                        CB { objectName: "restoreButton"; text: "取消剔除"; onClicked: seeg.restoreSelected() } }
                     ListView { id: ctable; objectName: "contactTable"; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; model: seeg.contacts
                         ScrollBar.vertical: ScrollBar { }
                         delegate: Rectangle { objectName: "contact_" + modelData.name; width: ctable.width; height: 24
@@ -115,20 +115,20 @@ Rectangle {
                                 Text { width: 52; font.pixelSize: 11; text: modelData.rail == null ? "—" : modelData.rail }
                                 Text { width: 52; font.pixelSize: 11; text: modelData.flat == null ? "—" : modelData.flat }
                                 Text { width: 190; font.pixelSize: 10; color: "#8a5a00"; elide: Text.ElideRight; text: modelData.flagged }
-                                Text { width: 140; font.pixelSize: 11; color: "#d0364a"; text: modelData.removed ? "已剔除（" + modelData.removedBy + "）" : modelData.proposed ? "列入剔除（待确认）" : "" } } } } }
-                // 1 (① ④): the marks are judged in the viewer, stretch by stretch
+                                Text { width: 140; font.pixelSize: 11; color: "#d0364a"; text: modelData.removed ? "已剔除（" + modelData.removedBy + "）" : modelData.proposed ? "勾选剔除（待确认）" : modelData.suggested ? "建议剔除" : "" } } } } }
+                // 1 (②): the marks are judged in the viewer, stretch by stretch
                 Flickable { contentHeight: mcol.height + 16; clip: true
                     Column { id: mcol; x: 12; y: 10; width: parent.width - 24; spacing: 8
-                        Lbl { font.bold: true; text: page.step === "s_stim" ? "电刺激段" : "短时坏段（剔除坏触点之后剩下的）" }
+                        Lbl { font.bold: true; text: "电刺激段和短时坏段（剔除坏触点之后剩下的触点上）" }
                         Repeater { model: seeg.marksSummary
                             Row { spacing: 6
                                 Lbl { width: 110; font.bold: true; text: modelData.reason }
                                 Lbl { objectName: "marks_" + modelData.key; font.pixelSize: 11; text: modelData.marks + " 段 · " + modelData.contacts + " 个触点 · " + modelData.seconds + " 秒" } } }
-                        Lbl { visible: seeg.marksSummary.length === 0; font.pixelSize: 11; color: "#6b7a89"; text: "这个记录还没有标出的段（坏段要先运行第 ② 步的质量评估）" }
+                        Lbl { visible: seeg.marksSummary.length === 0; font.pixelSize: 11; color: "#6b7a89"; text: "这个记录还没有标出的段（坏段要先运行第 ① 步的质量评估）" }
                         CB { objectName: "checkMarks"; text: "到查看器里逐段看 →"; onClicked: seeg.checkMarks() }
                         Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#6b7a89"
                             text: "在查看器右边的“标出”标签里逐段看：可以“不是坏段”撤掉一段，也可以框选后“标出这段”；你的修改记在各自的记录里，这一步和后面步骤的确认会因此失效，要重新确认。" } } }
-                // 2 (⑦): the reference, edited by clicking contacts
+                // 2 (⑤): the reference, edited by clicking contacts
                 ColumnLayout { spacing: 6
                     Item { Layout.preferredHeight: 6 }
                     Lbl { Layout.leftMargin: 12; font.bold: true; text: "参考：" + seeg.params.montageLabel + "；结果 " + seeg.montageRows.length + " 行" }
@@ -148,7 +148,7 @@ Rectangle {
                                 CheckBox { objectName: "refCheck_" + modelData.name; width: 28; height: 22; padding: 0; checked: modelData.selected; enabled: !modelData.removed; onClicked: seeg.toggleSelect(modelData.name) }
                                 Text { width: 80; font.pixelSize: 12; text: modelData.name }
                                 Text { font.pixelSize: 11; color: "#d0364a"; text: modelData.removed ? "已剔除" : "" } } } } }
-                // 3 (⑤ ⑥ ⑧ ⑨): what the parameters mean for the timing of the output
+                // 3 (③ ④ ⑥ ⑦): what the parameters mean for the timing of the output
                 Flickable { contentHeight: ccol.height + 16; clip: true
                     Column { id: ccol; x: 12; y: 10; width: parent.width - 24; spacing: 6
                         Lbl { objectName: "seegCausalOverall"; font.bold: true; color: seegPrep.causal ? "#2e9b5b" : "#c4552b"; text: seegPrep.causal ? "现在的处理：整体因果" : "现在的处理：含非因果的部分（逐项见下）" }

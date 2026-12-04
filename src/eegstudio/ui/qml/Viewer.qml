@@ -314,7 +314,7 @@ Rectangle {
                     Repeater { model: backend.laneChoices
                         CK { objectName: "lane_" + modelData.id; text: modelData.name; checked: modelData.shown
                             onToggled: { backend.setLaneShown(modelData.id, checked); checked = Qt.binding(function() { return modelData.shown }) } } } }
-                Row { spacing: 4
+                Row { spacing: 4; visible: !backend.seegMode  // (the sEEG branch has no detection model)
                     CL { text: "模型"; color: "#41546a"; anchors.verticalCenter: parent.verticalCenter }
                     CK { objectName: "probBox"; text: "概率曲线与阈值线"; checked: backend.showProb; onToggled: { backend.setShowProb(checked); checked = Qt.binding(function() { return backend.showProb }) } } }
                 Row { spacing: 4
@@ -373,9 +373,13 @@ Rectangle {
                                 CT { Layout.fillWidth: true; implicitWidth: 60; placeholderText: "姓名（决定会被记录）"; text: backend.operatorName; onTextEdited: backend.operatorName = text }
                             }
                             // what the colours mean
-                            Row { Layout.leftMargin: 6; spacing: 4
+                            Flow { objectName: "badLegendRow"; Layout.fillWidth: true; Layout.preferredWidth: 40; Layout.leftMargin: 6; Layout.rightMargin: 4; spacing: 4  // (wraps: never wider than the panel)
+                                Rectangle { visible: backend.seegMode; width: 10; height: 10; y: 2; color: "#3d8bff"; opacity: 0.55 }
+                                Text { visible: backend.seegMode; font.pixelSize: 10; color: "#41546a"; text: "电刺激" }
                                 Rectangle { width: 10; height: 10; y: 2; color: "#d0364a"; opacity: 0.45 }
-                                Text { objectName: "badLegend"; font.pixelSize: 10; color: "#41546a"; text: backend.seegMode ? "标出的段（电刺激、限幅、平直、人工）" : "无效（检出的坏段）" }
+                                Text { objectName: "badLegend"; font.pixelSize: 10; color: "#41546a"; text: backend.seegMode ? "坏段：限幅/平直/全部触点同时" : "无效（检出的坏段）" }
+                                Rectangle { visible: backend.seegMode; width: 10; height: 10; y: 2; color: "#f59aa5"; opacity: 0.6 }
+                                Text { visible: backend.seegMode; font.pixelSize: 10; color: "#41546a"; text: "坏段：统计异常（突发、与邻点不相关、多项离群）" }
                                 Rectangle { visible: !backend.seegMode; width: 10; height: 10; y: 2; color: "#6b7a89"; opacity: 0.45 }
                                 Text { visible: !backend.seegMode; font.pixelSize: 10; color: "#41546a"; text: "未知（滤波器预热/恢复期）" }
                                 Text { font.pixelSize: 10; color: "#286579"; text: " ⓘ"
@@ -432,6 +436,10 @@ Rectangle {
                                         CB { objectName: "saveBadAdjust"; text: "保存调整"; onClicked: { if (badStart.text !== backend.editingBad.startText || badEnd.text !== backend.editingBad.endText) backend.setSelectionTimes(badStart.text, badEnd.text); backend.applyBadAdjust() } }
                                         CB { text: "取消"; onClicked: backend.cancelBadAdjust() } }
                                     Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: "在波形上拖动这段两端的深红把手，或输入起止。通常在看 S1 时调整；保存后从 S2 起的预览和处理按新范围（要重新预览或处理）。" } } }
+                            Flow { objectName: "marksFilterRow"; visible: backend.seegMode; Layout.fillWidth: true; Layout.preferredWidth: 40; Layout.leftMargin: 4; Layout.rightMargin: 4; spacing: 3
+                                Repeater { model: backend.seegMode ? backend.marksFilters : []
+                                    Chip { objectName: "marksFilter_" + modelData.id; text: modelData.name + " " + modelData.count; checked: backend.marksFilter === modelData.id
+                                        accent: modelData.id === "stim" ? "#3d8bff" : modelData.id === "bad" ? "#d0364a" : "#286579"; onClicked: backend.setMarksFilter(modelData.id) } } }
                             RowLayout { Layout.margins: 4
                                 CL { objectName: "badCount"; text: (backend.seegMode ? "标出的段 " : "坏段 ") + backend.badGroups.length + " 段（各" + (backend.seegMode ? "触点" : "通道") + "合在一起）"; font.bold: true }
                                 Item { Layout.fillWidth: true }
@@ -439,13 +447,17 @@ Rectangle {
                                 CB { text: "▶"; implicitWidth: 28; onClicked: backend.nextBad(1) } }
                             ListView { id: badView; objectName: "badView"; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; model: backend.badGroups
                                 ScrollBar.vertical: ScrollBar { }
-                                delegate: Rectangle { objectName: "badGroup_" + index; width: badView.width; height: 46; color: index % 2 ? "#f7f9fb" : "#eef2f5"
-                                    Rectangle { width: 4; height: parent.height; color: modelData.manual ? "#8a1c2c" : "#d0364a" }
+                                delegate: Rectangle { objectName: "badGroup_" + index; width: badView.width; height: backend.seegMode ? 60 : 46; color: index % 2 ? "#f7f9fb" : "#eef2f5"
+                                    Rectangle { width: 4; height: parent.height; color: modelData.manual ? "#8a1c2c" : modelData.color }
                                     Column { x: 10; y: 3; spacing: 1
                                         Text { width: badView.width - 130; elide: Text.ElideRight; font.pixelSize: 12; color: "#243746"
-                                            text: (modelData.clock.length > 14 ? modelData.clock.substring(6, 14) : modelData.clock) + " · " + modelData.seconds + " s · " + modelData.n + " 通道" }
+                                            text: (backend.seegMode ? (modelData.kind === "stim" ? "电刺激 · " : "坏段 · ") : "") + (modelData.clock.length > 14 ? modelData.clock.substring(6, 14) : modelData.clock) + " · " + modelData.seconds + " s · " + modelData.n + (backend.seegMode ? " 触点" : " 通道") }
                                         Text { width: badView.width - 136; elide: Text.ElideRight; font.pixelSize: 10; color: "#6b7a89"
-                                            text: (modelData.record ? modelData.record + " · " : "") + modelData.channels + (modelData.reason ? " · " + modelData.reason : "") } }
+                                            text: (modelData.record ? modelData.record + " · " : "") + modelData.channels + (!backend.seegMode && modelData.reason ? " · " + modelData.reason : "") }
+                                        Flow { visible: backend.seegMode; width: badView.width - 136; spacing: 2
+                                            Repeater { model: backend.seegMode ? modelData.reasons : []
+                                                Rectangle { objectName: "reasonChip_" + index; height: 14; width: rtxt.implicitWidth + 8; radius: 3; color: "#ffffff"; border.color: "#c9d3db"
+                                                    Text { id: rtxt; anchors.centerIn: parent; font.pixelSize: 9; color: "#41546a"; text: modelData } } } } }
                                     MouseArea { anchors.fill: parent; anchors.rightMargin: 126; onClicked: backend.selectBadGroup(modelData.id) }
                                     Row { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; spacing: 3; rightPadding: 4
                                         CB { objectName: "adjustBad_" + index; text: "调整"; implicitWidth: 44; onClicked: backend.selectBadGroup(modelData.id) }
@@ -762,8 +774,8 @@ Rectangle {
                                             property string role: modelData.role
                                             id: lineRow }
                                         Text { visible: labels.doctorLines.length === 0; anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: "没有医生标记（或类别被隐藏）" } } }
-                                Rectangle { Layout.fillHeight: true; width: 1; color: "#c9d3db" }
-                                ColumnLayout { Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 1; spacing: 1
+                                Rectangle { visible: labels.branchName === "eeg"; Layout.fillHeight: true; width: 1; color: "#c9d3db" }
+                                ColumnLayout { objectName: "autoColumn"; visible: labels.branchName === "eeg"; Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 1; spacing: 1
                                     Text { Layout.leftMargin: 4; font.pixelSize: 11; font.bold: true; color: "#243746"; text: "自动判别（" + labels.autoLines.length + "）" }
                                     KeepListView { id: autoView; objectName: "autoView"; Layout.fillWidth: true; Layout.fillHeight: true; source: function () { return labels.autoLines }
                                         delegate: Rectangle { objectName: "auto_" + modelData.id; width: autoView.width; height: 34; color: modelData.selected ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "#eef2f5"
@@ -778,8 +790,8 @@ Rectangle {
                             // all labels
                             Rectangle { Layout.fillWidth: true; height: 1; color: "#c9d3db" }
                             RowLayout { Layout.fillWidth: true; Layout.leftMargin: 4; Layout.rightMargin: 4; Layout.preferredHeight: 26; spacing: 4
-                                Text { font.pixelSize: 11; font.bold: true; color: "#243746"; text: "发作起止与自动判别（" + labels.allLabels.length + "）" }
-                                Repeater { model: labels.allFilterNames
+                                Text { font.pixelSize: 11; font.bold: true; color: "#243746"; text: (labels.branchName === "eeg" ? "发作起止与自动判别（" : "发作起止（") + labels.allLabels.length + "）" }
+                                Repeater { model: labels.branchName === "eeg" ? labels.allFilterNames : []
                                     Chip { objectName: "allFilter_" + modelData; text: modelData; checked: labels.allFilter === modelData; onClicked: labels.setAllFilter(modelData) } }
                                 Item { Layout.fillWidth: true }
                             }
@@ -796,7 +808,7 @@ Rectangle {
                                         text: modelData.inTop ? "不画" : "画上"; implicitWidth: 52; implicitHeight: 24; font.pixelSize: 11; leftPadding: 4; rightPadding: 4
                                         ToolTip.visible: hovered; ToolTip.delay: 600; ToolTip.text: "画不画在波形上（只影响显示）"
                                         onClicked: labels.setMarkShown(modelData.id, !modelData.inTop) } }
-                                Text { visible: labels.allLabels.length === 0; anchors.centerIn: parent; font.pixelSize: 11; color: "#6b7a89"; text: "没有发作起止标记或模型标签" } }
+                                Text { visible: labels.allLabels.length === 0; anchors.centerIn: parent; font.pixelSize: 11; color: "#6b7a89"; text: labels.branchName === "eeg" ? "没有发作起止标记或模型标签" : "没有发作起止标记" } }
                             Text { Layout.fillWidth: true; Layout.margins: 4; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"
                                 text: "在医生栏把一条设成“起/止”，它就进到这里（并画在波形上）；“无”就拿出去。只影响显示，不是判读。" }
                         }

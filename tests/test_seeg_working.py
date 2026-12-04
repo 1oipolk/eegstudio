@@ -68,16 +68,19 @@ def test_the_working_state_has_a_stage_per_step_and_the_masks_of_the_steps(work)
     g.ensure_working()
     st = build_working_state(g)
     vm = st["vm"]
-    assert list(vm.sources) == ["S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7"] and st["records"] == ["P1", "P2"]  # (S8 only with a current HFO result)
+    assert list(vm.sources) == ["S0", "S1", "S2", "S3", "S4", "S5"] and st["records"] == ["P1", "P2"]  # (S6 only with a current HFO result)
     reasons = {(m["channel"], m["reason"]) for m in vm.masks_raw}
-    assert ("A'3", "proposed") in reasons and not any(r == "removed" for _, r in reasons)  # listed for removal, not confirmed yet
+    assert not any(r in ("removed", "proposed") for _, r in reasons)  # (a suggestion is not ticked: nothing struck out)
+    g.toggle_candidate("A'3")
+    reasons = {(m["channel"], m["reason"]) for m in build_working_state(g)["vm"].masks_raw}
+    assert ("A'3", "proposed") in reasons and not any(r == "removed" for _, r in reasons)  # ticked for removal, not confirmed yet
     assert any(c == "B'2" and "saturation" in r for c, r in reasons)
     g.set_exception("P2", "A'3", "keep")
-    g.confirm_step("s_contacts", "tester")
+    g.confirm_step("s_assess", "tester")
     st = build_working_state(g)
     vm = st["vm"]
     assert any(m["channel"] == "A'3" and m["reason"] == "removed" for m in vm.masks_raw)
-    s6 = vm.sources["S6"]
+    s6 = vm.sources["S4"]  # (④ low-pass: the chain's own S6)
     assert "A'3" in s6.names  # (P2 keeps it: the timeline has the row, empty in P1)
     seg1 = st["timeline"].segment("P1")
     w = s6.window(seg1.offset + 30.0, seg1.offset + 32.0)
@@ -87,11 +90,11 @@ def test_the_working_state_has_a_stage_per_step_and_the_masks_of_the_steps(work)
     assert np.isfinite(w2[s6.names.index("A'3")]).all()
     g.run()
     st = build_working_state(g)
-    assert st["vm"].sources["S7"].label.startswith("⑦") and "预览" not in st["vm"].sources["S7"].label  # (now the stored result)
-    lo, hi = st["vm"].sources["S7"].envelope(0.0, st["vm"].duration, 400)
+    assert st["vm"].sources["S5"].label.startswith("⑤") and "预览" not in st["vm"].sources["S5"].label  # (now the stored result)
+    lo, hi = st["vm"].sources["S5"].envelope(0.0, st["vm"].duration, 400)
     assert np.isfinite(lo).any()
     g.run_step("s_lp")
-    big = build_working_state(g)["vm"].sources["S6"]
+    big = build_working_state(g)["vm"].sources["S4"]
     lo, hi = big.envelope(0.0, big.duration, 300)  # a long span: from the stored pyramid at once
     assert big.pyramid_for(0.0, big.duration) and np.isfinite(lo).any()
     assert ch.changes_raw("zero") and not ch.changes_raw("exclude") and sc.defaults()["stretch"]["handling"] == "exclude"

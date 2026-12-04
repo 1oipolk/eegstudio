@@ -95,21 +95,21 @@ def test_removing_a_contact_and_processing_lets_go_of_the_old_result_and_shows_t
     sp.run()
     assert wait(lambda: not sp.running, 120) and sp.state == "fresh", sp.message
     vm = timeline_ready(parts)
-    assert "S7" in vm.sources and vm.sources["S7"].reference == "bipolar" and "预览" not in vm.sources["S7"].label
+    assert "S5" in vm.sources and vm.sources["S5"].reference == "bipolar" and "预览" not in vm.sources["S5"].label
     del vm  # (this test's own hold on the old state: the application's viewer lets go by itself)
     import gc
     gc.collect()
     sp.runStep("s_assess")
     assert wait(lambda: not sp.running, 120) and sp.session.assessment() is not None, sp.message
     seeg.toggleSelect("A'1")
-    seeg.removeSelected()  # (on step ③'s list: in force when the step is confirmed)
+    seeg.removeSelected()  # (ticked on step ①'s list: in force when the step is confirmed)
     assert "A'1" in sp.proposed and sp.session.removed_in("R1") == []
-    assert sp.confirmStep("s_contacts") and sp.session.removed_in("R1") == ["A'1"]
+    assert sp.confirmStep("s_assess") and sp.session.removed_in("R1") == ["A'1"]
     sp.run()
     assert wait(lambda: not sp.running, 120) and sp.state == "fresh" and "失败" not in sp.message, sp.message
     assert wait(lambda: not parts["timeline"].busy)
     vm2 = parts["backend"].vm
-    assert "S7" in vm2.sources and "A'1-A'2" not in vm2.sources["S7"].names and "A'2-A'3" in vm2.sources["S7"].names
+    assert "S5" in vm2.sources and "A'1-A'2" not in vm2.sources["S5"].names and "A'2-A'3" in vm2.sources["S5"].names
     # another record of the patient: the viewer goes to it on the same timeline
     seeg.open("R2")
     assert wait(lambda: not parts["timeline"].busy)

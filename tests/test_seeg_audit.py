@@ -50,7 +50,8 @@ def test_the_audit_step_runs_on_every_current_result_and_shows_on_the_viewer(wor
     from eegstudio.seeg.working import record_masks
     g = group(work)
     g.ensure_working()
-    g.confirm_step("s_contacts", "tester")
+    g.toggle_candidate("A'3")
+    g.confirm_step("s_assess", "tester")
     g.run()
     assert g.stage_state("s_audit") == "none" and g.audit("P1") is None  # (off by default)
     g.set_switch("s_audit", True)

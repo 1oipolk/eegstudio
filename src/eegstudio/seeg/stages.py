@@ -1,7 +1,7 @@
-"""The stored stages of the sEEG steps ⑤ and ⑥ ("run up to this step", Qt-free): the whole record streamed through ``chain.blocks`` into a min/max pyramid
-(``viewer_core.envelope.StreamingEnvelope``), kept in ``<work>/seeg/<id>/work/stages/<key>.npz`` with the signature it was made for (``stages.json``): a change of
-anything the step depends on makes it stale. Steps ①-④ need no stored stage (the raw signal with the marks; ④ is computed on demand when it changes the signal),
-⑦ and ⑧ are the stored result itself.
+"""The stored stages of the sEEG steps ③ and ④ ("run up to this step", Qt-free): the whole record streamed through ``chain.blocks`` into a min/max pyramid
+(``viewer_core.envelope.StreamingEnvelope``), kept in ``<work>/seeg/<id>/work/stages/<key>.npz`` (``key``: the chain's own key, S5 / S6) with the signature it was
+made for (``stages.json``): a change of anything the step depends on makes it stale. Steps ① ② need no stored stage (the raw signal with the marks; ② is computed on
+demand when it changes the signal), ⑤ and ⑥ are the stored result itself.
 """
 from __future__ import annotations
 

@@ -26,9 +26,41 @@ def test_onset_words_include_eegs_and_ss_and_end_wins():
     assert "EEGSx" not in got and "ss1" not in got  # whole words only
 
 
+def test_off_and_over_are_end_words_the_recorders_own_lines_are_never_markers():
+    got = dict((t, r) for r, t in starts_and_ends(["over", "over  1min", "--OFF", "OFF", "EPC-OFF   23s", "Sezure--off", "RESET OFF", "MARK OFF", "A1+A2 OFF", "offset",
+                                                   "recover", "EEGs"]))
+    assert got["over"] == got["over  1min"] == got["--OFF"] == got["OFF"] == got["EPC-OFF   23s"] == got["Sezure--off"] == "end"
+    assert "RESET OFF" not in got and "MARK OFF" not in got and "A1+A2 OFF" not in got  # (the recorder's lines)
+    assert "offset" not in got and "recover" not in got and got["EEGs"] == "start"  # (whole words only)
+    c = cands([("EEGs", 100.0), ("over", 160.0)])
+    assert c[0].start == 100.0 and c[0].end == 160.0  # (an "over" now closes the seizure it follows)
+    from eegstudio.labels.doctor import doctor_lines
+    cats = {d.text: d.category for d in doctor_lines(log(("--OFF", 1.0), ("RESET OFF", 2.0), ("over", 3.0)))}
+    assert cats == {"--OFF": "end", "RESET OFF": "device", "over": "end"}
+
+
+def test_labels_saved_with_the_older_rules_get_the_new_end_words(tmp_path):
+    from eegstudio.labels.rules import upgrade_rules
+    old = default_rules()
+    old["version"] = 3
+    old["end_pattern"] = "epc|end|(?:epc|end)"
+    old.pop("device_pattern")
+    for c in old["categories"]:
+        if c["id"] == "end":
+            c["pattern"] = old["end_pattern"] + "|^-*(over|OFF)" + chr(92) + "b"
+    d = tmp_path / "p"
+    d.mkdir()
+    (d / "labels.json").write_text(json.dumps(dict(version=1, rules=old, drafts={}, decisions={}, finals={}, review=None, settings={}, counters=dict(draft=0, final=0))),
+                                   encoding="utf-8")
+    s = LabelStore(d, 3000.0, log(("EEGs", 100.0), ("over", 160.0)))
+    assert s.rules["version"] == 4 and s.doctor_candidates()[0].end == 160.0
+    edited = dict(old, end_pattern="fin")  # (a pattern the person wrote: kept, the new words added)
+    assert upgrade_rules(edited)["end_pattern"].startswith("fin|")
+
+
 def test_rule_set_carries_a_version():
     r = default_rules()
-    assert r["version"] == 3 and "EEGs" in r["onset_pattern"] and len(r["categories"]) >= 12 and r["pair_max_seconds"] == 600
+    assert r["version"] == 4 and "EEGs" in r["onset_pattern"] and len(r["categories"]) >= 12 and r["pair_max_seconds"] == 600
 
 
 def cands(items, cov=((0, 3000),)):
@@ -291,7 +323,7 @@ def test_state_is_written_atomically_and_reloads(tmp_path):
     s.create_draft(2000.0, 2020.0, "x")
     s.mark_uncertain(c[2].id)
     data = json.loads((tmp_path / "p" / "labels.json").read_text(encoding="utf-8"))
-    assert set(data["finals"]) == {fid} and len(data["drafts"]) == 1 and len(data["decisions"]) == 3 and data["rules"]["version"] == 3
+    assert set(data["finals"]) == {fid} and len(data["drafts"]) == 1 and len(data["decisions"]) == 3 and data["rules"]["version"] == 4
     again = LabelStore(tmp_path / "p", 3000.0, LOG)
     assert [f["id"] for f in again.finals()] == [fid] and again.status_of(c[1].id) == "rejected" and again.draft_candidates()[0].text == "x"
     assert not list((tmp_path / "p").glob("*.tmp"))

@@ -18,7 +18,7 @@
 
 一条掩码的结构是 `{channel, start, end, reason, status}`，时间以秒计、从记录开头算起（`src/eegstudio/viewer_core/quality_view.py:4`）。`status` 只取下面四个值；没有记录就等于没有存标记，**不代表“临床上干净”**（`src/eegstudio/pipeline/engine/channel_quality.py:132-135`）。
 
-| status | 界面名与颜色（`quality_view.py:16-18`） | 含义 | 来源 |
+| status | 界面名与颜色（`quality_view.py:16-16`） | 含义 | 来源 |
 |---|---|---|---|
 | `invalid` | 无效，红 `#d0364a` | 这段观测明确不可用 | 第一轮硬故障（`flat`/`saturation`/`nonfinite`）和它后面的 `recovery_hold`；第二轮的 `RESIDUAL` 原因；人工标坏 `manual`；参考不可用 `reference_unavailable` |
 | `unknown` | 未知，灰 `#6b7a89` | 没有能力判断，**不是**检出的坏段 | `quality_warmup`（开头没收满一个观察窗）、`notch_warmup`（检测滤波器没稳定）、`filter_warmup`（最终信号前 `warmup_seconds`）、`filter_recovery`（每次掩码变化、滤波器重置后的稳定期） |
@@ -112,7 +112,7 @@
 
 #### 3.3.2 `intervals`（`channel_quality.py:75-78`）
 
-把指定严重度的行直接转成区间 `{channel, start, end, reason, status}`，每行一段（默认一步 1 s）。`reason` 优先取 `invalid_reasons`。合并发生在后面：最终结果在 `normalized_intervals` 里按“通道 + 状态”合并（`channel_quality.py:106-129`）；人工决定生效时在 `apply_overrides` 里合并（`quality_view.py:231-247`）。
+把指定严重度的行直接转成区间 `{channel, start, end, reason, status}`，每行一段（默认一步 1 s）。`reason` 优先取 `invalid_reasons`。合并发生在后面：最终结果在 `normalized_intervals` 里按“通道 + 状态”合并（`channel_quality.py:106-129`）；人工决定生效时在 `apply_overrides` 里合并（`quality_view.py:253-269`）。
 
 #### 3.3.3 三种检测器配置对照
 
@@ -165,7 +165,7 @@
 | `numpy.ceil`、uint8 位或 | 样本级位域 | `channel_quality.py:140-143` |
 | `engine.repair.spatial_weights` | 近似 10-20 平面坐标的反距离加权插值矩阵（最多 `interpolation_max_bad` 个坏道） | `src/eegstudio/pipeline/engine/repair.py:19-33`，在 `channel_quality.py:219` 和 `steps.py:126` 调用 |
 | `engine.repair.add_interval` | 连续动作区间的追加或延长 | `repair.py:73-81`，在 `channel_quality.py:222` 调用 |
-| `hashlib.sha1` | 掩码 ID、质量检测缓存键、决定签名 | `quality_view.py:22-24`、`session.py:197-199`、`session.py:371-376` |
+| `hashlib.sha1` | 掩码 ID、质量检测缓存键、决定签名 | `quality_view.py:30-32`、`session.py:197-199`、`session.py:371-376` |
 
 ### 3.5 参数表
 
@@ -550,7 +550,7 @@ def fit_qc(read, samples: int, fs: float, names: list[str], config: dict, limits
 
 #### 3.6.8 人工决定：撤掉与添加
 
-`src/eegstudio/viewer_core/quality_view.py:212-230`
+`src/eegstudio/viewer_core/quality_view.py:234-252`
 
 ```
 def apply_overrides(masks: list[dict], overrides: list[QcOverride]) -> list[dict]:
@@ -578,22 +578,22 @@ def apply_overrides(masks: list[dict], overrides: list[QcOverride]) -> list[dict
 
 #### 3.7.1 决定的数据结构
 
-`QcOverride`（`quality_view.py:171-191`）有这些字段：`action`（`dismiss`＝“不是坏段”，`add`＝“标为坏段”）、`channel`、`start`、`end`、`by`（操作者姓名，必填）、`note`、`at`（UTC 时间，自动填写）、`target`（被撤掉的掩码 ID，仅作记录）、`status`（只撤掉这一状态的掩码，空字符串表示所有硬状态）。构造时检查 `action` 合法、`start < end` 且都是有限值、操作者姓名非空。决定按做出的顺序保存在记录工作目录的 `qc_overrides.json` 里（`session.py:178-195`）。如果这里没有，就去读旧结果目录里的同名文件（`session.py:185-187`）。
+`QcOverride`（`quality_view.py:193-213`）有这些字段：`action`（`dismiss`＝“不是坏段”，`add`＝“标为坏段”）、`channel`、`start`、`end`、`by`（操作者姓名，必填）、`note`、`at`（UTC 时间，自动填写）、`target`（被撤掉的掩码 ID，仅作记录）、`status`（只撤掉这一状态的掩码，空字符串表示所有硬状态）。构造时检查 `action` 合法、`start < end` 且都是有限值、操作者姓名非空。决定按做出的顺序保存在记录工作目录的 `qc_overrides.json` 里（`session.py:178-195`）。如果这里没有，就去读旧结果目录里的同名文件（`session.py:185-187`）。
 
 界面上的几种操作都由这两种原子决定组成（`src/eegstudio/ui/viewer_backend.py`）：
 
-- “不是坏段”（单条）：一条 `dismiss`，`status` 取被点那条掩码的状态（`viewer_backend.py:1147-1158`）。界面设定状态，是为了撤一条 `invalid` 时不会顺带删掉 `unknown` 的处理状态（`quality_view.py:181`）。
-- “不是坏段”（坏道清单的一整段）：这段里每条成员掩码各记一条 `dismiss`，可以逐条撤销（`viewer_backend.py:1160-1176`）。
-- “标为坏段”：框选或标起止定出时间段，对选中的一个、几个或全部（`"*"`）通道各记一条 `add`（`viewer_backend.py:1178-1194`；`docs/p16_findings.md` §3）。
-- “调整坏段”：对原段的每条成员记 `dismiss`（旧范围），再对同样的通道在新范围上记 `add`（`viewer_backend.py:516-539`）。
-- 撤销：删掉列表中的第 i 条决定，再从原始掩码重新计算（`viewer_backend.py:1141-1145`、`viewer_backend.py:1121-1128`）。
+- “不是坏段”（单条）：一条 `dismiss`，`status` 取被点那条掩码的状态（`viewer_backend.py:1201-1212`）。界面设定状态，是为了撤一条 `invalid` 时不会顺带删掉 `unknown` 的处理状态（`quality_view.py:203`）。
+- “不是坏段”（坏道清单的一整段）：这段里每条成员掩码各记一条 `dismiss`，可以逐条撤销（`viewer_backend.py:1214-1230`）。
+- “标为坏段”：框选或标起止定出时间段，对选中的一个、几个或全部（`"*"`）通道各记一条 `add`（`viewer_backend.py:1232-1248`；`docs/p16_findings.md` §3）。
+- “调整坏段”：对原段的每条成员记 `dismiss`（旧范围），再对同样的通道在新范围上记 `add`（`viewer_backend.py:528-551`）。
+- 撤销：删掉列表中的第 i 条决定，再从原始掩码重新计算（`viewer_backend.py:1195-1199`、`viewer_backend.py:1175-1182`）。
 
-#### 3.7.2 `apply_overrides` 的语义（`quality_view.py:212-248`）
+#### 3.7.2 `apply_overrides` 的语义（`quality_view.py:234-270`）
 
 - 按通道分组，**按决定的先后顺序**依次应用。后一条可以抵消前一条：先撤后加等于重新标坏；手工加的段状态是 `invalid`，所以后面也能被撤掉。
-- `dismiss` 只作用于这个通道上状态属于 `HARD = ("invalid", "unknown")`（`quality_view.py:19`）的掩码；指定了 `status` 时只作用于这一状态。被覆盖的时间范围从这些掩码里精确扣掉，部分重叠的掩码会被切开（`_subtract`，`quality_view.py:194-209`）。`suspect` 和 `reconstructed` 不能撤。
+- `dismiss` 只作用于这个通道上状态属于 `HARD = ("invalid", "unknown")`（`quality_view.py:19`）的掩码；指定了 `status` 时只作用于这一状态。被覆盖的时间范围从这些掩码里精确扣掉，部分重叠的掩码会被切开（`_subtract`，`quality_view.py:216-231`）。`suspect` 和 `reconstructed` 不能撤。
 - `add` 追加一条 `{reason: "manual", status: "invalid"}` 的掩码。
-- 最后按“通道 + 状态”把重叠或首尾相接的区间合并，原因取并集，按 `(start, channel)` 排序（`quality_view.py:231-248`）。查看器载入时先用空决定列表调一次，把逐秒的小段并成连续段（`viewer_backend.py:98`）。
+- 最后按“通道 + 状态”把重叠或首尾相接的区间合并，原因取并集，按 `(start, channel)` 排序（`quality_view.py:253-270`）。查看器载入时先用空决定列表调一次，把逐秒的小段并成连续段（`viewer_backend.py:99`）。
 
 #### 3.7.3 决定怎样进入流水线（从 S2 起生效）
 
@@ -605,7 +605,7 @@ def apply_overrides(masks: list[dict], overrides: list[QcOverride]) -> list[dict
 
 #### 3.7.4 查看器里的坏道清单：`bad_groups` 并集
 
-`bad_groups`（`quality_view.py:131-150`）把**所有通道**的 `invalid` 掩码合成一张按时间排序的列表：起点不晚于当前段终点加 `gap`（默认 1 s）的掩码并进同一段，不区分通道。每段带 `start`、`end`、`duration`、`channels`（排好序的通道集合）、`reasons`（原因并集）、`members`（成员掩码，用于整段撤掉）、`id`（第一个成员的 `mask_id` 加成员数）。界面用它做“坏道”页签的清单（`viewer_backend.py:583-595`），只取 `invalid`：预热和恢复属于处理状态，不需要人来决定（`viewer_backend.py:599`）。`docs/p16_findings.md` §1 在 23 个记录的测试项目上统计过：每通道每段 5019 行，合并后 331 段，最宽的一段跨 19 个通道。标签色带的“坏道”泳道用的是 `union_spans`，按状态分别以 `gap=0` 求并集（`quality_view.py:153-159`）。
+`bad_groups`（`quality_view.py:139-158`）把**所有通道**的 `invalid` 掩码合成一张按时间排序的列表：起点不晚于当前段终点加 `gap`（默认 1 s）的掩码并进同一段，不区分通道。每段带 `start`、`end`、`duration`、`channels`（排好序的通道集合）、`reasons`（原因并集）、`members`（成员掩码，用于整段撤掉）、`id`（第一个成员的 `mask_id` 加成员数）。界面用它做“坏道”页签的清单（`viewer_backend.py:595-622`），只取 `invalid`：预热和恢复属于处理状态，不需要人来决定（`viewer_backend.py:645`）。`docs/p16_findings.md` §1 在 23 个记录的测试项目上统计过：每通道每段 5019 行，合并后 331 段，最宽的一段跨 19 个通道。标签色带的“坏道”泳道用的是 `union_spans`，按状态分别以 `gap=0` 求并集（`quality_view.py:175-181`）。
 
 ### 3.8 由掩码算出的人工检查项
 

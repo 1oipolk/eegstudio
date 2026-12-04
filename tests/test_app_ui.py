@@ -23,4 +23,4 @@ def test_the_one_window_works_with_both_branches_when_driven_by_mouse_and_keys()
     res = json.loads(lines[-1])
     failed = [f"{s['name']}\n{s['detail']}" for s in res["steps"] if not s["ok"]]
     assert not failed, "\n\n".join(failed)
-    assert len(res["steps"]) >= 42
+    assert len(res["steps"]) >= 41

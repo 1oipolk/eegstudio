@@ -1,12 +1,13 @@
 """The viewer's state while the person works through the sEEG steps (Qt-free): the patient's records on one timeline, one stage per step.
 
-    S0 原始 · S1 ① 电刺激段 · S2 ② 质量评估 · S3 ③ 剔除坏触点后 · S4 ④ 短时坏段处理后 · S5 ⑤ 高通+陷波（显示用） · S6 ⑥ 主频带（参考前） · S7 ⑦ 主频带（参考后） · S8 ⑧ HFO
+    S0 原始 · S1 ① 质量评估（原始） · S2 ② 坏段处理后 · S3 ③ 高通+陷波（显示用） · S4 ④ 主频带（参考前） · S5 ⑤ 主频带（参考后） · S6 ⑥ HFO
 
-S0-S3 are the raw signal (S1-S3 share its pyramid; what differs is what is looked at: the stimulation windows, the assessed stretches, the contacts struck out);
-S4 is the raw signal unless the handling of stretches changes it (zero / hold / neighbours / linear: then computed on demand); S5 and S6 are computed on demand for a
-window, or drawn from the stored stage after "run up to this step" (``seeg/stages.py``); S7 is the stored result when it is the current one, else computed on demand;
-S8 is the stored HFO band of a current result. The masks are one list for every stage: contacts removed (confirmed: ``removed``; listed but not confirmed yet:
-``proposed``, as suspect), the stimulation windows, every stretch the assessment found; the person's decisions on them (dismiss, own marks) apply on top.
+S0 and S1 are the raw signal (S1 shares its pyramid; what differs is what is looked at: the contacts struck out or ticked, the stimulation windows, the assessed
+stretches); S2 is the raw signal unless the handling of the stretches changes it (zero / hold / neighbours / linear: then computed on demand); S3 and S4 are computed on
+demand for a window, or drawn from the stored stage after "run up to this step" (``seeg/stages.py``); S5 is the stored result when it is the current one, else computed
+on demand; S6 is the stored HFO band of a current result. The chain keeps its own keys for these stages (``chain.STAGE_KEYS``: S4 handled, S5 high-pass, S6 low-pass,
+S7 referenced; ``CHAIN_KEY``). The masks are one list for every stage: contacts removed (confirmed: ``removed``; ticked but not confirmed yet: ``proposed``, as
+suspect), the stimulation windows, every stretch the assessment found; the person's decisions on them (dismiss, own marks) apply on top.
 """
 from __future__ import annotations
 
@@ -28,10 +29,12 @@ from .chain import changes_raw, stage_rows, window
 from .stages import stage_file
 from .viewer_state import raw_source, shift_overrides, split_overrides
 
-STEP_STAGES = ("S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8")
-LABELS = {"S0": "原始（单极）", "S1": "① 电刺激段（原始）", "S2": "② 质量评估（原始，所有坏段）", "S3": "③ 剔除坏触点后（原始）", "S4": "④ 短时坏段处理后",
-          "S5": "⑤ 高通 + 陷波（显示用）", "S6": "⑥ 主频带（参考前）", "S7": "⑦ 主频带（参考后）", "S8": "⑧ HFO"}
-SHORT = {"S0": "原始", "S1": "①刺激", "S2": "②评估", "S3": "③剔除", "S4": "④坏段", "S5": "⑤高通", "S6": "⑥低通", "S7": "⑦参考", "S8": "⑧HFO"}
+STEP_STAGES = ("S0", "S1", "S2", "S3", "S4", "S5", "S6")
+LABELS = {"S0": "原始（单极）", "S1": "① 质量评估（原始，坏段和剔除的触点）", "S2": "② 坏段处理后", "S3": "③ 高通 + 陷波（显示用）", "S4": "④ 主频带（参考前）",
+          "S5": "⑤ 主频带（参考后）", "S6": "⑥ HFO"}
+SHORT = {"S0": "原始", "S1": "①评估", "S2": "②坏段", "S3": "③高通", "S4": "④低通", "S5": "⑤参考", "S6": "⑥HFO"}
+CHAIN_KEY = {"S2": "S4", "S3": "S5", "S4": "S6", "S5": "S7"}  # viewer stage -> the chain's own key (``chain.window`` / ``chain.blocks``)
+MAIN_KEY, HFO_KEY = "S5", "S6"  # the stored result's two bands (the aligned view, the release of mapped files)
 
 
 def _copy(src, key: str):
@@ -48,7 +51,7 @@ def record_masks(group, rid: str) -> list[dict]:
     confirmed = set(group.removed_in(rid))
     proposed = set(asx.removed_in(rid, group.proposed_removed(), group.cfg, rec.contacts)) - confirmed
     for c in sorted(confirmed):
-        out.append(dict(channel=c, start=0.0, end=rec.duration, status="unknown", reason="removed", source="removed"))  # (drawn over the whole record; a decision of step ③, not a stretch to judge in the list)
+        out.append(dict(channel=c, start=0.0, end=rec.duration, status="unknown", reason="removed", source="removed"))  # (drawn over the whole record; a decision of step ①, not a stretch to judge in the list)
     for c in sorted(proposed):
         out.append(dict(channel=c, start=0.0, end=rec.duration, status="suspect", reason="proposed", source="assess"))
     st = group.cfg["stim"]
@@ -58,7 +61,7 @@ def record_masks(group, rid: str) -> list[dict]:
     if it is not None:
         out += asx.stretch_marks(it, sorted(confirmed))
     au = group.audit(rid) if hasattr(group, "audit") else None
-    if au is not None:  # step ⑨: what the audit of the final signal found (rows of the result: pairs or contacts; suspect, marks only)
+    if au is not None:  # step ⑦: what the audit of the final signal found (rows of the result: pairs or contacts; suspect, marks only)
         out += au["marks"]
     return out
 
@@ -71,28 +74,28 @@ def record_sources(group, rid: str, cache: Path | None, raw=None) -> dict:
     kept = [c for c in rec.contacts if c not in set(removed)]
     iv = s.intervals()
     s0 = raw if raw is not None else raw_source(rec, cache)
-    out = {"S0": s0, "S1": _copy(s0, "S1"), "S2": _copy(s0, "S2"), "S3": _copy(s0, "S3")}
-    out["S4"] = (ComputedSource("S4", LABELS["S4"], kept, rec.fs, rec.duration, lambda a, b: window(rec, p, removed, iv, "S4", a, b, warmup=0.0), reference=SEEG,
+    out = {"S0": s0, "S1": _copy(s0, "S1")}
+    out["S2"] = (ComputedSource("S2", LABELS["S2"], kept, rec.fs, rec.duration, lambda a, b: window(rec, p, removed, iv, "S4", a, b, warmup=0.0), reference=SEEG,
                                 left_out=removed, baseline=s0.baseline()[[rec.names.index(c) for c in kept]])
-                 if changes_raw(p.stim_handling) or changes_raw(p.bad_handling) else _copy(s0, "S4"))
-    for key, card in (("S5", "s_hp"), ("S6", "s_lp")):
-        fs = rec.fs if key == "S5" else p.out_fs
+                 if changes_raw(p.stim_handling) or changes_raw(p.bad_handling) else _copy(s0, "S2"))
+    for key, card in (("S3", "s_hp"), ("S4", "s_lp")):
+        fs = rec.fs if key == "S3" else p.out_fs
         f = stage_file(group, rid, card)
-        args = (key, LABELS[key], kept, fs, rec.duration, (lambda a, b, key=key: window(rec, p, removed, iv, key, a, b)))
+        args = (key, LABELS[key], kept, fs, rec.duration, (lambda a, b, ck=CHAIN_KEY[key]: window(rec, p, removed, iv, ck, a, b)))
         out[key] = ComputedStagedSource(*args, reference=SEEG, left_out=removed, stage_file=f) if f is not None else ComputedSource(*args, reference=SEEG, left_out=removed)
     ref = BIPOLAR if p.montage.kind == "bipolar" else SEEG
     if s.result_state() == "fresh":
         info = s.result_info()
         d = s.result_dir
         left = set(rec.names) - set(info["rows"]) if ref != BIPOLAR else set()
-        out["S7"] = ArraySource("S7", LABELS["S7"], info["rows"], info["main"]["fs"], np.load(d / "main.npy", mmap_mode="r"), first_block=16, cache=d / "pyramid_main.npz",
+        out["S5"] = ArraySource("S5", LABELS["S5"], info["rows"], info["main"]["fs"], np.load(d / "main.npy", mmap_mode="r"), first_block=16, cache=d / "pyramid_main.npz",
                                 reference=ref, left_out=left)
         if info.get("hfo") and (d / "hfo.npy").exists():
-            out["S8"] = ArraySource("S8", LABELS["S8"], info["rows"], info["hfo"]["out_fs"], np.load(d / "hfo.npy", mmap_mode="r"), first_block=16,
+            out["S6"] = ArraySource("S6", LABELS["S6"], info["rows"], info["hfo"]["out_fs"], np.load(d / "hfo.npy", mmap_mode="r"), first_block=16,
                                     cache=d / "pyramid_hfo.npz", reference=ref, left_out=left)
     else:
         rows = stage_rows(rec, p, removed, "S7")
-        out["S7"] = ComputedSource("S7", LABELS["S7"] + "（预览）", rows, p.out_fs, rec.duration, lambda a, b: window(rec, p, removed, iv, "S7", a, b), reference=ref,
+        out["S5"] = ComputedSource("S5", LABELS["S5"] + "（预览）", rows, p.out_fs, rec.duration, lambda a, b: window(rec, p, removed, iv, "S7", a, b), reference=ref,
                                    left_out=set(rec.names) - set(rows) if ref != BIPOLAR else set())
     return out
 
@@ -135,7 +138,7 @@ def build_working_state(group, cache_dir: str | Path | None = None, *, raw: dict
         sessions[rid] = group.sessions[rid]
         overrides += shift_overrides(group.sessions[rid].overrides(), off)
     masks = qv.apply_overrides(base, overrides)
-    last = "S7" if "S7" in sources else list(sources)[-1]
+    last = MAIN_KEY if MAIN_KEY in sources else list(sources)[-1]
     vm = ViewModel(sources, names, tl.total, masks_raw=masks, masks_final=[], flags_final=[], labels=[], panes=("S0", last), timeline=tl)
     if progress:
         progress(1.0, "完成")

@@ -363,7 +363,7 @@ CMT 时间是钟面时刻，不是记录内秒数；换算在显示时做：`lab
 
 ### 2.9 命令行
 
-入口是 `eegstudio = eegstudio.cli:main`（`pyproject.toml`）。与接入相关的子命令（`src/eegstudio/cli.py:322-349`、`:379-392`）：
+入口是 `eegstudio = eegstudio.cli:main`（`pyproject.toml`）。与接入相关的子命令（`src/eegstudio/cli.py:320-347`、`:377-390`）：
 
 ```
 eegstudio ingest-survey <NKT文件夹> --out plan.json

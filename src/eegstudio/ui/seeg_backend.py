@@ -220,6 +220,7 @@ class SeegBackend(QObject):
                 r.close()
             rows, shafts = [], []
             proposed = set(self.prep.proposed) if self.prep is not None else set()
+            suggested = set(self.prep.session.suggested()) if self.prep is not None and hasattr(self.prep.session, "suggested") else set()
             if self._rec is not None and self._ses is not None:
                 q = self._ses.quality() if self._ses.quality_state() != "none" else None
                 table = {t["contact"]: t for t in q.table("name")} if q is not None else {}
@@ -229,7 +230,7 @@ class SeegBackend(QObject):
                     t = table.get(c)
                     removed = self._ses.removal_info(c)
                     rows.append(dict(name=c, shaft=c.split("'")[0], selected=c in self._selected, removed=removed is not None, removedBy=removed["by"] if removed else "",
-                                     proposed=c in proposed,
+                                     proposed=c in proposed, suggested=c in suggested,
                                      score=t["score"] if t else 0, flagged=", ".join(t["persistent"] + t["hard"]) if t else "",
                                      std=round(t["m_std"], 1) if t else None, nbcorr=round(t["m_nbcorr"], 2) if t and t["m_nbcorr"] == t["m_nbcorr"] else None,
                                      line50=round(t["m_line50"], 1) if t and t["m_line50"] == t["m_line50"] else None, slope=round(t["m_slope"], 2) if t and t["m_slope"] == t["m_slope"] else None,
@@ -383,7 +384,7 @@ class SeegBackend(QObject):
         for n in names:
             self.prep.setProposed(n, on)
         self._selected = [c for c in self._selected if c not in names]
-        self._changed(("已列入" if on else "已移出") + f"第 ③ 步的剔除名单：{', '.join(names[:8])}" + (" …" if len(names) > 8 else "") + "（确认第 ③ 步时在这个病人的所有记录里生效）")
+        self._changed(("已勾选剔除" if on else "已取消剔除") + f"：{', '.join(names[:8])}" + (" …" if len(names) > 8 else "") + "（确认第 ① 步时在这个病人的所有记录里生效）")
 
     @pyqtSlot()
     def removeSelected(self):

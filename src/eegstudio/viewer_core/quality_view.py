@@ -13,10 +13,18 @@ from pathlib import Path
 
 import numpy as np
 
-STATUS_COLORS = {"invalid": "#d0364a", "unknown": "#6b7a89", "suspect": "#e0a020", "reconstructed": "#00a6c8"}
-MASK_TINT = {"invalid": 0.20, "unknown": 0.14, "suspect": 0.22, "reconstructed": 0.20}  # opacity of a mask's box under the traces (viewer_backend.py)
-STATUS_NAMES = {"invalid": "无效", "unknown": "未知", "suspect": "疑似", "reconstructed": "重构"}
+STATUS_COLORS = {"invalid": "#d0364a", "unknown": "#6b7a89", "suspect": "#e0a020", "reconstructed": "#00a6c8", "stim": "#3d8bff", "soft": "#f59aa5"}
+MASK_TINT = {"invalid": 0.20, "unknown": 0.14, "suspect": 0.22, "reconstructed": 0.20, "stim": 0.24, "soft": 0.24}  # opacity of a mask's box under the traces (viewer_backend.py)
+STATUS_NAMES = {"invalid": "无效", "unknown": "未知", "suspect": "疑似", "reconstructed": "重构", "stim": "电刺激", "soft": "软异常"}
 HARD = ("invalid", "unknown")
+# How a mask is drawn: its ``draw`` class when it has one (the sEEG branch: ``stim`` blue for the electrical stimulation, ``soft`` light red for a stretch with statistical
+# reasons only), else its status. The status itself (what the processing and the export read) does not change.
+DRAW_CLASSES = ("invalid", "unknown", "suspect", "reconstructed", "stim", "soft")
+DRAWN_HARD = ("invalid", "unknown", "stim", "soft")  # drawn as masked (hidden / zeroed when the person chooses that display)
+
+
+def draw_of(m: dict) -> str:
+    return m.get("draw") or m.get("status", "invalid")
 
 
 def mask_id(m: dict) -> str:
@@ -39,7 +47,7 @@ def visible_masks(masks: list[dict], names: list[str], t0: float, t1: float, sta
         if statuses is not None and m.get("status", "invalid") not in statuses:
             continue
         out.append(dict(row=index[m["channel"]], x0=(max(m["start"], t0) - t0) / span, x1=(min(m["end"], t1) - t0) / span,
-                        status=m.get("status", "invalid"), reason=m.get("reason", ""), id=mask_id(m)))
+                        status=m.get("status", "invalid"), reason=m.get("reason", ""), id=mask_id(m), draw=draw_of(m)))
     return out
 
 
@@ -56,7 +64,7 @@ class MaskTable:
         self.ch = np.fromiter((self.channels[m["channel"]] for m in masks), np.int64, n)
         self.start = np.fromiter((m["start"] for m in masks), np.float64, n)
         self.end = np.fromiter((m["end"] for m in masks), np.float64, n)
-        self.status = np.fromiter((STATUS_CODES.index(m.get("status", "invalid")) if m.get("status", "invalid") in STATUS_CODES else 0 for m in masks), np.int64, n)
+        self.status = np.fromiter((DRAW_CLASSES.index(draw_of(m)) if draw_of(m) in DRAW_CLASSES else 0 for m in masks), np.int64, n)  # (the drawing class)
 
     def rects(self, names: list[str], t0: float, t1: float, px: float) -> list[dict]:
         """Masks overlapping [t0, t1) on the channels in ``names`` (their row = index in ``names``) as rectangles in view fractions, touching ones of one row and
@@ -73,7 +81,7 @@ class MaskTable:
         x0 = (np.maximum(self.start[sel], t0) - t0) / span * px
         x1 = (np.minimum(self.end[sel], t1) - t0) / span * px
         r, a, e, st = merge_pixel_rects(row[sel], x0, x1, self.status[sel])
-        return [dict(row=int(i), x0=float(u) / px, x1=float(v) / px, status=STATUS_CODES[int(k)], reason="", id="") for i, u, v, k in zip(r, a, e, st)]
+        return [dict(row=int(i), x0=float(u) / px, x1=float(v) / px, status=DRAW_CLASSES[int(k)], reason="", id="") for i, u, v, k in zip(r, a, e, st)]
 
 
 def overview_strip(masks: list[dict], duration: float, bins: int, n_channels: int, statuses=HARD) -> np.ndarray:
@@ -148,6 +156,20 @@ def bad_groups(masks: list[dict], statuses=("invalid",), gap: float = 1.0) -> li
         g["duration"] = g["end"] - g["start"]
         g["id"] = f"{mask_id(g['members'][0])}+{len(g['members'])}"
     return out
+
+
+WHOLE_RECORD = ("removed", "proposed")  # reasons of a contact struck out for the whole record: not a stretch (they would fill a lane)
+
+
+def lane_spans(masks: list[dict]) -> list[tuple[float, float, str]]:
+    """The sEEG lanes: (start, end, class) where at least one contact has a stretch, per drawing class: ``stim`` (the stimulation lane), ``invalid`` and ``soft``
+    (the bad-stretch lane); a contact struck out for the whole record is not a stretch."""
+    out = []
+    for cls in ("stim", "invalid", "soft"):
+        sel = [m for m in masks if draw_of(m) == cls and m.get("reason") not in WHOLE_RECORD]
+        for g in bad_groups(sel, ("invalid", "unknown", "suspect"), gap=0.0):
+            out.append((g["start"], g["end"], cls))
+    return sorted(out)
 
 
 def union_spans(masks: list[dict], statuses=HARD) -> list[tuple[float, float, str]]:

@@ -288,7 +288,7 @@ class LabelBackend(QObject):
                 auto.append(dict(self._row(i), selected=i["id"] in (self._line, self._selected)))
         self._snap["auto_col"] = auto
         table = []  # all labels (doctor and automatic), filtered by source, text and the view
-        want = ALL_FILTERS[self._all_filter]
+        want = ALL_FILTERS[self._all_filter] if self.branch == "eeg" else None  # (the sEEG branch: no model, no filter)
         for r in self._snap.get("table_all", []):
             if want and r["source"] != want:
                 continue

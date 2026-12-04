@@ -311,7 +311,7 @@ def test_a_seeg_run_releases_the_aligned_view_first(app):
     assert not sh.aligned and sh.branch == "seeg" and be.seegMode
     assert wait(lambda: seeg.busy == "", 120) and seeg.resultName == "最新" and "失败" not in seeg.message, seeg.message
     settle(app)
-    assert "S7" in [s["key"] for s in be.steps]  # the new result is in the viewer (step ⑦: the main band)
+    assert "S5" in [s["key"] for s in be.steps]  # the new result is in the viewer (step ⑤: the main band)
     sh.setAligned(True)
     settle(app)
-    assert any(k.endswith("S7") for k in be.vm.sources if k.startswith("sEEG·")), (list(be.vm.sources), app["timeline"].message, sh.message)  # and in the aligned view
+    assert any(k.endswith("S5") for k in be.vm.sources if k.startswith("sEEG·")), (list(be.vm.sources), app["timeline"].message, sh.message)  # and in the aligned view

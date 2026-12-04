@@ -279,7 +279,7 @@ def preview(read, samples: int, fitted: Fitted, t0: float, t1: float, keys=("S1"
 | `work/stages/S?.npz`、`work/stages.json` | 运行到此步的阶段包络与指纹 | `src/eegstudio/pipeline/session.py:351-352` |
 | `work/steps.json` | 逐步确认 | `src/eegstudio/pipeline/session.py:487-497` |
 
-新结果写完以后，旧的结果目录会被删除（尽力而为：仍被映射的目录留到下次，`src/eegstudio/pipeline/session.py:499-504`）。命令行入口有 `eegstudio process RECORD --out DIR [--reference …] [--asr] [--interpolate]`、`eegstudio batch RECORDS --work W [--jobs N] [--params FILE]`、`eegstudio ablate …`（`src/eegstudio/cli.py:350-392`，见附录）。
+新结果写完以后，旧的结果目录会被删除（尽力而为：仍被映射的目录留到下次，`src/eegstudio/pipeline/session.py:499-504`）。命令行入口有 `eegstudio process RECORD --out DIR [--reference …] [--asr] [--interpolate]`、`eegstudio batch RECORDS --work W [--jobs N] [--params FILE]`、`eegstudio ablate …`（`src/eegstudio/cli.py:348-390`，见附录）。
 
 ### 4.6 参数签名与“过期”
 
@@ -820,7 +820,7 @@ P5 的数据：P1、P3 各两个已审核发作（每段 10 分钟），加上�
 - 高通 1 Hz 使事件和对照都降到约 94 %，整段差 0.65，所以保持 0.5 Hz。不陷波在这些记录里差别很小，但仍保留陷波。
 - 局限：只有 4 个事件，只能当线索，不能当结论；指标是 RMS，不是检测性能。
 
-命令行：`eegstudio ablate RECORD --out DIR [--start S] [--seconds 600] [--event a,b] [--variants …]`（`src/eegstudio/cli.py:360-367`）。
+命令行：`eegstudio ablate RECORD --out DIR [--start S] [--seconds 600] [--event a,b] [--variants …]`（`src/eegstudio/cli.py:358-365`）。
 
 ### 4.16 与旧引擎逐位一致
 

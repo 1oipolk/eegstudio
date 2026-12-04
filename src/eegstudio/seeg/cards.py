@@ -1,11 +1,12 @@
 """The steps of the sEEG branch's preprocessing page, declared as data (Qt-free), one card per page of the step workbench (the same page as the EEG branch's:
 ``ui/prep_backend.py`` + ``qml/StepWorkbench.qml``). The table is ``seeg/config.py``'s.
 
-Order (and why it differs from the EEG branch's): ① stimulation comes first because the assessment leaves the stimulation windows out of the contacts' faults;
-② the assessment runs over the whole patient timeline; ③ contacts bad for a large share of it are removed (for every record of the patient, with per-record exceptions;
-in effect only once the person confirms the step); ④ the short bad stretches left on the other contacts are handled; ⑤ ⑥ filter; ⑦ the reference comes after the
-low-pass and the decimation, as the chain computes it (a stretch kept out of the reference changes the average over time: the reference does not commute with the filters,
-and the final output must stay the one chain's); ⑧ the HFO band from the original signal; ⑨ an audit of the final signal.
+Order (and why it differs from the EEG branch's; seven steps since 2026-12-04, the user found the four first ones too fine): ① the assessment runs over the whole
+patient timeline (the stimulation windows of the log are left out of the contacts' faults: their margins are set here); the contacts over the thresholds are only
+SUGGESTED, the person ticks the ones removed (for every record of the patient, with per-record exceptions; in effect once the step is confirmed); ② the bad stretches:
+the stimulation and the short stretches left on the other contacts, each with its handling; ③ ④ filter; ⑤ the reference comes after the low-pass and the decimation,
+as the chain computes it (a stretch kept out of the reference changes the average over time: the reference does not commute with the filters, and the final output
+must stay the one chain's); ⑥ the HFO band from the original signal; ⑦ an audit of the final signal.
 """
 from __future__ import annotations
 
@@ -38,17 +39,7 @@ def _p(*a, **k):
 
 
 CARDS: tuple[Card, ...] = (
-    Card("s_stim", "① 电刺激段", "S1", (), (
-        _p("stim.scope", "影响范围", "choice", choices=marks.STIM_SCOPE,
-           help="刺激窗口内要处理哪些触点：被刺激的两个触点（加上窗口内限幅或平直的触点）、同一根电极轴上它们两侧各 2 个、或全部触点。实测被刺激的一对 ~95 % 限幅，同轴 ±2 有 15–50 % 超过 3 倍标准差"),
-        _p("stim.handling", "处理方法", "choice", choices=STIM_HANDLING_CHOICES,
-           help="只标出：信号不变，导出的掩码表里写 kept；标出·不进参考：信号保留可看，这段时间不进平均，含它的双极对 / Laplacian 行这段带掩码；置零：输出恒为 0 并移出参考；"
-                "保持 / 邻点 / 线性：改写这一段的原始信号（线性用到段后的采样，非因果）"),
-        _p("stim.margin_before_s", "刺激开始前算进窗口", "float", 0, 10, 0.5, "s", advanced=True, help="日志里的“Stim Start”标记前这么久也算刺激窗口（标记与真正开始有偏差）"),
-        _p("stim.margin_after_s", "刺激结束后算进窗口", "float", 0, 30, 0.5, "s", advanced=True, help="“Stim Stop”之后这么久也算刺激窗口（放大器恢复、刺激后放电）"),
-        _p("stim.open_s", "只有一个标记时的窗口", "float", 1, 120, 1, "s", advanced=True, help="只有开始或只有结束标记的刺激：从标记起（或到标记为止）这么长"),
-    ), "电刺激的时刻来自记录的日志（Stim Start / Stop），不用计算；刺激段不算触点故障（下一步的评估把它们排除在外）"),
-    Card("s_assess", "② 质量评估（全时间线）", "S2", (), (
+    Card("s_assess", "① 质量评估与坏触点", "S1", (), (
         _p("quality.z_limit", "离群阈值（稳健 z）", "float", 3, 12, 0.5, "",
            help="每个时间窗里，一个触点的某项特征（标准差、高频、50 Hz、谱斜率、与同轴邻点的相关）偏离全部触点中位数多少个稳健标准差算离群；越小越敏感"),
         _p("quality.min_soft", "至少几项同时离群才算坏", "int", 1, 5, 1, "",
@@ -61,44 +52,51 @@ CARDS: tuple[Card, ...] = (
         _p("quality.rail_gap_s", "限幅段合并间隔", "float", 0, 2, 0.05, "s", advanced=True),
         _p("quality.rail_min_samples", "限幅段最少采样数", "int", 1, 100, 1, "", advanced=True),
         _p("quality.flat_min_s", "平直判定时长", "float", 0.2, 10, 0.1, "s", advanced=True, help="采样值完全不变持续这么久算平直（断线）"),
-    ), "在这个病人所有记录上逐触点、逐时间窗评估；硬故障（限幅、平直）精确到采样点，软异常要多项特征同时离群；结果是每个触点在整条时间线上的“坏时间占比”和每一段坏段"),
-    Card("s_contacts", "③ 坏触点（整段剔除）", "S3", (), (
-        _p("contacts.bad_share_max", "坏时间占比上限", "float", 0.05, 1.0, 0.05, "",
-           help="整条时间线上坏的时间超过这个比例的触点自动列入剔除（可以逐个取消）。没有坏触点的真值：这是工程选择，请结合时频图判断"),
-        _p("contacts.hard_share_max", "硬故障占比上限", "float", 0.0, 1.0, 0.01, "", help="限幅或平直的时间超过这个比例的触点也列入剔除"),
-        _p("contacts.keep", "列入剔除的触点", "candidates", help="勾着的会被剔除（这个病人的所有记录里都去掉）；点一下取消，再点一下恢复"),
-    ), "超过阈值的触点自动列入，你可以逐个取消或手动加；确认这一步时才生效（记下你的姓名），某个记录可以单独例外", ("contacts.extra", "contacts.exceptions")),
-    Card("s_stretch", "④ 短时坏段", "S4", (), (
-        _p("stretch.handling", "处理方法", "choice", choices=STRETCH_CHOICES,
+        _p("contacts.bad_share_max", "建议剔除：坏时间占比超过", "float", 0.05, 1.0, 0.05, "",
+           help="整条时间线上坏的时间超过这个比例的触点列为“建议剔除”（只是建议，不会自动勾上）。没有坏触点的真值：这是工程选择，请看总览和时频图判断"),
+        _p("contacts.hard_share_max", "建议剔除：硬故障占比超过", "float", 0.0, 1.0, 0.01, "", help="限幅或平直的时间超过这个比例的触点也列为建议"),
+        _p("contacts.remove", "剔除的触点", "candidates", help="勾上的触点在这个病人的所有记录里去掉（确认这一步时生效）；建议剔除的排在前面，写着占比和原因；也可以勾任何一个触点"),
+        _p("stim.margin_before_s", "刺激开始前算进窗口", "float", 0, 10, 0.5, "s", advanced=True, help="评估时不把刺激窗口算成触点的故障：日志里的“Stim Start”标记前这么久也算刺激窗口（标记与真正开始有偏差）"),
+        _p("stim.margin_after_s", "刺激结束后算进窗口", "float", 0, 30, 0.5, "s", advanced=True, help="“Stim Stop”之后这么久也算刺激窗口（放大器恢复、刺激后放电）"),
+        _p("stim.open_s", "只有一个标记时的窗口", "float", 1, 120, 1, "s", advanced=True, help="只有开始或只有结束标记的刺激：从标记起（或到标记为止）这么长"),
+    ), "在这个病人所有记录上逐触点评估（硬故障到采样点，软异常要多项同时离群，再看 1 秒的短时突发）；超过阈值的只列为建议，由你看总览和时频图后勾选；"
+       "确认这一步时，勾上的触点在所有记录里去掉（记下你的姓名），某个记录可以单独例外", ("contacts.exceptions",)),
+    Card("s_stretch", "② 坏段（电刺激＋短时坏段）", "S2", (), (
+        _p("stim.scope", "电刺激：影响范围", "choice", choices=marks.STIM_SCOPE,
+           help="刺激窗口内要处理哪些触点：被刺激的两个触点（加上窗口内限幅或平直的触点）、同一根电极轴上它们两侧各 2 个、或全部触点。实测被刺激的一对 ~95 % 限幅，同轴 ±2 有 15–50 % 超过 3 倍标准差"),
+        _p("stim.handling", "电刺激：处理方法", "choice", choices=STIM_HANDLING_CHOICES,
+           help="只标出：信号不变，导出的掩码表里写 kept；标出·不进参考：信号保留可看，这段时间不进平均，含它的双极对 / Laplacian 行这段带掩码；置零：输出恒为 0 并移出参考；"
+                "保持 / 邻点 / 线性：改写这一段的原始信号（线性用到段后的采样，非因果）"),
+        _p("stretch.handling", "短时坏段：处理方法", "choice", choices=STRETCH_CHOICES,
            help="标出·不进参考：原信号不改（可以看），这段时间不进平均，含它的双极对和 Laplacian 行这段带掩码；邻点插值：用同轴相邻的好触点估这一段；置零：输出恒为 0 并移出参考；"
                 "只标出：信号和参考都不改，只在导出的掩码表里"),
         _p("stretch.ref_pad_s", "移出参考时两侧多留", "float", 0, 5, 0.1, "s", advanced=True, help="滤波器会把坏段的影响拖到两侧：移出参考的时间比坏段两侧各多这么久"),
         _p("stretch.merge_gap_s", "坏段合并间隔", "float", 0, 10, 0.5, "s", advanced=True, help="同一触点上相隔不到这么久的两个坏段合成一个"),
-    ), "剔除坏触点之后，剩下触点上的坏段；在查看器里逐段看，可以“不是坏段”，也可以自己框选标出"),
-    Card("s_hp", "⑤ 高通 + 陷波", "S5", (("filter.highpass_enabled", "高通"), ("filter.notch_enabled", "陷波")), (
+    ), "电刺激段来自日志，不用计算；短时坏段是留下的触点上第 ① 步找出的坏段；两类各选处理方法，在查看器里逐段看（可以“不是坏段”，也可以自己框选标出）"),
+    Card("s_hp", "③ 高通 + 陷波", "S3", (("filter.highpass_enabled", "高通"), ("filter.notch_enabled", "陷波")), (
         _p("filter.highpass_hz", "高通截止", "float", 0.05, 5, 0.05, "Hz"),
         _p("filter.main_filter", "滤波器", "choice", choices=MAIN_FILTERS,
-           help="因果 IIR：只用过去的采样，棘波略晚；零相位 IIR：前后各滤一遍，无延迟，用到将来；线性相位 FIR：延迟事后拿掉，用到几秒的将来。这里选的也用于 ⑥ 的低通"),
+           help="因果 IIR：只用过去的采样，棘波略晚；零相位 IIR：前后各滤一遍，无延迟，用到将来；线性相位 FIR：延迟事后拿掉，用到几秒的将来。这里选的也用于 ④ 的低通"),
         _p("filter.notch_hz", "陷波频率", "choice", choices=(50, 60)),
         _p("filter.notch_harmonics", "同时陷倍频", "bool", advanced=True),
     ), "默认不陷波：这批数据的触点上没有 50 Hz（工频比由质量评估给出）；这一步的阶段只供显示（FIR 链里高通在降采样之后，最终结果由完整的链算出）"),
-    Card("s_lp", "⑥ 低通 + 降采样", "S6", (), (
+    Card("s_lp", "④ 低通 + 降采样", "S4", (), (
         _p("filter.lowpass_hz", "低通截止", "float", 20, 990, 5, "Hz"),
         _p("filter.out_fs", "输出采样率", "choice", choices=(250, 500, 1000, 2000)),
-    ), "抗混叠低通 + 整数倍降采样；滤波器类型跟 ⑤ 一样"),
-    Card("s_ref", "⑦ 重参考", "S7", (), (
+    ), "抗混叠低通 + 整数倍降采样；滤波器类型跟 ③ 一样"),
+    Card("s_ref", "⑤ 重参考", "S5", (), (
         _p("reference.kind", "参考方式", "choice", choices=("bipolar", "average", "laplacian", "monopolar"),
            help="双极：同轴相邻相减；平均：减去全部（或同轴）好触点的平均；Laplacian：减同轴两邻点的平均（轴的两端和被剔除触点旁边的没有行）；单极：原样。配对和分组可以在右边点触点修改"),
         _p("reference.scope", "平均的范围", "choice", choices=("shaft", "global"), when=("reference.kind", "average")),
     ), "剔除的触点不进任何参考；“不进参考”的坏段在那段时间不进平均", ("reference.pairs", "reference.groups")),
-    Card("s_hfo", "⑧ HFO 支路", "S8", (("hfo.enabled", "HFO 支路"),), (
+    Card("s_hfo", "⑥ HFO 支路", "S6", (("hfo.enabled", "HFO 支路"),), (
         _p("hfo.preset", "频带", "choice", choices=sc.HFO_CHOICES),
         _p("hfo.lo", "下限", "float", 20, 900, 5, "Hz", when=("hfo.preset", "custom")),
         _p("hfo.hi", "上限", "float", 40, 990, 5, "Hz", when=("hfo.preset", "custom")),
         _p("hfo.filter", "滤波器", "choice", choices=HFO_FILTERS),
         _p("hfo.out_fs", "输出采样率", "choice", choices=(1000, 2000)),
     ), "从原信号另走一个带通，存盘，通道数翻倍，在查看器里单独的阶段看"),
-    Card("s_audit", "⑨ 残余复检", "S7", (("audit.enabled", "残余复检"),), (
+    Card("s_audit", "⑦ 残余复检", "S5", (("audit.enabled", "残余复检"),), (
         _p("audit.z_limit", "离群阈值", "float", 3, 40, 0.5, ""),
     ), "对最终信号再查一遍（只标出，不改信号）：某一秒里一行既远高于同一时刻的其他行、又远高于它自己的常态；前面已标出的段不再列；默认关"),
 )
@@ -107,9 +105,9 @@ CARDS: tuple[Card, ...] = (
 class SeegCards(TableCards):
     name = "seeg"
     cards = CARDS
-    first = "s_stim"
+    first = "s_assess"
     final = "s_audit"
-    never_locked = frozenset({"S7", "S8"})
+    never_locked = frozenset({"S5", "S6"})
 
     def defaults(self):
         return sc.defaults()
@@ -135,7 +133,7 @@ class SeegCards(TableCards):
         return causality(sc.to_params(cfg))["causal"]
 
     def run_label(self, card):
-        return {"s_assess": "运行质量评估（全部记录）", "s_contacts": "列出要剔除的触点"}.get(card, super().run_label(card))
+        return {"s_assess": "运行质量评估（全部记录）"}.get(card, super().run_label(card))
 
     def work_text(self, w):
         n = f"（{w.get('qc_done', 0)}/{w.get('total', 1)} 个记录）" if w.get("total", 1) > 1 else ""
@@ -161,7 +159,7 @@ def validate(cfg: dict, fs: float, *, contacts: list[str] | None = None) -> list
     except (ValueError, KeyError, TypeError) as e:
         return [Issue("error", "s_ref", f"参数表有错：{e}")]
     card_of = [("输出采样率", "s_lp"), ("低通", "s_lp"), ("高通", "s_hp"), ("陷波", "s_hp"), ("FIR 的低通", "s_lp"), ("FIR 高通", "s_hp"), ("主频带滤波器", "s_hp"),
-               ("HFO", "s_hfo"), ("自定义 HFO", "s_hfo"), ("stim_", "s_stim"), ("bad_handling", "s_stretch")]
+               ("HFO", "s_hfo"), ("自定义 HFO", "s_hfo"), ("stim_", "s_stretch"), ("bad_handling", "s_stretch")]
     for msg in p.problems(fs):
         card = next((c for k, c in card_of if msg.startswith(k) or k in msg[:12]), "s_lp")
         out.append(Issue("error", card, msg))
@@ -169,7 +167,7 @@ def validate(cfg: dict, fs: float, *, contacts: list[str] | None = None) -> list
     if st not in STRETCH_CHOICES:
         out.append(Issue("warning", "s_stretch", f"这张表里短时坏段的处理是旧的“{marks.HANDLING_TEXT.get(st, st)}”（这一版只提供四种）：可以照旧用，也可以换成下面的一种"))
     if cfg["stim"]["handling"] == "linear" or st == "linear":
-        out.append(Issue("info", "s_stim" if cfg["stim"]["handling"] == "linear" else "s_stretch", "线性插值用到段结束后的采样：非因果"))
+        out.append(Issue("info", "s_stretch", "线性插值用到段结束后的采样：非因果"))
     c = causality(p)
     if not c["causal"]:
         bad = [i["part"] for i in c["items"] if i["kind"] in ("range", "noncausal")]
@@ -179,5 +177,5 @@ def validate(cfg: dict, fs: float, *, contacts: list[str] | None = None) -> list
     if cfg["filter"]["notch_enabled"] and cfg["filter"]["notch_hz"] * 2 > float(cfg["filter"]["lowpass_hz"]) and cfg["filter"]["notch_harmonics"]:
         out.append(Issue("info", "s_hp", "倍频在低通以上的不陷（已被低通压掉）"))
     if cfg["contacts"]["bad_share_max"] < cfg["contacts"]["hard_share_max"]:
-        out.append(Issue("warning", "s_contacts", "坏时间占比上限比硬故障占比上限还低：硬故障的阈值不起作用"))
+        out.append(Issue("warning", "s_assess", "坏时间占比上限比硬故障占比上限还低：硬故障的阈值不起作用"))
     return out

@@ -1,8 +1,9 @@
 """The sEEG branch's parameter table (Qt-free): one table per patient, in sections that follow the steps of the page (``seeg/cards.py``), and its translation to the
 processing chain's ``ProcessParams`` (``seeg/process.py``) and back (an older record's ``params.json`` becomes the patient's table the first time).
 
-Sections: ``stim`` (① stimulation), ``quality`` (② assessment over the timeline), ``contacts`` (③ contacts removed for the whole timeline), ``stretch`` (④ short bad
-stretches), ``filter`` (⑤ high-pass + notch, ⑥ low-pass + decimation), ``reference`` (⑦), ``hfo`` (⑧), ``audit`` (⑨). The defaults are the values the branch used so far
+Sections: ``quality`` (① assessment over the timeline), ``contacts`` (① contacts removed for the whole timeline: ``remove`` is what the person ticked), ``stim``
+(the windows' margins in ①, the reach and handling in ②), ``stretch`` (② short bad stretches), ``filter`` (③ high-pass + notch, ④ low-pass + decimation),
+``reference`` (⑤), ``hfo`` (⑥), ``audit`` (⑦). The defaults are the values the branch used so far
 (0.5-120 Hz, 500 Hz out, bipolar, causal IIR), so a record processed before keeps its result; the one new default is the handling of short bad stretches ("exclude": marked
 and out of the reference, the signal kept).
 """
@@ -18,7 +19,7 @@ DEFAULTS: dict = {
     "stim": dict(margin_before_s=marks.STIM_MARGIN[0], margin_after_s=marks.STIM_MARGIN[1], open_s=marks.STIM_OPEN, scope="marked", handling="keep"),
     "quality": dict(z_limit=6.0, min_soft=2, nbcorr_alone=True, fine_s=1.0, jump_z=8.0, rail_count=marks.RAIL_COUNT, rail_gap_s=marks.RAIL_GAP_S,
                     rail_min_samples=marks.RAIL_MIN_SAMPLES, flat_min_s=marks.FLAT_MIN_S),
-    "contacts": dict(bad_share_max=0.5, hard_share_max=0.05, keep=[], extra=[], exceptions={}),
+    "contacts": dict(bad_share_max=0.5, hard_share_max=0.05, remove=[], exceptions={}),  # remove: ticked by the person (suggestions are never ticked for them)
     "stretch": dict(handling="exclude", ref_pad_s=0.5, merge_gap_s=1.0),
     "filter": dict(highpass_enabled=True, highpass_hz=0.5, notch_enabled=False, notch_hz=50, notch_harmonics=False, main_filter="iir", lowpass_hz=120.0, out_fs=500),
     "reference": dict(kind="bipolar", scope="shaft", pairs=None, groups=None),

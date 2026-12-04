@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .doctor import DoctorLine, categories_of, category_counts, doctor_lines
-from .rules import Candidate, default_rules, doctor_candidates, markers_from_log
+from .rules import Candidate, default_rules, doctor_candidates, markers_from_log, upgrade_rules
 
 TRACKS = ("doctor", "model", "manual", "final")
 MODEL_AUTO_DEFAULTS = dict(enabled=False, threshold=0.9, min_channels=3, detector="")
@@ -65,6 +65,7 @@ class LabelStore:
                               settings=dict(blind=False, model_auto=dict(MODEL_AUTO_DEFAULTS)), counters=dict(draft=0, final=0))
         if rules is not None:
             self.state["rules"] = rules
+        self.state["rules"] = upgrade_rules(self.state["rules"])  # (labels saved with older rules: the end words off / over, device lines never a marker)
         self.audit_path = self.dir / "audit.jsonl"
         self.seq = 0
         self._stack: list[dict] = []  # applied actions that can be undone

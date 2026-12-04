@@ -11,7 +11,7 @@ from ..viewer_core.viewmodel import LANE_NAMES, LANES, MODES, ViewModel
 FILTER_PRESETS = {"无": {}, "0.5–40 Hz": dict(highpass=0.5, lowpass=40.0), "1–70 Hz": dict(highpass=1.0, lowpass=70.0),
                   "0.5–40 Hz + 50 Hz 陷波": dict(highpass=0.5, lowpass=40.0, notch=50.0, harmonics=True), "仅 50 Hz 陷波": dict(notch=50.0, harmonics=True)}
 MONTAGES = {"原样": "as_recorded", "平均参考": "average", "双极（双香蕉）": "bipolar", "ICA 成分（回顾性）": "ica", "ICA 去除后（回顾性）": "ica_clean"}
-SEEG_SHORT_NAMES = {"S0": "原始", "S1": "①刺激", "S2": "②评估", "S3": "③剔除", "S4": "④坏段", "S5": "⑤高通", "S6": "⑥低通", "S7": "⑦参考", "S8": "⑧HFO"}  # (the sEEG steps, seeg/working.py)
+SEEG_SHORT_NAMES = {"S0": "原始", "S1": "①评估", "S2": "②坏段", "S3": "③高通", "S4": "④低通", "S5": "⑤参考", "S6": "⑥HFO"}  # (the sEEG steps, seeg/working.py)
 SHORT_NAMES = {"S0": "原始", "S1": "质量掩码", "S2": "修复", "S3": "高通+陷波", "S4": "去伪迹", "S5": "重参考", "S6": "低通+降采样", "S7": "最终"}
 ROW_HEIGHTS = ["自适应", "24", "32", "40", "56", "80", "120"]
 BAD_DISPLAY = {"原样": "as_is", "置零": "zero", "隐藏": "hide"}
@@ -32,7 +32,8 @@ def record_only(what: str, span_ok: bool = True):
     return deco
 
 
-MASK_STATUSES = ("invalid", "unknown", "suspect", "reconstructed")
+MASK_STATUSES = qv.DRAW_CLASSES  # (the drawing classes: the statuses, and in the sEEG branch the stimulation (blue) and the soft stretches (light red))
+MARK_FILTERS = {"all": "全部", "bad": "坏段", "stim": "电刺激"}  # the sEEG marks list: what it shows
 # What a drag on the waveform does belongs to the drawer page that is open (the scene). Every page starts with "move"; the pages of bad stretches and of judging
 # have a switch the person turns on: "box" (drag a time span: for marking bad / drafting a label) and, when judging, "lines" (a click puts the start line, the next
 # click the end line). The analysis page boxes at once (a drag there only makes sense as a span to analyse). Panning is always possible on the time axis, with
@@ -121,6 +122,7 @@ class ViewerBackend(QObject):
         """Show another state (e.g. after a new processing run) in the same window. ``base_masks``: the quality masks WITHOUT the person's decisions (the pipeline's
         masks already contain them; they are kept apart so a decision can be taken back)."""
         self.vm, self._steps = vm, steps
+        self._allow_lanes()
         if self._tab is not None:
             self._apply_tool()  # (a new state keeps the tool of the open page)
         self._locked = []
@@ -234,7 +236,17 @@ class ViewerBackend(QObject):
 
     def set_seeg_mode(self, on: bool) -> None:
         self._seeg_mode = bool(on)
+        self._allow_lanes()
         self.stateChanged.emit()
+
+    def _allow_lanes(self) -> None:
+        """The sEEG branch has no detection model: no model lane (and no probability strip) in its views; it has a lane of its own for the electrical stimulation
+        (the bad lane then holds the bad stretches only). The EEG branch has no stimulation lane."""
+        seeg = self.seegMode
+        self.vm.lanes_allowed = tuple(l for l in LANES if l != ("model" if seeg else "stim"))
+        self.vm.lane_split = seeg
+        if seeg:
+            self.vm.show_prob = False
 
     @pyqtProperty("QVariantList", notify=selectionChanged)
     def selection(self):
@@ -581,18 +593,52 @@ class ViewerBackend(QObject):
         return c[5:] if len(c) > 11 and c[4] == "-" else c
 
     def _bad_groups(self):
-        """The bad stretches of all channels as one list of time spans (the bad page): several channels usually go bad together."""
+        """The bad stretches of all channels as one list of time spans (the bad page): several channels usually go bad together. In the sEEG branch the electrical
+        stimulation and the bad stretches are grouped apart (``kind``), every row names ALL its reasons, and the list can show one kind (``marksFilter``)."""
         tl = self.vm.timeline
         many = len(tl.segments) > 1
+        masks = [m for m in self.vm.masks_raw if m.get("status", "invalid") == "invalid"]
+        if self.seegMode:
+            parts = [("stim", [m for m in masks if qv.draw_of(m) == "stim"]), ("bad", [m for m in masks if qv.draw_of(m) != "stim"])]
+            want = getattr(self, "_marks_filter", "all")
+            parts = [(k, ms) for k, ms in parts if want in ("all", k)]
+        else:
+            parts = [("bad", masks)]
+        groups = []
+        for kind, ms in parts:
+            groups += [(kind, g) for g in qv.bad_groups(ms, ("invalid",))]
+        groups.sort(key=lambda kg: kg[1]["start"])
         out = []
-        for g in qv.bad_groups(self.vm.masks_raw, ("invalid",)):
+        for kind, g in groups:
             seg = tl.locate(g["start"])[0] if many else None
             ch = g["channels"]
+            hard = kind == "bad" and any(qv.draw_of(m) == "invalid" for m in g["members"])
+            names = [REASON_NAMES.get(r, r) for r in g["reasons"]]
             out.append(dict(id=g["id"], start=g["start"], end=g["end"], seconds=round(g["duration"], 1), clock=self._clock(g["start"]), record=seg.id if seg is not None else "",
                             n=len(ch), channels=("全部通道" if len(ch) == len(self.vm.names) else "、".join(ch[:6]) + (f" 等 {len(ch)} 个" if len(ch) > 6 else "")),
-                            reason="、".join(REASON_NAMES.get(r, r) for r in g["reasons"][:3]), manual="manual" in g["reasons"]))
-        self._groups = {g["id"]: g for g in qv.bad_groups(self.vm.masks_raw, ("invalid",))}
+                            reason="、".join(names if self.seegMode else names[:3]), reasons=names, manual="manual" in g["reasons"], kind=kind,
+                            color=qv.STATUS_COLORS["stim"] if kind == "stim" else qv.STATUS_COLORS["invalid"] if hard or not self.seegMode else qv.STATUS_COLORS["soft"]))
+        self._groups = {g["id"]: g for _, g in groups}
         return out
+
+    @pyqtProperty(str, notify=badListChanged)
+    def marksFilter(self):
+        return getattr(self, "_marks_filter", "all")
+
+    @pyqtProperty("QVariantList", notify=badListChanged)
+    def marksFilters(self):
+        """The sEEG marks list's filter: every kind with its count of rows (all of them, whatever is shown)."""
+        masks = [m for m in self.vm.masks_raw if m.get("status", "invalid") == "invalid"]
+        n_stim = len(qv.bad_groups([m for m in masks if qv.draw_of(m) == "stim"], ("invalid",)))
+        n_bad = len(qv.bad_groups([m for m in masks if qv.draw_of(m) != "stim"], ("invalid",)))
+        return [dict(id=k, name=v, count={"all": n_stim + n_bad, "bad": n_bad, "stim": n_stim}[k]) for k, v in MARK_FILTERS.items()]
+
+    @pyqtSlot(str)
+    def setMarksFilter(self, kind):
+        if kind in MARK_FILTERS and kind != self.marksFilter:
+            self._marks_filter = kind
+            self._bad_g = self._bad_groups()
+            self.badListChanged.emit()
 
     def _bad_rows(self):
         self._bad_g = self._bad_groups()
@@ -617,23 +663,29 @@ class ViewerBackend(QObject):
         it = self.bad_lane_items[p] if p < len(self.bad_lane_items) else None
         if it is None:
             return
-        lane = self.vm.lane_of("bad")
-        if lane < 0 or not pane.bad_spans:
+        lane, stim_lane = self.vm.lane_of("bad"), self.vm.lane_of("stim")
+        if (lane < 0 and stim_lane < 0) or not pane.bad_spans:
             it.set_rects({}, {})
             return
         rects: dict[str, list] = {}
+        least = 2.0 if self.seegMode else 1.0  # (a 1 s stretch of a 4 h timeline is far below a pixel: drawn at least this wide)
         for x0, x1, st in pane.bad_spans:
-            rects.setdefault(st, []).append((x0, lane * LANE_H + 2, max(x1 - x0, 1.0), LANE_H - 4))
+            at = stim_lane if st == "stim" else lane
+            if at >= 0:
+                rects.setdefault(st, []).append((x0, at * LANE_H + 2, max(x1 - x0, least), LANE_H - 4))
         it.set_rects({k: np.array(v, np.float32) for k, v in rects.items()}, {k: (qv.STATUS_COLORS.get(k, "#667789"), 0.85 if k == "invalid" else 0.6) for k in rects})
 
     @pyqtProperty("QVariantList", notify=stateChanged)
     def lanes(self):
         """The label lanes that are shown, top to bottom (id, name)."""
-        return [dict(id=l, name=LANE_NAMES[l]) for l in self.vm.lanes_shown]
+        return [dict(id=l, name=self._lane_name(l)) for l in self.vm.lanes_drawn]
+
+    def _lane_name(self, lane: str) -> str:
+        return "坏段" if lane == "bad" and self.seegMode else LANE_NAMES[lane]
 
     @pyqtProperty("QVariantList", notify=stateChanged)
     def laneChoices(self):
-        return [dict(id=l, name=LANE_NAMES[l], shown=l in self.vm.lanes_shown) for l in LANES]
+        return [dict(id=l, name=self._lane_name(l), shown=l in self.vm.lanes_shown) for l in self.vm.lanes_allowed]
 
     @pyqtSlot(str, bool)
     def setLaneShown(self, lane, on):
@@ -749,6 +801,8 @@ class ViewerBackend(QObject):
         y = row * row_h - pane.v_offset
         keep = (y + row_h > 0) & (y < h)
         row, x0, x1, st = qv.merge_pixel_rects(row[keep], x0[keep], x1[keep], st[keep])
+        if self.seegMode:  # (short stretches stay visible at any zoom)
+            x1 = np.maximum(x1, x0 + 2.0)
         y = row * row_h - pane.v_offset
         rects = {}
         for k, name in enumerate(order):

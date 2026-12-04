@@ -2,7 +2,7 @@
 
 The viewer, the analysis page, the labelling backend and the timeline are ONE set in the application (``PLAN_SEEG.md``: one window, EEG and sEEG side by side); a branch is what
 they show. ``SeegBinding`` knows how to show the sEEG branch in them: the state of the open recording alone (raw signal, S1 marks), the state of all of a patient's recordings on one
-timeline (one stage per step of the step page, ``seeg/working.py``: S0 raw ... S7 main band, S8 HFO), the label set of each recording, the person's decisions on the marks
+timeline (one stage per step of the step page, ``seeg/working.py``: S0 raw ... S5 main band, S6 HFO), the label set of each recording, the person's decisions on the marks
 (saved per recording), and what to do when a recording is opened, a result is about to be replaced (the viewer must let go of the mapped files first, on Windows), a result is
 ready, or the step page asks to look at a step (preview, run up to it: the step against the one before). While the binding is not ``active`` (the window shows the other
 branch) none of these touch the viewer.

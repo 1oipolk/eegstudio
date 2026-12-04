@@ -33,7 +33,7 @@ Item {
                 CheckBox { objectName: "cand_" + modelData.name; width: parent.width; implicitHeight: 22; topPadding: 0; bottomPadding: 0; font.pixelSize: 11
                     text: modelData.text; checked: modelData.removed; onToggled: { var r = row, k = r.p.key, n = modelData.name; r.be.toggleChannel(k, n) } } }  // (the list is rebuilt by the click)
             Text { visible: (row.p.rows || []).length === 0; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"
-                text: "还没有列入剔除的触点（先运行第 ② 步的质量评估；也可以在右边的触点表里选中触点手动列入）" } } }
+                text: "评估没有建议剔除的触点，你也还没勾（先运行质量评估；也可以在右边的触点表里选中触点后“勾选剔除”）" } } }
     Component { id: channelsEdit
         Column { width: row.compact ? row.width : Math.max(row.width - 215, 240); spacing: 3
             Flow { objectName: "channelChips_" + row.p.key; width: parent.width; spacing: 4

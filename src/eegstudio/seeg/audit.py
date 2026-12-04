@@ -1,4 +1,4 @@
-"""Step ⑨ of the sEEG branch: an audit of the final main band (Qt-free; marks only, the signal is not changed; off by default).
+"""Step ⑦ of the sEEG branch: an audit of the final main band (Qt-free; marks only, the signal is not changed; off by default).
 
 For every row of the stored result (a bipolar pair, or a contact after an average / Laplacian) and every second: the standard deviation and the largest step between samples.
 A second in which a row is far above the other rows at that moment (robust z beyond ``audit.z_limit`` for either number) AND above its own usual level (robust z beyond

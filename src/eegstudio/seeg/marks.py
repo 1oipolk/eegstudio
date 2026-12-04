@@ -154,7 +154,7 @@ def auto_marks(record: SeegRecord, quality=None, margins: tuple[float, float] = 
                     wins[wi].setdefault("hit", []).append(names[r])
     for w in wins:
         for c in dict.fromkeys(w["contacts"] + w.get("hit", [])):
-            out.append(dict(channel=c, start=w["start"], end=w["end"], status="invalid", reason="stim", source="log"))
+            out.append(dict(channel=c, start=w["start"], end=w["end"], status="invalid", reason="stim", source="log", draw="stim"))  # (drawn blue: not a fault)
     return out
 
 

@@ -54,21 +54,21 @@ def test_the_presets():
 def test_the_cards_cover_the_table_and_are_edited_through_it():
     keys = {k for c in SEEG.cards for k in SEEG.card_keys(c)}
     table = {f"{s}.{k}" for s, v in sc.defaults().items() for k in v}
-    assert keys <= table and len({c.name for c in SEEG.cards}) == 9 and not {c.name for c in SEEG.cards} & {c.name for c in cd.CARDS}
+    assert keys <= table and len({c.name for c in SEEG.cards}) == 7 and not {c.name for c in SEEG.cards} & {c.name for c in cd.CARDS}
     assert table - keys == set()  # every value of the table belongs to a step (its confirmation depends on it)
     cfg = sc.defaults()
     with pytest.raises(ValueError):
         SEEG.set_value(cfg, "filter.highpass_hz", 50)
     SEEG.set_value(cfg, "filter.out_fs", "1000")
     assert cfg["filter"]["out_fs"] == 1000
-    SEEG.set_value(cfg, "contacts.keep", "A'1, B'2")
-    assert cfg["contacts"]["keep"] == ["A'1", "B'2"] and SEEG.get_value(cfg, "contacts.keep") == ["A'1", "B'2"]
+    SEEG.set_value(cfg, "contacts.remove", "A'1, B'2")
+    assert cfg["contacts"]["remove"] == ["A'1", "B'2"] and SEEG.get_value(cfg, "contacts.remove") == ["A'1", "B'2"]
     assert SEEG.has_switch(SEEG.by_name["s_ref"]) and SEEG.is_enabled(cfg, "s_ref")
     SEEG.set_switch(cfg, "s_ref", False)
     assert cfg["reference"]["kind"] == "monopolar" and not SEEG.is_enabled(cfg, "s_ref")
     SEEG.set_switch(cfg, "s_ref", True)
     assert cfg["reference"]["kind"] == "bipolar"
-    assert not SEEG.is_enabled(cfg, "s_hfo") and not SEEG.is_enabled(cfg, "s_audit") and SEEG.is_enabled(cfg, "s_stim")
+    assert not SEEG.is_enabled(cfg, "s_hfo") and not SEEG.is_enabled(cfg, "s_audit") and SEEG.is_enabled(cfg, "s_assess")
     assert [p["key"] for p in SEEG.card_values(cfg, "s_ref")] == ["reference.kind"]  # (the scope only for the average)
     cfg["reference"]["kind"] = "average"
     assert [p["key"] for p in SEEG.card_values(cfg, "s_ref")] == ["reference.kind", "reference.scope"]
@@ -81,8 +81,8 @@ def test_a_steps_signature_holds_only_while_it_and_the_steps_before_it_do_not_ch
     cfg = sc.defaults()
     sig = {c.name: SEEG.signature(cfg, c.name) for c in SEEG.cards}
     later = copy.deepcopy(cfg)
-    later["filter"]["lowpass_hz"] = 100.0  # (step ⑥)
-    assert all(SEEG.signature(later, n) == sig[n] for n in ("s_stim", "s_assess", "s_contacts", "s_stretch", "s_hp"))
+    later["filter"]["lowpass_hz"] = 100.0  # (step ④)
+    assert all(SEEG.signature(later, n) == sig[n] for n in ("s_assess", "s_stretch", "s_hp"))
     assert all(SEEG.signature(later, n) != sig[n] for n in ("s_lp", "s_ref", "s_hfo", "s_audit"))
     pairs = copy.deepcopy(cfg)
     pairs["reference"]["pairs"] = [["A'1", "A'2"]]  # (clicked, not a parameter row: still part of the reference step)

@@ -49,13 +49,14 @@ class AlignedBinding:
         plain = session.stored_qc()
         progress(0.5, "载入 sEEG 一侧")
         g = getattr(sh.seeg.prep, "session", None) if getattr(sh.seeg, "prep", None) is not None else None
-        if g is not None and rid in getattr(g, "sessions", {}):  # the sEEG side as the step page has it (one stage per step; main band S7, HFO S8)
+        if g is not None and rid in getattr(g, "sessions", {}):  # the sEEG side as the step page has it (one stage per step; main band S5, HFO S6)
             from ..seeg.working import build_working_state
             ses = g.sessions[rid]
             srec = ses.record
             res = build_working_state(g, only=[rid])
             svm, ssteps = res["vm"], res["steps"]
             svm.seeg_base_masks = res["base_masks"]
+            svm.seeg_stepped = True
         else:
             from ..seeg.prep import wired_session
             srec = SeegRecord(rec.seeg_dir)
@@ -68,8 +69,9 @@ class AlignedBinding:
         sources: dict = {}
         steps: list = []
         e_keys = [k for k in evm.sources if k in ("S0", list(evm.sources)[-1])]
-        main_key = "S7" if "S7" in svm.sources else "S2"  # (the step page's state, or a record's own: S2 main band, S3 HFO)
-        hfo_key = "S8" if "S7" in svm.sources else "S3"
+        from ..seeg.working import HFO_KEY, MAIN_KEY
+        stepped = getattr(svm, "seeg_stepped", False)  # (the step page's state: main band S5, HFO S6; a record's own: S2, S3)
+        main_key, hfo_key = (MAIN_KEY, HFO_KEY) if stepped else ("S2", "S3")
         s_keys = [k for k in svm.sources if k in ("S0", main_key, hfo_key)] or list(svm.sources)[:1]
         for k in dict.fromkeys(e_keys):
             lab = dict(esteps).get(k, k)

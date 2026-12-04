@@ -238,11 +238,10 @@ def timeline(items: list[RecordAssessment], cfg: dict) -> dict:
     return dict(contacts=rows, candidates=cands, records=[it.id for it in items], assessed_s=round(sum(it.assessed_s for it in items), 1))
 
 
-def removed_contacts(tl: dict, cfg: dict) -> list[str]:
-    """The contacts removed for the whole timeline: the candidates the person did not untick (``contacts.keep``), and those added by hand (``contacts.extra``)."""
-    keep = {x.upper() for x in cfg["contacts"]["keep"]}
-    out = [n for n in tl["candidates"] if n.upper() not in keep]
-    return out + [n for n in cfg["contacts"]["extra"] if n not in out]
+def removed_contacts(tl: dict | None, cfg: dict) -> list[str]:
+    """The contacts removed for the whole timeline: those the person ticked (``contacts.remove``). The candidates over the thresholds are suggestions only: they are
+    never ticked for the person (2026-12-04: "the automatic judgement is an aid, the person's judgement matters most")."""
+    return list(dict.fromkeys(cfg["contacts"]["remove"]))
 
 
 def removed_in(rid: str, removed: list[str], cfg: dict, contacts: list[str]) -> list[str]:
@@ -253,16 +252,24 @@ def removed_in(rid: str, removed: list[str], cfg: dict, contacts: list[str]) -> 
     return out + [n for n in ex.get("remove", []) if n in contacts and n not in out]
 
 
+HARD_REASONS = frozenset({"saturation", "flat", "common"})  # faults of the signal itself (drawn dark red); the others are statistical (light red)
+
+
+def draw_class(reason: str) -> str:
+    """How a stretch is drawn: ``invalid`` (a hard fault among its reasons: saturation, flat, every contact at once) or ``soft`` (only statistical reasons)."""
+    return "invalid" if set(reason.split(";")) & HARD_REASONS else "soft"
+
+
 def stretch_marks(it: RecordAssessment, removed: list[str]) -> list[dict]:
-    """The bad stretches left on the contacts that stay (step ④'s marks), as marks of the viewer."""
+    """The bad stretches left on the contacts that stay (step ②'s marks), as marks of the viewer (``reason``: every reason, ``;``-separated; ``draw``: the colour)."""
     out = []
     for c, v in it.spans.items():
         if c in removed:
             continue
         for a, b, r in v:
-            out.append(dict(channel=c, start=a, end=b, status="invalid", reason=r, source="assess"))
+            out.append(dict(channel=c, start=a, end=b, status="invalid", reason=r, source="assess", draw=draw_class(r)))
     for a, b in it.common:  # events of the whole recording: on every contact that stays
-        out += [dict(channel=c, start=a, end=b, status="invalid", reason="common", source="assess") for c in it.contacts if c not in removed]
+        out += [dict(channel=c, start=a, end=b, status="invalid", reason="common", source="assess", draw="invalid") for c in it.contacts if c not in removed]
     return out
 
 

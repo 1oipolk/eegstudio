@@ -26,9 +26,10 @@ from .viewport import SplitView, Viewport, classify_wheel
 from .timeline import Timeline
 
 MAX_SAMPLE_SPAN_S = 300.0
-LANES = ["bad", "doctor", "model", "manual"]  # the label lanes above the traces; "bad": where any channel is masked; final events are the person's (manual) lane
+LANES = ["stim", "bad", "doctor", "model", "manual"]  # the label lanes above the traces; "bad": where any channel is masked; final events are the person's (manual) lane;
+#   "stim": the electrical stimulation, a lane of its own in the sEEG branch only (there "bad" is the bad stretches without it)
 LANE_OF = {"doctor": "doctor", "model": "model", "manual": "manual", "final": "manual"}
-LANE_NAMES = {"bad": "坏道", "doctor": "医生", "model": "模型", "manual": "人工"}
+LANE_NAMES = {"stim": "电刺激", "bad": "坏道", "doctor": "医生", "model": "模型", "manual": "人工"}
 START_COLOR, END_COLOR = "#d0364a", "#1f6fe0"  # the start of a seizure (red, ▶) and its end (blue, ◀) must not be mistaken for each other
 TRACK_COLORS = {"doctor": "#c2701a", "model": "#9c30e8", "manual": "#2e9e5b", "final": "#1b4f9c"}  # (colours of the label tracks: orange-brown, violet, green, navy)
 # How the translucent boxes are drawn over the traces (Viewer.qml has the same numbers; tests/test_colours.py keeps the two together and checks that the colours as drawn
@@ -132,6 +133,8 @@ class ViewModel:
         self.show_prob = False
         self.prob_threshold: float | None = None  # the detection threshold: a horizontal line over the curve
         self.lanes_shown: list[str] = list(LANES)  # which label lanes are drawn (the person chooses; a hidden lane's labels are not drawn at all)
+        self.lanes_allowed: tuple = tuple(l for l in LANES if l != "stim")  # the lanes this view can have (sEEG: + stim, no model lane: the branch has no detector)
+        self.lane_split = False  # sEEG: the stimulation on its own lane, the bad lane only the stretches (``quality_view.lane_spans``)
 
     # ------------------------------------------------------------------ simple state
     @property
@@ -514,7 +517,7 @@ class ViewModel:
             return lo, hi
         lo, hi = lo.copy(), hi.copy()
         for m in rect_masks:
-            if m["status"] not in qv.HARD or m["row"] >= len(display_rows):
+            if m["status"] not in qv.DRAWN_HARD or m["row"] >= len(display_rows):
                 continue
             r = display_rows[m["row"]]
             c0, c1 = int(np.floor(m["x0"] * px)), int(np.ceil(m["x1"] * px))
@@ -561,17 +564,35 @@ class ViewModel:
     def set_lanes(self, lanes) -> None:
         self.lanes_shown = [l for l in LANES if l in set(lanes)]
 
+    @property
+    def lanes_drawn(self) -> list[str]:
+        """The lanes shown that this view can have (top to bottom)."""
+        return [l for l in self.lanes_shown if l in self.lanes_allowed]
+
     def lane_of(self, track: str) -> int:
-        """Row of a track's lane among the shown lanes (-1: hidden)."""
+        """Row of a track's lane among the lanes drawn (-1: hidden)."""
         name = LANE_OF.get(track, track)
-        return self.lanes_shown.index(name) if name in self.lanes_shown else -1
+        drawn = self.lanes_drawn
+        return drawn.index(name) if name in drawn else -1
 
     def _bad_spans(self, masks: list[dict], vp: Viewport, width: float) -> list[tuple]:
         """Pixel spans of the "bad" lane: where at least one channel is masked (invalid / unknown), merged across channels, and, in the suspect colour, where the
         common-mode flag stands (many channels with a huge excursion at once: it masks nothing, so it would not show otherwise); computed once per list."""
-        if "bad" not in self.lanes_shown:
+        if self.lane_split:
+            return self._split_spans(masks, vp, width) if ("bad" in self.lanes_drawn or "stim" in self.lanes_drawn) else []
+        if "bad" not in self.lanes_drawn:
             return []
         return self._hard_spans(masks, vp, width) + self._common_mode_spans(vp, width)
+
+    def _split_spans(self, masks: list[dict], vp: Viewport, width: float) -> list[tuple]:
+        cache = self.__dict__.setdefault("_split_cache", {})
+        c = cache.get(id(masks))
+        if c is None or c[0] is not masks or c[1] != len(masks):
+            if len(cache) > 6:
+                cache.clear()
+            c = cache[id(masks)] = (masks, len(masks), qv.lane_spans(masks))
+        sx = width / vp.span
+        return [(float((max(a, vp.t0) - vp.t0) * sx), float((min(b, vp.t1) - vp.t0) * sx), st) for a, b, st in c[2] if b > vp.t0 and a < vp.t1]
 
     def _common_mode_spans(self, vp: Viewport, width: float) -> list[tuple]:
         flags = self.flags_final
