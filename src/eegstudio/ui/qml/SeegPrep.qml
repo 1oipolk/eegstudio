@@ -16,6 +16,7 @@ Rectangle {
     component Lbl: Text { font.pixelSize: 12; color: "#243746"; verticalAlignment: Text.AlignVCenter }
     readonly property var kindColor: ({ "causal": "#2e9b5b", "range": "#c98a00", "noncausal": "#c4552b", "note": "#8795a3" })
     readonly property string step: seegPrep.selected
+    property bool showTable: false
     readonly property int pane: step === "s_assess" ? 0 : step === "s_stretch" ? 1 : step === "s_ref" ? 2 : 3
 
     FileDialog { id: exportDialog; title: "导出 sEEG 参数"; fileMode: FileDialog.SaveFile; nameFilters: ["参数文件 (*.json)"]; defaultSuffix: "json"; onAccepted: seegPrep.exportParams(selectedFile.toString()) }
@@ -57,9 +58,59 @@ Rectangle {
 
             // ---------------------------------------------------------------- what the selected step is judged by
             StackLayout { objectName: "seegEvidence"; Layout.fillWidth: true; Layout.fillHeight: true; currentIndex: page.pane
-                // 0 (② ③): the contacts' pictures, the wall, the table, and (③) a record's own exceptions
+                // 0 (①): the overview of the patient's whole timeline (every contact a row), the time-frequency pictures of the contact in focus, a record's own
+                //        exceptions, and (folded) the table of the open record's numbers
                 ColumnLayout { spacing: 0
-                    SeegFocus { id: focusPanel; Layout.fillWidth: true; Layout.preferredHeight: Math.max(240, page.height * 0.36) }
+                    RowLayout { objectName: "overviewBar"; Layout.fillWidth: true; Layout.leftMargin: 6; Layout.rightMargin: 6; Layout.topMargin: 4; spacing: 4
+                        Lbl { font.bold: true; text: "全时间线总览（" + seegPrep.recordIds.length + " 个记录）" }
+                        CB { objectName: "ovMode_band"; text: "能量带"; checkable: true; checked: seeg.overviewOptions.mode === "band"; onClicked: seeg.setOverviewOption("mode", "band") }
+                        CB { objectName: "ovMode_tf"; text: "迷你时频"; checkable: true; checked: seeg.overviewOptions.mode === "tf"; onClicked: seeg.setOverviewOption("mode", "tf") }
+                        ComboBox { objectName: "ovBand"; visible: seeg.overviewOptions.mode === "band"; implicitWidth: 130; implicitHeight: 24; font.pixelSize: 11
+                            model: seeg.overviewOptions.bands ? seeg.overviewOptions.bands.map(b => b.label) : []
+                            currentIndex: seeg.overviewOptions.bands ? Math.max(0, seeg.overviewOptions.bands.findIndex(b => b.key === seeg.overviewOptions.band)) : 0
+                            onActivated: (k) => seeg.setOverviewOption("band", seeg.overviewOptions.bands[k].key) }
+                        Lbl { font.pixelSize: 11; text: "行高" }
+                        Repeater { model: [{ k: "fit", t: "一屏" }, { k: "6", t: "中" }, { k: "12", t: "大" }]
+                            CB { objectName: "ovRows_" + modelData.k; text: modelData.t; checkable: true; checked: seeg.overviewOptions.rows === modelData.k; leftPadding: 6; rightPadding: 6
+                                onClicked: seeg.setOverviewOption("rows", modelData.k) } }
+                        CheckBox { objectName: "ovOverlay"; text: "叠加坏段/电刺激"; font.pixelSize: 11; checked: seeg.overviewOptions.overlay === true; onClicked: seeg.setOverviewOption("overlay", checked ? "on" : "off") }
+                        Item { Layout.fillWidth: true }
+                        // (a drop-down, not a button per shaft: 13-14 shafts would make the page wider than the window)
+                        ComboBox { objectName: "ovShaft"; implicitWidth: 110; implicitHeight: 24; font.pixelSize: 11; model: ["全部电极轴"].concat(seeg.shafts.map(x => "电极轴 " + x))
+                            currentIndex: seeg.overviewOptions.shaft === "" ? 0 : Math.max(0, seeg.shafts.indexOf(seeg.overviewOptions.shaft) + 1)
+                            onActivated: (k) => seeg.setOverviewOption("shaft", k === 0 ? "" : seeg.shafts[k - 1]) } }
+                    // the record boundaries and names above the picture
+                    Item { Layout.fillWidth: true; Layout.preferredHeight: 16
+                        Repeater { model: seeg.overviewLayout.records ? seeg.overviewLayout.records : []
+                            Text { x: 6 + modelData.x0; width: modelData.x1 - modelData.x0; y: 2; elide: Text.ElideRight; font.pixelSize: 10; color: modelData.id === seeg.currentId ? "#243746" : "#6b7a89"
+                                font.bold: modelData.id === seeg.currentId; text: modelData.label } } }
+                    Rectangle { id: ovBox; objectName: "overviewBox"; Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredHeight: page.height * 0.42; Layout.leftMargin: 6; Layout.rightMargin: 6
+                        color: "#e6ebf0"; border.color: "#c9d3db"; clip: true
+                        onWidthChanged: seeg.setOverviewSize(width - 14, height - 4)
+                        onHeightChanged: seeg.setOverviewSize(width - 14, height - 4)
+                        Component.onCompleted: seeg.setOverviewSize(width - 14, height - 4)
+                        Flickable { id: ovFlick; anchors.fill: parent; contentWidth: ovImage.implicitWidth; contentHeight: ovImage.implicitHeight; clip: true
+                            ScrollBar.vertical: ScrollBar { }
+                            Item { width: ovImage.implicitWidth; height: ovImage.implicitHeight
+                                Image { id: ovImage; objectName: "overviewImage"; source: seeg.overviewLayout.rows && seeg.overviewLayout.rows.length > 0 ? seeg.overviewSource : ""; cache: false; fillMode: Image.Pad }
+                                // the shafts' names at their first row (and every contact's name when the rows are tall enough)
+                                Repeater { model: seeg.overviewLayout.row_h >= 11 ? seeg.overviewLayout.rows : seeg.overviewLayout.shafts ? seeg.overviewLayout.shafts : []
+                                    Rectangle { x: 1; y: modelData.y0; width: ovName.implicitWidth + 4; height: Math.min(12, Math.max(9, seeg.overviewLayout.row_h)); color: "#b3ffffff"; radius: 2
+                                        Text { id: ovName; x: 2; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 9; color: "#243746"; text: modelData.name } } }
+                                // the contact in focus
+                                Rectangle { objectName: "overviewFocus"; color: "transparent"; border.color: "#ffcc33"; border.width: 1; x: 0; width: ovImage.implicitWidth; height: Math.max(2, seeg.overviewLayout.row_h)
+                                    property var row: seeg.overviewLayout.rows ? seeg.overviewLayout.rows.find(r => r.name === seeg.focus) : undefined
+                                    visible: row !== undefined; y: row !== undefined ? row.y0 : 0 }
+                                MouseArea { objectName: "overviewArea"; anchors.fill: parent; hoverEnabled: true
+                                    onPositionChanged: (m) => ovHover.text = seeg.overviewInfo(m.x, m.y)
+                                    onExited: ovHover.text = ""
+                                    onClicked: (m) => { if (seeg.overviewClick(m.x, m.y) !== "") focusPanel.forceActiveFocus() } } } }
+                        Text { visible: !(seeg.overviewLayout.rows && seeg.overviewLayout.rows.length > 0); anchors.centerIn: parent; width: parent.width - 40; wrapMode: Text.WordWrap; horizontalAlignment: Text.AlignHCenter
+                            font.pixelSize: 12; color: "#6b7a89"; text: seeg.overviewLayout.empty ? seeg.overviewLayout.empty : "" } }
+                    Text { id: ovHover; objectName: "overviewHover"; Layout.fillWidth: true; Layout.leftMargin: 8; Layout.preferredHeight: 16; font.pixelSize: 11; color: "#243746"; elide: Text.ElideRight; text: "" }
+                    Text { Layout.fillWidth: true; Layout.leftMargin: 8; Layout.preferredHeight: 14; font.pixelSize: 10; color: "#6b7a89"; elide: Text.ElideRight
+                        text: "左边的条＝坏时间占比（红＝评估建议剔除，没有替你勾上；深色边＝你勾了）；所有触点共用色标；红＝坏段，浅红＝统计异常，蓝＝电刺激；点一下看那个触点的那个时刻" }
+                    SeegFocus { id: focusPanel; Layout.fillWidth: true; Layout.preferredHeight: Math.max(220, page.height * 0.30) }
                     Rectangle { objectName: "exceptionsRow"; visible: page.step === "s_assess" && seeg.focus !== "" && seegPrep.recordIds.length > 1; Layout.fillWidth: true; Layout.preferredHeight: visible ? 30 : 0; color: "#e9eef2"
                         Row { x: 6; anchors.verticalCenter: parent.verticalCenter; spacing: 4
                             Lbl { text: seeg.focus + " 在单个记录里例外：" }
@@ -71,37 +122,16 @@ Rectangle {
                                         onClicked: seegPrep.setException(modelData, seeg.focus, checked ? "keep" : "clear") }
                                     CB { objectName: "exRemove_" + modelData; text: "只这里去掉"; checkable: true; checked: parent.ex !== undefined && parent.ex.action === "remove"
                                         onClicked: seegPrep.setException(modelData, seeg.focus, checked ? "remove" : "clear") } } } } }
-                    RowLayout { Layout.fillWidth: true; Layout.margins: 6; spacing: 6
-                        Lbl { font.bold: true; text: "谱图墙（点一格＝看那个触点）" }
+                    RowLayout { Layout.fillWidth: true; Layout.margins: 4; spacing: 6
+                        CB { objectName: "tableToggle"; text: (page.showTable ? "▾ " : "▸ ") + "触点数值表（这个记录，" + seeg.contacts.length + " 个）"; onClicked: page.showTable = !page.showTable }
                         Item { Layout.fillWidth: true }
-                        CB { text: "全部电极轴"; checkable: true; checked: seeg.wallShaft === ""; onClicked: seeg.setWallShaft("") }
-                        Repeater { model: seeg.shafts
-                            CB { objectName: "wallShaft_" + modelData; text: modelData; checkable: true; checked: seeg.wallShaft === modelData; onClicked: seeg.setWallShaft(modelData) } } }
-                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: Math.max(100, page.height * 0.18); color: "#e6ebf0"; border.color: "#c9d3db"
-                        Flickable { anchors.fill: parent; contentWidth: wall.implicitWidth; contentHeight: wall.implicitHeight; clip: true
-                            ScrollBar.vertical: ScrollBar { }
-                            ScrollBar.horizontal: ScrollBar { }
-                            Item { width: wall.implicitWidth; height: wall.implicitHeight
-                                Image { id: wall; objectName: "wallImage"; source: seeg.qualityName === "没有" ? "" : seeg.wallSource; cache: false; fillMode: Image.Pad }
-                                Repeater { model: seeg.qualityName === "没有" ? [] : seeg.wallLayout.rows
-                                    delegate: Item { id: wallRow; property int r: index
-                                        Repeater { model: modelData.names
-                                            Rectangle { objectName: "wallLabel_" + modelData; x: index * seeg.wallLayout.cw + 2; y: wallRow.r * seeg.wallLayout.ch + 2; width: cellName.implicitWidth + 4; height: 13; color: "#99000000"; radius: 2
-                                                Text { id: cellName; x: 2; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 9; color: "white"; text: modelData } } } } }
-                                Rectangle { objectName: "wallFocus"; visible: x >= 0; color: "transparent"; border.color: "white"; border.width: 2; width: seeg.wallLayout.cw; height: seeg.wallLayout.ch
-                                    property var at: { var rows = seeg.wallLayout.rows; for (var r = 0; r < rows.length; r++) { var c = rows[r].names.indexOf(seeg.focus); if (c >= 0) return [r, c] } return [-1, -1] }
-                                    x: at[1] >= 0 ? at[1] * seeg.wallLayout.cw : -1000; y: at[0] >= 0 ? at[0] * seeg.wallLayout.ch : -1000 }
-                                MouseArea { objectName: "wallArea"; anchors.fill: parent; onClicked: function (m) { var n = seeg.wallContactAt(m.x, m.y); if (n !== "") { seeg.setFocus(n); focusPanel.forceActiveFocus() } } } } }
-                        Text { visible: seeg.qualityName === "没有"; anchors.centerIn: parent; font.pixelSize: 12; color: "#6b7a89"; text: "谱图墙在第 ① 步“运行质量评估”之后出现（上面的时频图不需要）" } }
-                    RowLayout { Layout.fillWidth: true; Layout.margins: 6; spacing: 6
-                        Lbl { font.bold: true; text: "触点（" + seeg.contacts.length + "）" }
-                        Lbl { font.pixelSize: 11; color: "#6b7a89"; text: "这个记录的线索；剔除对这个病人的所有记录" }
-                        Item { Layout.fillWidth: true }
-                        CB { text: seeg.sortBy === "score" ? "按分数排序" : "按文件顺序"; onClicked: seeg.setSort(seeg.sortBy === "score" ? "name" : "score") }
-                        CB { text: "清除选择"; onClicked: seeg.clearSelection() }
-                        CB { objectName: "removeButton"; text: "勾选剔除"; onClicked: seeg.removeSelected() }
-                        CB { objectName: "restoreButton"; text: "取消剔除"; onClicked: seeg.restoreSelected() } }
-                    ListView { id: ctable; objectName: "contactTable"; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; model: seeg.contacts
+                        CB { visible: page.showTable; text: seeg.sortBy === "score" ? "按分数排序" : "按文件顺序"; onClicked: seeg.setSort(seeg.sortBy === "score" ? "name" : "score") }
+                        CB { visible: page.showTable; text: "清除选择"; onClicked: seeg.clearSelection() }
+                        CB { objectName: "removeButton"; text: seeg.selected.length > 0 ? "勾选剔除（选中的 " + seeg.selected.length + " 个）" : "勾选剔除 " + seeg.focus
+                            onClicked: seeg.selected.length > 0 ? seeg.removeSelected() : seegPrep.setProposed(seeg.focus, true) }
+                        CB { objectName: "restoreButton"; text: seeg.selected.length > 0 ? "取消剔除（选中的）" : "取消剔除 " + seeg.focus
+                            onClicked: seeg.selected.length > 0 ? seeg.restoreSelected() : seegPrep.setProposed(seeg.focus, false) } }
+                    ListView { id: ctable; objectName: "contactTable"; visible: page.showTable; Layout.fillWidth: true; Layout.preferredHeight: page.showTable ? Math.max(120, page.height * 0.22) : 0; clip: true; model: seeg.contacts
                         ScrollBar.vertical: ScrollBar { }
                         delegate: Rectangle { objectName: "contact_" + modelData.name; width: ctable.width; height: 24
                             color: modelData.removed ? "#f3dde0" : modelData.proposed ? "#f8eadb" : modelData.name === seeg.focus ? "#fff1c7" : modelData.selected ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "#eef2f5"

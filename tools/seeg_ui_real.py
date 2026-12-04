@@ -114,6 +114,35 @@ def main(argv):
         top = sorted(tl["contacts"], key=lambda r: -r["share"])[:6]
         return f"{time.time() - t:.0f} s; candidates {tl['candidates']}; top shares " + ", ".join(f"{r['name']} {r['share'] * 100:.0f} %" for r in top)
 
+    @T("step ①'s overview of the whole timeline: drawn from the aids (time), both drawings; a click in another record opens it at that moment")
+    def _():
+        t = time.time()
+        seeg.overview_dirty()
+        assert u.wait(app, lambda: len(seeg.overviewLayout.get("rows", [])) > 0, 60), seeg.overviewLayout.get("empty")
+        t_band = time.time() - t
+        lay = seeg.overviewLayout
+        ui.shot("r02b_overview_band")
+        assert ui.visible_on_screen(ui.item("seegRunAll"))  # (14 shafts: the controls must not widen the page)
+        t = time.time()
+        ui.click("ovMode_tf")
+        assert u.wait(app, lambda: seeg.overviewLayout.get("mode") == "tf", 60)
+        t_tf = time.time() - t
+        ui.shot("r02c_overview_tf")
+        ui.click("ovMode_band")
+        assert u.wait(app, lambda: seeg.overviewLayout.get("mode") == "band", 60)
+        lay = seeg.overviewLayout
+        other = next(r for r in lay["records"] if r["id"] != seeg.currentId)
+        row = lay["rows"][len(lay["rows"]) // 2]
+        area = ui.item("overviewArea")
+        t = time.time()
+        ui.click(area, (other["x0"] + 0.3 * (other["x1"] - other["x0"])) / area.width(), (row["y0"] + row["h"] / 2) / area.height())
+        assert u.wait(app, lambda: not seeg.tfBusy, 120)
+        t_click = time.time() - t
+        assert seeg.currentId == other["id"] and parts["shell"].current == other["id"] and seeg.focus == row["name"], (seeg.currentId, seeg.focus)
+        ui.shot("r02d_overview_clicked")
+        return (f"{len(lay['rows'])} rows x {lay['row_h']} px, {lay['width']} px wide, {len(lay['records'])} records; band drawn in {t_band:.2f} s (incl. the delay), "
+                f"small pictures {t_tf:.2f} s; a click in {other['id']}: opened and pictures in {t_click:.1f} s")
+
     @T("step ①: the suggested contacts are listed with share and reason, NOT ticked; the person ticks them; confirming asks for the name, then removes them in every record")
     def _():
         ui.click("step_s_assess")

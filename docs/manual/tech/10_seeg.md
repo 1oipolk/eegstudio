@@ -24,7 +24,8 @@
 | `seeg/assess.py` | 第 ② 步：全时间线评估（硬故障、软异常、短时突发；刺激窗口和全体同时的事件不算），坏时间占比、候选、每个记录生效的剔除、短时坏段的标出 |
 | `seeg/prep.py` | `SeegGroupSession`：一个病人的步骤页会话（参数表写到每个记录、辅助多进程、评估、③ 的确认和例外、步骤确认、运行、⑨）；`wired_session(s)`：命令行、导出、对齐视图用的同一套会话 |
 | `seeg/chain.py`、`seeg/stages.py`、`seeg/working.py` | 各步的阶段：按窗口算 S4–S7（与存盘结果逐位相同）、⑤⑥ 存的阶段金字塔、步骤页的查看器状态 S0–S8 |
-| `seeg/audit.py` | 第 ⑨ 步：对最终主频带的残余复检（只标出） |
+| `seeg/audit.py` | 第 ⑦ 步（原 ⑨）：对最终主频带的残余复检（只标出） |
+| `seeg/overview.py` | 第 ① 步的全时间线总览：每个触点一行、所有记录并排，用辅助里的粗时频谱画（能量带 / 迷你时频），点一下对应到触点、记录和时刻（10.18） |
 | `recordings.py`、`labels/modality.py` | 录制（一个文件的两条支线）、每条支线用不用、同一时钟的核对；事件的模态 |
 | `ui/shell.py`、`ui/seeg_binding.py`、`ui/seeg_backend.py`、`qml/Seeg*.qml`（`SeegPrep`、`SeegFocus`、`SeegExport`；独立 sEEG 窗口的旧装配已删除） | 一个窗口里的 sEEG：`Shell`（当前录制、分支开关、录制表）、`SeegBinding`（sEEG 在共用的查看器/分析/标签/时间线里的状态）、`SeegBackend`（触点页、处理、导出） |
 
@@ -220,6 +221,8 @@ Windows 上结果文件被查看器映射时不能替换：处理前窗口先让
 
 ### 10.17 一步一页的 sEEG 预处理（`pipeline/cards.py` 的 `CardSet`、`seeg/config.py`、`seeg/cards.py`、`seeg/assess.py`、`seeg/prep.py`、`seeg/chain.py`、`seeg/stages.py`、`seeg/working.py`、`seeg/audit.py`、`ui/seeg_prep_backend.py`、`qml/SeegPrep.qml`）
 
+**2026-12-04 起是七步**（见 10.18）；下面写的是第一版（九步）的设计，没有变的部分仍然适用。
+
 **为什么改**：原来的 sEEG 处理页是一页（预设、S1 标出、S2 处理、主频带、参考、HFO）加一个“处理”按钮，按单个记录做，坏触点只能整条记录手动去掉，短坏段整条记录一种方法。现在和 EEG 用**同一个步骤工作台**（`StepWorkbench.qml`、`ParamRow.qml`、`PrepBackend`），一个病人的所有记录一起做，九步各有参数、预览、运行到此步、确认。
 
 **步骤卡框架通用化（M0）**：`pipeline/cards.py` 的 `CardSet` 是一组步骤卡的接口（卡片、第一步、最后一步、不锁的阶段、按钮文字、因果性、选项标签、`decorate` 钩子）。`EEG` 包住原来的模块函数，**EEG 的签名逐字节不变**（已有的步骤确认不失效，`tests/test_cardset.py` 核对）；`TableCards` 是表驱动的实现，sEEG 用它。`PrepBackend(session, operator, cs=…)` 里原来写死的 `qc_mask`、`residual`、`S7`、选项标签都改由 `cs` 给；两个 QML 组件用 `property var be` 取后端，所以同一个工作台可以挂 `prep`（EEG）或 `seegPrep`（sEEG）。`Card.hidden`：属于这一步、但在别处编辑的键（参考的配对和分组在 ⑦ 的参考编辑器里改），也进这一步的签名。
@@ -251,4 +254,25 @@ Windows 上结果文件被查看器映射时不能替换：处理前窗口先让
 **界面（M7）**：`SeegPrepBackend(PrepBackend)` 加 ③ 的清单（`toggleChannel` / `setProposed`）、单个记录的例外（`setException`）、预设（`applyPreset`）、因果性清单；`contactsChanged` 让触点表跟着确认走。`SeegPrep.qml`：页眉（标题、状态、预设和因果性、“参数 ▾”、全部运行、取消），左边 `StepWorkbench { be: seegPrep; showChecks: false }`，右边按步骤换的四个面板（②③ 图和表与例外、①④ 标出、⑦ 参考编辑器、⑤⑥⑧⑨ 因果性）。`shell.attach_seeg` 让步骤页跟着打开的录制所属的病人；运行 ⑦⑧ 前先放开查看器映射的结果文件。
 
 **测试**：`test_cardset.py`（3）、`test_seeg_config.py`（14）、`test_seeg_exclude.py`（4）、`test_seeg_assess.py`（6：持续坏、间歇坏、发作样高幅高相关不判坏、刺激不算故障、邻点不被拖下水、全体同时）、`test_seeg_prep.py`（8，含命令行与步骤页一致、命令行剔除作为例外）、`test_seeg_working.py`（7：流式 S7 与存盘逐位相同、预览与运行一致）、`test_seeg_audit.py`（3）；`tools/seeg_ui_check.py` 的 sEEG 部分重写为逐页点（41 步，由 `tests/test_app_ui.py` 运行）。**真实数据**：`tools/seeg_assess_real.py`（开发集 10 个记录 7.4 小时：辅助 434 s／4 进程，评估不到 1 s；占比分布和候选见 `docs/p28_seeg_branch.md` §13）；`tools/seeg_ui_real.py`（通过窗口：患者 1 的 5 个记录 2.68 小时，评估 10 s（辅助已有）、③ 确认 0.4 s、⑥ 预览 1.8 s、全部运行含 ⑨ 72 s，7 步全部通过）。**未验证**：真实屏幕上的样子；4 小时记录的阶段金字塔（“运行到此步”⑥）耗时；真实显卡。
+
+
+### 10.18 七步、建议不勾、总览、电刺激与坏段分开（2026-12-04，`seeg/cards.py`、`seeg/prep.py`、`seeg/working.py`、`seeg/overview.py`、`viewer_core/quality_view.py`、`viewer_core/viewmodel.py`、`ui/viewer_backend.py`、`ui/seeg_backend.py`、`qml/SeegPrep.qml`、`qml/Viewer.qml`）
+
+**起因**：看了九步版后，你说前四步太细，应该并成两步；自动判别只是辅助，最重要的是人工判别；要能看整条记录的粗时频图（触点部分横向占的地方太多，缺少总览和时间上的分析）；短时坏段在查看器里看不出来，要和电刺激区分，并写出被哪几项判为坏。
+
+**七步**：① `s_assess` 质量评估与坏触点（原 ②＋③；阶段 S1）② `s_stretch` 坏段：电刺激＋短时坏段（原 ①＋④；S2）③ `s_hp`（S3，只供显示）④ `s_lp`（S4）⑤ `s_ref`（S5＝主频带结果）⑥ `s_hfo`（S6）⑦ `s_audit`（在 S5 上标出）。电刺激窗口的前后边距（`stim.margin_*`、`stim.open_s`）放在 ① 的“更多设置”：评估要先知道刺激窗口，把它们排除在触点故障之外；影响范围和处理方法在 ②。`never_locked = {S5, S6}`。查看器阶段改名，**处理链自己的键不变**（`chain.STAGE_KEYS` 仍是 S4 处理后、S5 高通、S6 低通、S7 参考后），`working.CHAIN_KEY` 做对应；存下的阶段文件仍按链的键命名，所以以前“运行到此步”存下的阶段仍可用。对齐视图用 `working.MAIN_KEY` / `HFO_KEY`（S5 / S6）；单个记录自己的状态仍是 S2 / S3，用 `svm.seeg_stepped` 区分。
+
+**建议不勾**：`contacts` 分区改成 `remove`（你勾的）＋`exceptions`；`assess.removed_contacts` 只返回 `contacts.remove`，超过阈值的候选（`timeline.candidates`）只在 ① 的清单里列为“建议”（带占比和原因），**从不替你勾上**；`SeegGroupSession.suggested()`、卡片上一条说明列出还没勾的建议。旧表（九步版的 `keep` / `extra`）迁移：有已确认的决定时 `remove` ＝ 决定里剔除的触点（结果不变），没有时 ＝ 以前手动加的。确认 ① 时生效（`_apply_removals`，写各记录的 `decisions.json`、病人的决定和轨迹）。
+
+**总览（`seeg/overview.py`）**：数据是辅助里已有的 `spectro.npy`（每个触点、每 10 秒一段、48 个对数频段，float16），不再读信号。`parts_of(group)`：有辅助的记录按时间排；`render(...)`：横向每个记录的宽度按时长分（记录间 4 像素，最后一个正好到给定宽度），每列取落在里面的段的平均（段比列宽时重复）；`band` 画法取一个频带内各频段的平均，`tf` 画法把有数据的频段压成 8 行（**最低的几个对数频段比频谱分辨率还窄，是 NaN**：取平均时跳过，第一版没注意，整张图成了一个颜色，真实数据上发现并修了）。色标是所有触点、所有时间共用的（2%–98% 分位，`tf` 每一行各自算，去掉 1/f 的斜率）。叠加：`working.record_masks` 的段按绘制类别涂色（红 / 浅红 / 蓝；`tf` 画法只涂每行的上面四分之一，频率仍看得见）；确认剔除的触点去色；左边 44 像素是坏时间占比的条（建议的红色）和勾选的深色边。`pick(layout, x, y)` → 触点、记录、记录内的秒数和比例。界面（`SeegBackend`）：`overviewLayout` / `overviewSource` / `overviewOptions`（选项有自己的信号，按钮立刻跟着变，图在 120 ms 的合并延迟后重画）、`setOverviewOption`、`setOverviewSize`（跟着面板大小；“一屏”时行高 ＝ 可用高度 / 触点数，2–12 像素）、`overviewInfo`（鼠标所指）、`overviewClick`（在别的记录上：发 `openRequested`，窗口经 `Shell._open` 打开它，当前录制跟着变；再把焦点和细看窗口移过去）。电极轴的选择是下拉框：13–14 根轴每根一个按钮会把页面撑得比窗口宽（真实数据上发现：页眉的“全部运行”被挤出窗口）。**实测**（开发集患者 1，5 个记录 2.68 小时 198 个触点；患者 2，4.76 小时 162 个触点）：能量带 0.04–0.06 秒，迷你时频 0.11–0.12 秒（单独）/ 0.38 秒（通过窗口，含延迟和图片），点到另一个记录并画好时频图 1.2 秒。
+
+**电刺激与坏段分开显示**：每个标出带一个绘制类别 `draw`（`quality_view.draw_of`：有就用，没有就用状态），**状态本身不变**（处理和导出读的是状态）。`marks.auto_marks` 的电刺激 `draw="stim"`（蓝 `#3d8bff`）；`assess.stretch_marks` 的段按原因分：含限幅、平直、全部触点同时 → `invalid`（深红），只有统计原因 → `soft`（浅红 `#f59aa5`）（`assess.draw_class`）。颜色由 `tests/test_colours.py` 的色差检查挑出（第一版的蓝和最终标签的深蓝只差 3.4，不合格）。`MaskTable` 按绘制类别分组画；`_apply_bad_display` 把 `stim`、`soft` 也当作被遮蔽。标签色带：`LANES` 加 `stim`，`ViewModel.lanes_allowed`（EEG 没有 `stim`，sEEG 没有 `model`）、`lane_split`（sEEG：`quality_view.lane_spans` 按类别分，整条记录被剔除或勾选的触点不算段，不会把色带涂满）；色带上的段和波形下的框至少 2 像素宽。“标出”列表（`ViewerBackend._bad_groups`）：sEEG 时电刺激和坏段分开分组，每行有 `kind`、颜色、**全部原因**（`reasons`），`marksFilters` / `setMarksFilter`（全部 / 坏段 / 电刺激，带段数）。
+
+**顺带查出的处理问题（已修）**：`quality_view.apply_overrides` 把同一触点、同一状态、时间重叠的标出合成一个（原因合并）。所以同一触点上电刺激窗口和一段限幅重叠时成了一个“stim;saturation”的标出；默认的“电刺激只标出、坏段标出·不进参考”下，`marks.handled_intervals` 把整段（连同电刺激窗口）当坏段移出了参考。现在只在同一状态**和同一绘制类别**内合并（EEG 的标出没有类别，行为不变）；有这种重叠的记录，结果会变“已过期”，重新运行即可。测试：`tests/test_seeg_marks_display.py`。
+
+**sEEG 不显示检测模型的部分**：查看器的“模型”色带、概率曲线选项、标签页的“自动判别”栏和筛选在 sEEG 支线都不显示（`ViewerBackend._allow_lanes`、`labels.branchName`）。`tools/seeg_probe_texts.py`：离屏打开 sEEG 支线，列出所有可见的提到模型的文字（应为 0）。
+
+**医生标签的终点词**：`labels/rules.py` `RULES_VERSION = 4`：`end_pattern` 加整词 `off`、`over`（`END_WORDS`），记录仪自己的行（`DEVICE_PATTERN`：`RESET ON/OFF`、`MARK ON/OFF`、`A1+A2 …`）永远不产生起点或终点；终点类别的颜色和候选规则用同一个模式。旧标签里存的规则由 `upgrade_rules` 升级（见 6 章）。
+
+**测试**：`test_seeg_config.py`、`test_seeg_prep.py`（9，含九步旧表的迁移、命令行）、`test_seeg_working.py`、`test_seeg_assess.py`、`test_seeg_audit.py`、`test_seeg_overview.py`（2）、`test_seeg_marks_display.py`（5，含重叠不合并、处理各按各的）、`test_labels.py`（off/over、设备行、旧规则升级）；`tools/seeg_ui_check.py` 44 步（七步、建议不勾、总览的点击和画法、电刺激/坏段筛选），由 `tests/test_app_ui.py` 运行；`tools/seeg_ui_real.py` 在真实的 5 个记录上 8 步全部通过。**未验证**：真实屏幕上的样子（离屏渲染不画波形和标签色带的图元，只检查了数据和布局）。
 

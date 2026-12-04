@@ -252,10 +252,10 @@ def apply_overrides(masks: list[dict], overrides: list[QcOverride]) -> list[dict
             rows.append((o.start, o.end, dict(channel=o.channel, reason="manual", status="invalid")))
     out = []
     for ch, rows in per.items():
-        by_status: dict[str, list[tuple[float, float, dict]]] = {}
-        for s, e, meta in rows:
-            by_status.setdefault(meta.get("status", "invalid"), []).append((s, e, meta))
-        for status, items in by_status.items():
+        by_status: dict[tuple, list[tuple[float, float, dict]]] = {}
+        for s, e, meta in rows:  # (merged per status and drawing class: the sEEG stimulation never melts into a bad stretch of the same contact; EEG masks have no class)
+            by_status.setdefault((meta.get("status", "invalid"), meta.get("draw") or ""), []).append((s, e, meta))
+        for (status, _cls), items in by_status.items():
             merged: list[list] = []
             for s, e, meta in sorted(items, key=lambda r: r[0]):
                 if merged and s <= merged[-1][1]:

@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
-from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtProperty, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QObject, QRunnable, QThreadPool, QTimer, pyqtProperty, pyqtSignal, pyqtSlot
 
 from ..seeg import marks as mk
 from ..seeg import montage as mt
@@ -65,6 +65,9 @@ class SeegBackend(QObject):
     wallChanged = pyqtSignal()
     tfChanged = pyqtSignal()
     showMarks = pyqtSignal()  # the person wants to look at the marks in the viewer: the window goes to the viewer page
+    overviewChanged = pyqtSignal()
+    overviewOptionsChanged = pyqtSignal()  # (the controls follow at once; the picture after the short delay)
+    openRequested = pyqtSignal(str)  # a click on the overview in another record: the window opens it (the shell keeps its current recording)
 
     def __init__(self, records_dir: str | Path, work_root: str | Path, operator: str = ""):
         super().__init__()
@@ -104,6 +107,16 @@ class SeegBackend(QObject):
         self._tf_pool.setMaxThreadCount(1)
         self._tf_sig = _TfSignals()
         self._tf_sig.done.connect(self._on_tf)
+        # the overview of step ① (the patient's whole timeline; ``seeg/overview.py``)
+        self._ov = dict(mode="band", band="1-80", rows="fit", overlay=True, shaft="", w=900, h=320)
+        self._ov_layout: dict = {}
+        self._ov_hover = ""
+        self._ov_key = None
+        self._ov_parts: list = []
+        self._ov_timer = QTimer(self)
+        self._ov_timer.setSingleShot(True)
+        self._ov_timer.setInterval(120)
+        self._ov_timer.timeout.connect(self._put_overview)
         first = next(iter(list_records(self.records_dir)), None)
         if first is not None:
             self.open(first.name)
@@ -186,6 +199,7 @@ class SeegBackend(QObject):
         self._put_wall()
         self._refresh()
         self.recordOpened.emit(rid)
+        self.overview_dirty()
         self.changed.emit()
 
     @property
@@ -197,6 +211,7 @@ class SeegBackend(QObject):
         if self._rec is not None:
             self._ses = self._wired(self._rec)
         self._changed()
+        self.overview_dirty()
 
     @property
     def record(self) -> SeegRecord | None:
@@ -398,6 +413,11 @@ class SeegBackend(QObject):
         if self.prep is not None and self._group(self._rec) is not None:
             return self._propose(list(self._selected), False)
         self._decide(lambda c: self._ses.restore(c), "恢复")
+
+    @pyqtProperty(bool, notify=changed)
+    def stepped(self):
+        """The open record is on the step page's patient timeline: removing a contact ticks it for step ① (in force on confirming the step)."""
+        return self.prep is not None and self._rec is not None and self._group(self._rec) is not None
 
     @pyqtSlot()
     def removeFocus(self):
@@ -649,6 +669,7 @@ class SeegBackend(QObject):
         self._busy = ""
         if name == "quality":
             self._put_wall()
+            self.overview_dirty()
             self._changed("判断触点用的辅助已算好：按分数排序，只是线索，是否去掉由你定")
             if self.prep is not None:
                 self.prep.external_change()
@@ -729,6 +750,126 @@ class SeegBackend(QObject):
         if x < 0 or y < 0 or r >= len(lay["rows"]) or c >= len(lay["rows"][r]["names"]):
             return ""
         return lay["rows"][r]["names"][c]
+
+    # ------------------------------------------------------------------ the overview of step ①: the patient's whole timeline, every contact one row
+    def overview_dirty(self) -> None:
+        """Draw the overview again soon (several changes in a row are drawn once)."""
+        self._ov_timer.start()
+
+    def _put_overview(self) -> None:
+        from ..seeg import overview as ov
+        from ..seeg.shafts import parse_contact
+        from ..seeg.working import record_masks
+        g = self._group(self._rec) if self._rec is not None else None
+        self._nonce += 1
+        if g is None or not g.ids:
+            self.images.put("overview", np.full((1, 1, 3), 236, np.uint8))
+            self._ov_layout = dict(rows=[], records=[], empty="没有这个病人的 sEEG 记录")
+            self.overviewChanged.emit()
+            return
+        key = tuple((rid, g.sessions[rid].quality_state(), g.sessions[rid].quality_key()) for rid in g.ids)
+        if key != self._ov_key:  # (the aids changed: their spectrograms are read again)
+            self._ov_parts, self._ov_key = ov.parts_of(g), key
+        parts = self._ov_parts
+        if not parts:
+            self.images.put("overview", np.full((1, 1, 3), 236, np.uint8))
+            self._ov_layout = dict(rows=[], records=[], empty="总览在“运行质量评估”之后出现（用质量辅助里的粗时频谱，不用再读信号）")
+            self.overviewChanged.emit()
+            return
+        o = self._ov
+        shaft_of = {n: (parse_contact(n) or ("", 0))[0] for n in g.channel_names()}
+        names = [n for n in g.channel_names() if not o["shaft"] or shaft_of[n] == o["shaft"]]
+        a = g.assessment()
+        shares = {r["name"]: r["share"] for r in a["timeline"]["contacts"]} if a is not None else {}
+        marks = {p.rid: record_masks(g, p.rid) for p in parts} if o["overlay"] else {}
+        removed = set()
+        for rid in g.ids:
+            removed |= set(g.removed_in(rid))
+        if o["mode"] == "tf":
+            rh = 15 if o["rows"] == "12" else ov.TF_ROWS + 1
+        else:
+            rh = {"6": 6, "12": 12}.get(o["rows"]) or max(2, min(12, int(o["h"]) // max(len(names), 1)))
+        img, lay = ov.render(parts, names, shaft_of, mode=o["mode"], band=o["band"], width=int(o["w"]), row_h=rh, marks=marks, shares=shares,
+                             suggested=g.suggested(), ticked=g.proposed_removed(), removed=removed, overlay=o["overlay"])
+        first: dict[str, int] = {}
+        for r in lay["rows"]:
+            first.setdefault(r["shaft"], r["y0"])
+        lay["shafts"] = [dict(name=k, y0=v) for k, v in first.items()]
+        for r in lay["records"]:
+            st = g.sessions[r["id"]].record.start_local
+            r["label"] = r["id"] + (" " + st[11:16] if len(st) >= 16 else "")
+        self.images.put("overview", img)
+        self._ov_layout = lay
+        self.overviewChanged.emit()
+
+    @pyqtProperty(str, notify=overviewChanged)
+    def overviewSource(self):
+        return f"image://seeg/overview?{self._nonce}"
+
+    @pyqtProperty("QVariantMap", notify=overviewChanged)
+    def overviewLayout(self):
+        return self._ov_layout
+
+    @pyqtProperty("QVariantMap", notify=overviewOptionsChanged)
+    def overviewOptions(self):
+        from ..seeg.overview import BANDS
+        return dict(self._ov, bands=[dict(key=k, label=v[2]) for k, v in BANDS.items()])
+
+    @pyqtSlot(str, str)
+    def setOverviewOption(self, key, value):
+        """``mode`` (band | tf), ``band`` (a key of ``overview.BANDS``), ``rows`` (fit | 6 | 12), ``overlay`` (on | off), ``shaft`` ("" = all)."""
+        if key == "overlay":
+            self._ov["overlay"] = value in ("on", "true", "1")
+        elif key in ("mode", "band", "rows", "shaft"):
+            self._ov[key] = value
+        self.overviewOptionsChanged.emit()
+        self.overview_dirty()
+
+    @pyqtSlot(float, float)
+    def setOverviewSize(self, w, h):
+        w, h = max(200, int(w)), max(60, int(h))
+        if (w, h) != (self._ov["w"], self._ov["h"]):
+            self._ov["w"], self._ov["h"] = w, h
+            self.overview_dirty()
+
+    @pyqtSlot(float, float, result=str)
+    def overviewInfo(self, x, y):
+        """What the mouse is over: the contact, its share and state, the record and the time of day."""
+        from ..seeg.overview import pick
+        p = pick(self._ov_layout, x, y)
+        if not p:
+            return ""
+        row = next((r for r in self._ov_layout["rows"] if r["name"] == p["contact"]), {})
+        state = "已剔除" if row.get("removed") else "勾选剔除（待确认）" if row.get("ticked") else "建议剔除" if row.get("suggested") else ""
+        text = f"{p['contact']} · 坏时间 {row.get('share', 0) * 100:.0f} %" + (f" · {state}" if state else "")
+        if p.get("record"):
+            g = self._group(self._rec) if self._rec is not None else None
+            if g is not None and p["record"] in g.sessions:
+                from datetime import datetime, timedelta
+                try:
+                    at = (datetime.fromisoformat(g.sessions[p["record"]].record.start_local) + timedelta(seconds=p["t"])).strftime("%H:%M:%S")
+                except ValueError:
+                    at = f"{p['t']:.0f} s"
+                text += f" · {p['record']} {at}"
+        self._ov_hover = text
+        return text
+
+    @pyqtSlot(float, float, result=str)
+    def overviewClick(self, x, y):
+        """A click on the overview: that contact in focus; in another record, that record is opened; the detail picture goes to that moment."""
+        from ..seeg.overview import pick
+        p = pick(self._ov_layout, x, y)
+        if not p:
+            return ""
+        rid = p.get("record")
+        if rid and (self._rec is None or self._rec.id != rid):
+            self.openRequested.emit(rid)  # (the window opens it, so the recording it shows follows)
+            if self._rec is None or self._rec.id != rid:
+                self.open(rid)
+        self.setFocus(p["contact"])
+        if rid:
+            self.setDetailCentre(float(p["frac"]))
+        return p["contact"]
 
     # ------------------------------------------------------------------ the contact in focus and its time-frequency picture
     @pyqtProperty(str, notify=changed)

@@ -78,3 +78,23 @@ def test_the_eeg_viewer_is_unchanged():
     be = make(False)
     assert [l["id"] for l in be.lanes] == ["bad", "doctor", "model", "manual"]
     assert all(r["kind"] == "bad" for r in be.badGroups) and len(be.badGroups) == 3  # (one list: the stimulation and the burst during it are one span, as before)
+
+
+def test_a_stimulation_and_a_bad_stretch_of_one_contact_stay_apart_and_are_handled_each_its_own_way():
+    from eegstudio.seeg import marks as mk
+    from eegstudio.seeg.record import SeegRecord
+    from seegfile import contact_names, write_seeg_record
+    import tempfile
+    from pathlib import Path
+    stim = mark("A'1", 10, 15, "stim", "stim")
+    bad = mark("A'1", 14, 18, "saturation", "invalid")
+    got = qv.apply_overrides([stim, bad], [])
+    assert len(got) == 2 and {m["reason"] for m in got} == {"stim", "saturation"} and {m["draw"] for m in got} == {"stim", "invalid"}
+    plain = [dict(channel="Fp1", start=1.0, end=3.0, status="invalid", reason="flat"), dict(channel="Fp1", start=2.0, end=5.0, status="invalid", reason="saturation")]
+    assert [(m["start"], m["end"], m["reason"]) for m in qv.apply_overrides(plain, [])] == [(1.0, 5.0, "flat;saturation")]  # (EEG: merged as before)
+    d = Path(tempfile.mkdtemp())
+    write_seeg_record(d, "R", fs=500.0, seconds=30, names=contact_names(), seed=1)
+    rec = SeegRecord(d / "R")
+    iv = mk.handled_intervals(rec, got, stim="keep", bad="exclude")
+    spans = [(a / 500.0, b / 500.0, how) for a, b, how in iv["A'1"]]
+    assert spans == [(14.0, 18.0, "exclude")], spans  # (before: the merged 10-18 s was excluded as a bad stretch, the stimulation window with it)

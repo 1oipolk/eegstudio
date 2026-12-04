@@ -21,7 +21,7 @@
 
 这样划分的理由：所有决定“画什么”的逻辑都能在没有窗口的单元测试里验证（本项目规定测试中不开可见窗口，见 `docs/p0_findings.md` 第 7 节），Qt 层只做搬运。
 
-`Viewer.qml` 的组织（仅说明界面结构）：顶部状态栏；工具栏（布局下拉“单窗/左右分屏/上下分屏/叠加/差值 A−B”、记录下拉与 ◀ ▶、跳转钟点输入框、工具提示、“全程”、“行−/行＋”、“更多 ▾”，`src/eegstudio/ui/qml/Viewer.qml:268-296`）；“更多”展开行（导联、显示滤波、坏段显示、掩码、自动增益、行高、标签色带、两窗联动，`src/eegstudio/ui/qml/Viewer.qml:298-328`）；A/B 阶段按钮（`src/eegstudio/ui/qml/Viewer.qml:331-347`）；一或两个窗格；右侧抽屉五个页签“坏道｜通道｜分析｜判读｜标签”（`src/eegstudio/ui/qml/Viewer.qml:360-365`）；底部概览条（`src/eegstudio/ui/qml/Viewer.qml:812-814`）。每个窗格里依次叠放：掩码 `MaskItem`、密集标签竖线 `MaskItem`、两层 `WaveItem`（第二层用于叠加模式，不透明度 0.8）（`src/eegstudio/ui/qml/Viewer.qml:162-165`）。
+`Viewer.qml` 的组织（仅说明界面结构）：顶部状态栏；工具栏（布局下拉“单窗/左右分屏/上下分屏/叠加/差值 A−B”、记录下拉与 ◀ ▶、跳转钟点输入框、工具提示、“全程”、“行−/行＋”、“更多 ▾”，`src/eegstudio/ui/qml/Viewer.qml:268-296`）；“更多”展开行（导联、显示滤波、坏段显示、掩码、自动增益、行高、标签色带、两窗联动，`src/eegstudio/ui/qml/Viewer.qml:298-328`）；A/B 阶段按钮（`src/eegstudio/ui/qml/Viewer.qml:331-347`）；一或两个窗格；右侧抽屉五个页签“坏道｜通道｜分析｜判读｜标签”（`src/eegstudio/ui/qml/Viewer.qml:360-365`）；底部概览条（`src/eegstudio/ui/qml/Viewer.qml:824-826`）。每个窗格里依次叠放：掩码 `MaskItem`、密集标签竖线 `MaskItem`、两层 `WaveItem`（第二层用于叠加模式，不透明度 0.8）（`src/eegstudio/ui/qml/Viewer.qml:162-165`）。
 
 ### 5.2 最小/最大金字塔
 

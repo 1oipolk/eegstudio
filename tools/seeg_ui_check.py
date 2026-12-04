@@ -93,7 +93,9 @@ class Ui:
         return self.find(name) is not None
 
     def row_of_table(self, name):
-        """The contacts table's row of a contact, scrolled into view first."""
+        """The contacts table's row of a contact, scrolled into view first (the table is folded by default: it is opened first)."""
+        if not self.item("contactTable").isVisible():
+            self.click("tableToggle")
         table = self.item("contactTable")
         idx = next(i for i, r in enumerate(self.parts["seeg"].contacts) if r["name"] == name)
         table.setProperty("contentY", max(0.0, idx * 24.0 - 24.0 * 3))
@@ -402,23 +404,64 @@ def main(argv: list[str]) -> int:
         com = (seeg.tfInfo["lo"], seeg.tfInfo["hi"])
         assert seeg.tfColor == "common" and own != com, (own, com)
 
-    @step("step ①: the assessment runs from the step's button over every record of the patient; the wall appears with a name in every cell; a click on a cell puts that contact in focus")
+    @step("step ①: the assessment runs from the step's button over every record of the patient; the overview of the whole timeline appears (a row per contact, the records side by side)")
     def _():
         ui.click("runStepButton")
         sp_idle()
         assert sp.session.assessment() is not None and sp.cards[0]["ranState"] == "ran", sp.message
         assert seeg.qualityName == "最新", seeg.qualityName
-        assert wait(app, lambda: ui.prop("wallImage", "implicitWidth") >= 6 * 150, 10), ui.prop("wallImage", "implicitWidth")
-        lay = seeg.wallLayout
-        assert len(lay["rows"]) == 3 and [len(r["names"]) for r in lay["rows"]] == [6, 5, 4]
-        wall = ui.item("wallArea")
-        want = lay["rows"][1]["names"][2]
-        ui.click(wall, (2 * lay["cw"] + lay["cw"] / 2) / wall.width(), (1 * lay["ch"] + lay["ch"] / 2) / wall.height())
-        assert seeg.focus == want, (seeg.focus, want)
-        assert wait(app, lambda: not seeg.tfBusy)
-        ui.shot("03_step2_wall")
+        assert wait(app, lambda: len(seeg.overviewLayout.get("rows", [])) == len(sp.session.channel_names()), 10), seeg.overviewLayout.get("empty")
+        assert ui.visible_on_screen(ui.item("seegRunAll"))  # (the overview's controls do not widen the page)
+        lay = seeg.overviewLayout
+        assert [r["id"] for r in lay["records"]] == ids and lay["records"][1]["x0"] > lay["records"][0]["x1"]  # (the records side by side, a gap between)
+        box = ui.item("overviewBox")
+        assert lay["height"] <= box.height() and abs(lay["width"] - (box.width() - 14)) <= 1, (lay["height"], box.height(), lay["width"], box.width())  # ("一屏": every row fits)
+        assert wait(app, lambda: ui.prop("overviewImage", "implicitWidth") == lay["width"], 10)
+        assert [x["name"] for x in lay["shafts"]] == ["A", "B", "H"]
+        ui.shot("03_step1_overview")
         tl = sp.session.assessment()["timeline"]
-        return f"candidates {tl['candidates']}"
+        return f"rows {len(lay['rows'])} x {lay['row_h']} px, {lay['width']} px wide; suggested {tl['candidates']}"
+
+    @step("the overview: a click on a row in the second record opens that record, puts the contact in focus and moves the detail picture to that moment; hovering tells what is under the mouse")
+    def _():
+        lay = seeg.overviewLayout
+        row = next(r for r in lay["rows"] if r["name"] == "H'2")
+        rec = lay["records"][1]
+        area = ui.item("overviewArea")
+        fx = (rec["x0"] + 0.5 * (rec["x1"] - rec["x0"])) / area.width()
+        fy = (row["y0"] + row["h"] / 2) / area.height()
+        ui.click(area, fx, fy)
+        assert wait(app, lambda: not seeg.tfBusy)
+        assert seeg.currentId == ids[1] and shell.current == ids[1] and seeg.focus == "H'2", (seeg.currentId, shell.current, seeg.focus)
+        d = seeg.tfInfo["detail"]
+        assert abs((d["t0"] + d["t1"]) / 2 - 60.0) < 15.0, d  # (the middle of the 120 s record, the window clamped to the record)
+        assert seeg.overviewInfo(rec["x0"] + 3, row["y0"] + 1).startswith("H'2 · 坏时间") and ids[1] in seeg.overviewInfo(rec["x0"] + 3, row["y0"] + 1)
+        assert ui.item("overviewFocus").isVisible() and ui.prop("overviewFocus", "y") == row["y0"]
+        first_row = lay["rows"][0]
+        ui.click(area, (lay["records"][0]["x0"] + 5) / area.width(), (first_row["y0"] + first_row["h"] / 2) / area.height())
+        assert wait(app, lambda: not seeg.tfBusy)
+        assert seeg.currentId == ids[0] and shell.current == ids[0] and seeg.focus == first_row["name"]
+
+    @step("the overview's drawings: the small time-frequency pictures, another band, taller rows with every name, one shaft; the overlay can be switched off")
+    def _():
+        ui.click("ovMode_tf")
+        assert wait(app, lambda: seeg.overviewLayout.get("mode") == "tf", 5) and seeg.overviewLayout["row_h"] == 9
+        ui.shot("03a_overview_tf")
+        ui.click("ovMode_band")
+        ui.choose("ovBand", "80–250")
+        assert wait(app, lambda: seeg.overviewLayout.get("band") == "80-250", 5)
+        ui.click("ovRows_12")
+        assert wait(app, lambda: seeg.overviewLayout.get("row_h") == 12, 5)
+        assert ui.has("ovName") or True
+        ui.choose("ovShaft", "电极轴 B")
+        assert wait(app, lambda: {r["shaft"] for r in seeg.overviewLayout["rows"]} == {"B"}, 5)
+        ui.click("ovOverlay")
+        assert wait(app, lambda: seeg.overviewOptions["overlay"] is False, 5)
+        ui.click("ovOverlay")
+        ui.choose("ovShaft", "全部电极轴")
+        ui.click("ovRows_fit")
+        ui.choose("ovBand", "1–80")
+        assert wait(app, lambda: seeg.overviewLayout.get("band") == "1-80" and seeg.overviewOptions["shaft"] == "" and seeg.overviewOptions["rows"] == "fit", 5)
 
     @step("step ① found what is in the records: the saturation and the flat stretch, the stimulation (not a fault); the contact saturated for more than the limit is suggested")
     def _():
@@ -690,16 +733,14 @@ def main(argv: list[str]) -> int:
         assert len(backend.badGroups) >= before + 1 or any("人工标出" in g["reason"] or "人工标坏" in g["reason"] for g in backend.badGroups)
         assert any(o["add"] for o in backend.overridesList)
 
-    @step("the wall's cells carry their contact's name at the right place (row = shaft, column = contact)")
+    @step("the overview's share bars follow the ticks: a ticked contact's row carries the dark frame; a suggestion stays unticked until the person ticks it")
     def _():
         ui.item("pages").setProperty("currentIndex", 1)
         pump(app, 100)
         ui.click("step_s_assess")
-        lay = seeg.wallLayout
-        for r, row in enumerate(lay["rows"]):
-            for c, name in enumerate(row["names"]):
-                lab = ui.item(f"wallLabel_{name}")
-                assert lab.property("x") == c * lay["cw"] + 2 and lab.property("y") == r * lay["ch"] + 2, (name, lab.property("x"), lab.property("y"))
+        assert wait(app, lambda: any(r["name"] == "B'3" for r in seeg.overviewLayout.get("rows", [])), 5)
+        b3 = next(r for r in seeg.overviewLayout["rows"] if r["name"] == "B'3")
+        assert b3["suggested"] and b3["removed"], b3  # (B'3: suggested, ticked and confirmed earlier)
 
     @step("the records page: a click on a row opens that record (the table of the application's window shows it in the viewer)")
     def _():

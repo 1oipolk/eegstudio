@@ -46,8 +46,8 @@ Rectangle {
             Chip { objectName: "tfCommon"; text: "统一色标"; checked: seeg.tfColor === "common"; onClicked: seeg.setTfColor("common") }
             Chip { objectName: "tfOwn"; text: "本触点色标"; checked: seeg.tfColor === "own"; onClicked: seeg.setTfColor("own") }
             Rectangle { width: 1; height: 20; color: "#c9d3db" }
-            CB { objectName: "focusRemove"; text: "去掉这个触点"; enabled: panel.has && !panel.info.removed; onClicked: seeg.removeFocus() }
-            CB { objectName: "focusRestore"; text: "恢复"; enabled: panel.has && panel.info.removed === true; onClicked: seeg.restoreFocus() } }
+            CB { objectName: "focusRemove"; text: seeg.stepped ? "勾选剔除" : "去掉这个触点"; enabled: panel.has && (seeg.stepped ? panel.info.proposed !== true : !panel.info.removed); onClicked: seeg.removeFocus() }
+            CB { objectName: "focusRestore"; text: seeg.stepped ? "取消勾选" : "恢复"; enabled: panel.has && (seeg.stepped ? panel.info.proposed === true : panel.info.removed === true); onClicked: seeg.restoreFocus() } }
 
         RowLayout { Layout.fillWidth: true; Layout.fillHeight: true; spacing: 6
             // ------------------------------------------------ the whole record
