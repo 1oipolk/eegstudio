@@ -2,6 +2,8 @@
 step-snapshot computations on a worker thread (the view shows "正在计算…" until they are ready, then refreshes)."""
 from __future__ import annotations
 
+import os
+
 import numpy as np
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, QTimer, pyqtProperty, pyqtSignal, pyqtSlot
 
@@ -15,6 +17,7 @@ SEEG_SHORT_NAMES = {"S0": "原始", "S1": "①评估", "S2": "②坏段", "S3": 
 SHORT_NAMES = {"S0": "原始", "S1": "质量掩码", "S2": "修复", "S3": "高通+陷波", "S4": "去伪迹", "S5": "重参考", "S6": "低通+降采样", "S7": "最终"}
 ROW_HEIGHTS = ["自适应", "24", "32", "40", "56", "80", "120"]
 BAD_DISPLAY = {"原样": "as_is", "置零": "zero", "隐藏": "hide"}
+PERF_LOG = os.environ.get("EEGSTUDIO_PERF", "") == "1"  # print where the time of every frame goes
 
 
 def record_only(what: str, span_ok: bool = True):
@@ -110,6 +113,8 @@ class ViewerBackend(QObject):
         self._signals.failed.connect(self._prepare_failed)
         self._errors: dict[str, str] = {}
         self.render_ms = 0.0
+        self.perf: dict = {}
+        self.refreshes = 0  # (how many frames were made: a measurement counts them)
         self._bad = self._bad_rows()
         self._scroll = dict(visible=False, pos=0.0, size=1.0)
         self._vertical = False
@@ -833,6 +838,7 @@ class ViewerBackend(QObject):
             return
         t = time.perf_counter()
         pk = self.vm.render(w, h)
+        t_render = time.perf_counter()
         info = []
         self._scroll = dict(visible=pk.panes[0].v_total > pk.panes[0].v_height + 0.5, pos=pk.panes[0].v_offset / max(pk.panes[0].v_total, 1.0), size=min(1.0, pk.panes[0].v_height / max(pk.panes[0].v_total, 1.0)))
         for p, pane in enumerate(pk.panes):
@@ -861,7 +867,8 @@ class ViewerBackend(QObject):
                               view=dict(x=ov["view"][0], w=ov["view"][1] - ov["view"][0]), cursor=-1.0 if ov["cursor"] is None else ov["cursor"],
                               records=[dict(x=r["x0"], w=max(r["x1"] - r["x0"], 0.001), kind=r["kind"], label=r["label"]) for r in ov.get("records", [])])
         self._status = pk.status + (f"    ⚠ {self._note}" if self._note else "")
-        self.render_ms = (time.perf_counter() - t) * 1000
+        t_draw = time.perf_counter()
+        self.render_ms = (t_draw - t) * 1000
         for key, a, b in pk.needs:
             tag = (key, round(a, 3), round(b, 3))
             if tag not in self._pending:
@@ -870,6 +877,14 @@ class ViewerBackend(QObject):
         self.paneInfoChanged.emit()
         self.overviewChanged.emit()
         self.statusChanged.emit()
+        t_end = time.perf_counter()
+        # where the time of one frame goes (tools/seeg_perf.py reads it; EEGSTUDIO_PERF=1 also logs it): the view model (envelopes, vertices), handing the result to
+        # the items and building the panes' info, and the QML bindings and delegates that the three signals set off (they run inside emit)
+        self.perf = dict(render=(t_render - t) * 1000, draw=(t_draw - t_render) * 1000, qml=(t_end - t_draw) * 1000, total=(t_end - t) * 1000,
+                         rows=sum(len(p.rows) for p in pk.panes), layers=sum(len(p.layers) for p in pk.panes))
+        self.refreshes += 1
+        if PERF_LOG:
+            print("perf refresh " + " ".join(f"{k}={v:.1f}" if isinstance(v, float) else f"{k}={v}" for k, v in self.perf.items()), flush=True)
 
     def _prepared(self):
         self._pending.clear()
