@@ -12,6 +12,7 @@ import QtQuick.Dialogs
 Rectangle {
     id: page
     color: "#f4f7f9"
+    readonly property var ovLay: seeg.overviewLayout  // (read once per change: the layout has a row per contact, and each read from Python converts all of it again)
     component CB: Button { font.pixelSize: 12; implicitHeight: 26; implicitWidth: Math.max(implicitContentWidth + leftPadding + rightPadding, 28); topPadding: 2; bottomPadding: 2; leftPadding: 10; rightPadding: 10 }
     component Lbl: Text { font.pixelSize: 12; color: "#243746"; verticalAlignment: Text.AlignVCenter }
     readonly property var kindColor: ({ "causal": "#2e9b5b", "range": "#c98a00", "noncausal": "#c4552b", "note": "#8795a3" })
@@ -81,7 +82,7 @@ Rectangle {
                             onActivated: (k) => seeg.setOverviewOption("shaft", k === 0 ? "" : seeg.shafts[k - 1]) } }
                     // the record boundaries and names above the picture
                     Item { Layout.fillWidth: true; Layout.preferredHeight: 16
-                        Repeater { model: seeg.overviewLayout.records ? seeg.overviewLayout.records : []
+                        Repeater { model: page.ovLay.records ? page.ovLay.records : []
                             Text { x: 6 + modelData.x0; width: modelData.x1 - modelData.x0; y: 2; elide: Text.ElideRight; font.pixelSize: 10; color: modelData.id === seeg.currentId ? "#243746" : "#6b7a89"
                                 font.bold: modelData.id === seeg.currentId; text: modelData.label } } }
                     Rectangle { id: ovBox; objectName: "overviewBox"; Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredHeight: page.height * 0.42; Layout.leftMargin: 6; Layout.rightMargin: 6
@@ -92,21 +93,21 @@ Rectangle {
                         Flickable { id: ovFlick; anchors.fill: parent; contentWidth: ovImage.implicitWidth; contentHeight: ovImage.implicitHeight; clip: true
                             ScrollBar.vertical: ScrollBar { }
                             Item { width: ovImage.implicitWidth; height: ovImage.implicitHeight
-                                Image { id: ovImage; objectName: "overviewImage"; source: seeg.overviewLayout.rows && seeg.overviewLayout.rows.length > 0 ? seeg.overviewSource : ""; cache: false; fillMode: Image.Pad }
+                                Image { id: ovImage; objectName: "overviewImage"; source: page.ovLay.rows && page.ovLay.rows.length > 0 ? seeg.overviewSource : ""; cache: false; fillMode: Image.Pad }
                                 // the shafts' names at their first row (and every contact's name when the rows are tall enough)
-                                Repeater { model: seeg.overviewLayout.row_h >= 11 ? seeg.overviewLayout.rows : seeg.overviewLayout.shafts ? seeg.overviewLayout.shafts : []
-                                    Rectangle { x: 1; y: modelData.y0; width: ovName.implicitWidth + 4; height: Math.min(12, Math.max(9, seeg.overviewLayout.row_h)); color: "#b3ffffff"; radius: 2
+                                Repeater { model: page.ovLay.row_h >= 11 ? page.ovLay.rows : page.ovLay.shafts ? page.ovLay.shafts : []
+                                    Rectangle { x: 1; y: modelData.y0; width: ovName.implicitWidth + 4; height: Math.min(12, Math.max(9, page.ovLay.row_h)); color: "#b3ffffff"; radius: 2
                                         Text { id: ovName; x: 2; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 9; color: "#243746"; text: modelData.name } } }
                                 // the contact in focus
-                                Rectangle { objectName: "overviewFocus"; color: "transparent"; border.color: "#ffcc33"; border.width: 1; x: 0; width: ovImage.implicitWidth; height: Math.max(2, seeg.overviewLayout.row_h)
-                                    property var row: seeg.overviewLayout.rows ? seeg.overviewLayout.rows.find(r => r.name === seeg.focus) : undefined
+                                Rectangle { objectName: "overviewFocus"; color: "transparent"; border.color: "#ffcc33"; border.width: 1; x: 0; width: ovImage.implicitWidth; height: Math.max(2, page.ovLay.row_h)
+                                    property var row: page.ovLay.rows ? page.ovLay.rows.find(r => r.name === seeg.focus) : undefined
                                     visible: row !== undefined; y: row !== undefined ? row.y0 : 0 }
                                 MouseArea { objectName: "overviewArea"; anchors.fill: parent; hoverEnabled: true
                                     onPositionChanged: (m) => ovHover.text = seeg.overviewInfo(m.x, m.y)
                                     onExited: ovHover.text = ""
                                     onClicked: (m) => { if (seeg.overviewClick(m.x, m.y) !== "") focusPanel.forceActiveFocus() } } } }
-                        Text { visible: !(seeg.overviewLayout.rows && seeg.overviewLayout.rows.length > 0); anchors.centerIn: parent; width: parent.width - 40; wrapMode: Text.WordWrap; horizontalAlignment: Text.AlignHCenter
-                            font.pixelSize: 12; color: "#6b7a89"; text: seeg.overviewLayout.empty ? seeg.overviewLayout.empty : "" } }
+                        Text { visible: !(page.ovLay.rows && page.ovLay.rows.length > 0); anchors.centerIn: parent; width: parent.width - 40; wrapMode: Text.WordWrap; horizontalAlignment: Text.AlignHCenter
+                            font.pixelSize: 12; color: "#6b7a89"; text: page.ovLay.empty ? page.ovLay.empty : "" } }
                     Text { id: ovHover; objectName: "overviewHover"; Layout.fillWidth: true; Layout.leftMargin: 8; Layout.preferredHeight: 16; font.pixelSize: 11; color: "#243746"; elide: Text.ElideRight; text: "" }
                     Text { Layout.fillWidth: true; Layout.leftMargin: 8; Layout.preferredHeight: 14; font.pixelSize: 10; color: "#6b7a89"; elide: Text.ElideRight
                         text: "左边的条＝坏时间占比（红＝评估建议剔除，没有替你勾上；深色边＝你勾了）；所有触点共用色标；红＝坏段，浅红＝统计异常，蓝＝电刺激；点一下看那个触点的那个时刻" }

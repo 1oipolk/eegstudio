@@ -134,36 +134,42 @@ def render(parts: list[Part], names: list[str], shafts: dict[str, str], *, mode:
             warnings.simplefilter("ignore", RuntimeWarning)
             lo = np.nan_to_num(np.nanpercentile(flat, 2, axis=0), nan=0.0)
             hi = np.nan_to_num(np.nanpercentile(flat, 98, axis=0), nan=1.0)
-    for (x0, x1), p, v in zip(xs, parts, vals):
-        cols = _resample(v, x1 - x0)
+    h = rh - gap
+    for (x0, x1), p, v in zip(xs, parts, vals):  # (all the contacts of a record at once: the same numbers per pixel as one row after the other, 198 rows without a Python loop each)
+        w = x1 - x0
+        cols = _resample(v, w)
         z = np.clip((cols - lo) / np.maximum(hi - lo, 1e-6), 0, 1)
-        cover_bad = {n: _coverage([m for m in marks.get(p.rid, []) if m["channel"] == n], p.duration, x1 - x0, ("invalid",)) for n in names}
-        cover_soft = {n: _coverage([m for m in marks.get(p.rid, []) if m["channel"] == n], p.duration, x1 - x0, ("soft",)) for n in names} if overlay else {}
-        cover_stim = {n: _coverage([m for m in marks.get(p.rid, []) if m["channel"] == n], p.duration, x1 - x0, ("stim",)) for n in names} if overlay else {}
         idx = {c: i for i, c in enumerate(p.contacts)}
-        for r, n in enumerate(names):
-            y0 = r * rh
-            h = rh - gap
-            if n not in idx:  # (a contact this record lacks: left empty)
-                continue
-            if mode == "tf":
-                pic = colormap(z[idx[n]].T[::-1])  # (rows, columns, 3): high frequencies on top
-                pic = np.repeat(pic, max(1, h // TF_ROWS), axis=0)[:h]
-                if pic.shape[0] < h:
-                    pic = np.concatenate([pic, np.repeat(pic[-1:], h - pic.shape[0], axis=0)], axis=0)
-            else:
-                pic = np.repeat(colormap(z[idx[n]])[None], h, axis=0)
-            pic = pic.astype(np.float32)
-            if n in removed:
-                g = pic.mean(axis=2, keepdims=True)
-                pic = 0.25 * pic + 0.75 * (0.55 * g + 0.45 * 200)
-            if overlay:
-                band_h = h if mode == "band" else max(2, h // 4)  # (the small pictures keep their frequencies visible: a bar along the top)
-                for cov, (col, a) in ((cover_stim[n], (COLORS["stim"], 0.6)), (cover_soft[n], (COLORS["soft"], 0.65)), (cover_bad[n], (COLORS["invalid"], 0.75))):
-                    on = cov > 0
-                    if on.any():
-                        pic[:band_h, on] = (1 - a) * pic[:band_h, on] + a * np.array(col, np.float32)
-            img[y0:y0 + h, x0:x1] = np.clip(pic, 0, 255).astype(np.uint8)
+        present = [r for r, n in enumerate(names) if n in idx]  # (a contact this record lacks: left empty)
+        if not present or h <= 0:
+            continue
+        src = [idx[names[r]] for r in present]
+        if mode == "tf":
+            pic = colormap(np.transpose(z[src], (0, 2, 1))[:, ::-1])  # (contacts, rows, columns, 3): high frequencies on top
+            pic = np.repeat(pic, max(1, h // TF_ROWS), axis=1)[:, :h]
+            if pic.shape[1] < h:
+                pic = np.concatenate([pic, np.repeat(pic[:, -1:], h - pic.shape[1], axis=1)], axis=1)
+        else:
+            pic = np.repeat(colormap(z[src])[:, None], h, axis=1)
+        pic = pic.astype(np.float32)
+        gone = np.array([names[r] in removed for r in present])
+        if gone.any():
+            g = pic[gone].mean(axis=3, keepdims=True)
+            pic[gone] = 0.25 * pic[gone] + 0.75 * (0.55 * g + 0.45 * 200)
+        if overlay:
+            by_ch: dict[str, list[dict]] = {}
+            for m in marks.get(p.rid, []):
+                by_ch.setdefault(m["channel"], []).append(m)
+            band_h = h if mode == "band" else max(2, h // 4)  # (the small pictures keep their frequencies visible: a bar along the top)
+            top = pic[:, :band_h]
+            for cls, (col, a) in ((("stim",), (COLORS["stim"], 0.6)), (("soft",), (COLORS["soft"], 0.65)), (("invalid",), (COLORS["invalid"], 0.75))):
+                on = np.stack([_coverage(by_ch.get(names[r], []), p.duration, w, cls) for r in present]) > 0
+                if on.any():
+                    sel = np.broadcast_to(on[:, None, :], top.shape[:3])
+                    top[sel] = (1 - a) * top[sel] + a * np.array(col, np.float32)
+        out = np.clip(pic, 0, 255).astype(np.uint8)
+        for k, r in enumerate(present):
+            img[r * rh:r * rh + h, x0:x1] = out[k]
     # the share bars at the left: red when suggested, grey otherwise; a dark frame when ticked
     for r, n in enumerate(names):
         y0, h = r * rh, rh - gap

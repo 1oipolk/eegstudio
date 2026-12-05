@@ -68,9 +68,11 @@ class SeegBackend(QObject):
     overviewChanged = pyqtSignal()
     overviewOptionsChanged = pyqtSignal()  # (the controls follow at once; the picture after the short delay)
     openRequested = pyqtSignal(str)  # a click on the overview in another record: the window opens it (the shell keeps its current recording)
+    focusChanged = pyqtSignal()  # the contact in focus (also sent with ``changed``): moving the focus changes nothing else, so the tables and lists are not rebuilt
 
     def __init__(self, records_dir: str | Path, work_root: str | Path, operator: str = ""):
         super().__init__()
+        self.changed.connect(self.focusChanged)
         self.records_dir, self.work_root = Path(records_dir), Path(work_root)
         self.operator = operator
         self.prep = None  # the step page's backend (``SeegPrepBackend``) when the window has one: its patient's session wires the records' sessions
@@ -872,11 +874,11 @@ class SeegBackend(QObject):
         return p["contact"]
 
     # ------------------------------------------------------------------ the contact in focus and its time-frequency picture
-    @pyqtProperty(str, notify=changed)
+    @pyqtProperty(str, notify=focusChanged)
     def focus(self):
         return self._focus
 
-    @pyqtProperty("QVariantMap", notify=changed)
+    @pyqtProperty("QVariantMap", notify=focusChanged)
     def focusInfo(self):
         """The contact in focus: its place in the table, its numbers and its state (for the panel's header)."""
         if not self._focus or self._rec is None:
@@ -901,7 +903,7 @@ class SeegBackend(QObject):
         if self._rec is None or name not in self._rec.contacts or name == self._focus:
             return
         self._focus = name
-        self._changed()
+        self.focusChanged.emit()  # (not ``changed``: every record's state, the 198 rows of the table and the marks were read again for nothing at every step)
         self._request_tf()
 
     @pyqtSlot(int)
@@ -1010,10 +1012,15 @@ class SeegBackend(QObject):
             return
         rec, contact, req = self._rec, self._focus, self._tf_req
         detail, mode, cache, ranges = tuple(self._detail), self._tf_color, self._tf_cache, self._tf_range
+        ses = self._ses
+        stored = None if ses is None or ses.record.id != rec.id else (ses.record_identity(), ses.cache_dir / "tf_range.json")
         self._tf_busy, self._tf_error = True, ""
         self.tfChanged.emit()
+        latest = lambda: req == self._tf_req  # noqa: E731
 
         def work():
+            if not latest():  # a newer request came meanwhile (a drag, a held arrow key): this one is not computed at all
+                return dict(req=req, skipped=True)
             try:
                 over = cache.get((rec.id, contact))
                 if over is None:
@@ -1023,10 +1030,12 @@ class SeegBackend(QObject):
                         cache.popitem(last=False)
                 if mode == "common":
                     if rec.id not in ranges:
-                        ranges[rec.id] = tfm.common_range(rec)
+                        ranges[rec.id] = tfm.stored_common_range(rec, *stored) if stored is not None else tfm.common_range(rec)
                     lo, hi = ranges[rec.id]
                 else:
                     lo, hi = tfm.colour_range(over.db)
+                if not latest():
+                    return dict(req=req, skipped=True)
                 a, b = detail
                 det = tfm.spectrogram(rec, contact, a, a + b, columns=1000)
                 return dict(req=req, contact=contact, rec=rec.id, over=over, det=det, lo=lo, hi=hi, start_local=rec.start_local)
@@ -1040,7 +1049,7 @@ class SeegBackend(QObject):
         self._tf_pool.start(_J())
 
     def _on_tf(self, req, res) -> None:
-        if req != self._tf_req:
+        if req != self._tf_req or res.get("skipped"):
             return  # an older request: a newer one is on its way
         self._tf_busy = False
         if "error" in res:

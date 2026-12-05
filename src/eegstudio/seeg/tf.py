@@ -127,6 +127,33 @@ def freq_ticks(edges: np.ndarray) -> list[dict]:
     return out
 
 
+RANGE_VERSION = 1  # (part of the stored range's key: a change of how the range is found makes the stored ones stale)
+
+
+def stored_common_range(record: SeegRecord, identity: str, path, sample: int = 16) -> tuple[float, float]:
+    """``common_range``, kept in ``path`` (a small JSON file in the record's viewer cache) under the data's identity: the first picture of a record read 16 whole contacts
+    (0.9 GB for 4 h) at every opening. A file that cannot be read or written only costs the computation."""
+    import json
+    from pathlib import Path
+    key = f"{identity}|{sample}|{RANGE_VERSION}"
+    p = Path(path)
+    try:
+        got = json.loads(p.read_text(encoding="utf-8")).get(key)
+        if got is not None:
+            return float(got[0]), float(got[1])
+    except (OSError, ValueError, AttributeError, TypeError, IndexError):
+        pass
+    lo, hi = common_range(record, sample)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(p.name + ".tmp")
+        tmp.write_text(json.dumps({key: [lo, hi]}), encoding="utf-8")
+        tmp.replace(p)
+    except OSError:
+        pass
+    return lo, hi
+
+
 def common_range(record: SeegRecord, sample: int = 16) -> tuple[float, float]:
     """A colour range for the whole record: the 2nd-98th percentile of the dB values of up to ``sample`` contacts spread over the implant (coarse overviews). A common range makes
     the contacts comparable: a contact with a different level or a flat one stands out instead of being stretched to the same colours."""
