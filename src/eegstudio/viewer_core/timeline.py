@@ -333,8 +333,15 @@ class TimelineSource(SignalSource):
         for _, src, a, b in self._overlap(t0, t1):
             src.prepare(a, b)
 
-    def envelope(self, t0, t1, px):
-        lo = np.full((len(self.names), px), np.nan, np.float32)
+    def _part_rows(self, src, rows) -> tuple[list[int], list[int]]:
+        """For the rows asked (indices into ``names``; None: all): (where each lands in the output, the row of ``src`` it comes from), only the rows ``src`` has."""
+        mine = self._rows[id(src)]
+        asked = range(len(self.names)) if rows is None else [int(r) for r in rows]
+        got = [(k, mine[r]) for k, r in enumerate(asked) if mine[r] >= 0]
+        return [k for k, _ in got], [r for _, r in got]
+
+    def envelope(self, t0, t1, px, rows=None):
+        lo = np.full((len(self.names) if rows is None else len(rows), px), np.nan, np.float32)
         hi = np.full_like(lo, np.nan)
         span = t1 - t0
         for seg, src, a, b in self._overlap(t0, t1):
@@ -342,14 +349,30 @@ class TimelineSource(SignalSource):
             j1 = min(px, max(j0 + 1, int(math.ceil((seg.offset + b - t0) / span * px))))
             if j1 <= j0:
                 continue
-            l, h = src.envelope(a, b, j1 - j0)
-            rows = self._rows[id(src)]
-            lo[:, j0:j1] = np.fmin(lo[:, j0:j1], _take(l, rows)[:, : j1 - j0])
-            hi[:, j0:j1] = np.fmax(hi[:, j0:j1], _take(h, rows)[:, : j1 - j0])
+            out_k, src_rows = self._part_rows(src, rows)
+            if not src_rows:
+                continue
+            l, h = src.envelope(a, b, j1 - j0, src_rows)  # (only the rows asked for, and only those this record has: the rest stays NaN, as ``_take`` made it)
+            lo[out_k, j0:j1] = np.fmin(lo[out_k, j0:j1], l[:, : j1 - j0])
+            hi[out_k, j0:j1] = np.fmax(hi[out_k, j0:j1], h[:, : j1 - j0])
         return lo, hi
 
-    def window(self, t0, t1):
+    def window(self, t0, t1, rows=None):
         n = int(round((t1 - t0) * self.fs))
+        if rows is not None:
+            out = np.full((len(rows), n), np.nan, np.float32)
+            for seg, src, a, b in self._overlap(t0, t1):
+                out_k, src_rows = self._part_rows(src, rows)
+                if not src_rows:
+                    continue
+                w = src.window(a, b, src_rows)
+                if src.fs != self.fs:
+                    w = _resample(w, src.fs, self.fs)
+                i = int(round((seg.offset + a - t0) * self.fs))
+                m = min(w.shape[1], n - i)
+                if m > 0:
+                    out[out_k, i:i + m] = w[:, :m]
+            return out
         out = np.full((len(self.names), n), np.nan, np.float32)
         for seg, src, a, b in self._overlap(t0, t1):
             w = _take(src.window(a, b), self._rows[id(src)])

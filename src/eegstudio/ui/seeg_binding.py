@@ -118,11 +118,11 @@ class SeegBinding:
     def build_timeline(self, progress, cancelled):
         g = self.group
         if g is not None:
-            return build_working_state(g, cache_dir=self.work_dir / "seeg" / "_timeline_cache", progress=progress)
+            return build_working_state(g, cache_dir=None, progress=progress)  # (each record's own viewer_cache, the one the single record uses: one pyramid per record, not two)
         entries = self.patient_entries()
         if not entries:
             raise ValueError("没有 sEEG 记录可显示")
-        return build_timeline_state(entries, cache_dir=self.work_dir / "seeg" / "_timeline_cache", progress=progress)
+        return build_timeline_state(entries, cache_dir=None, progress=progress)
 
     def bind_labels(self, tl: Timeline, entries_by_id: dict) -> None:
         parts = []

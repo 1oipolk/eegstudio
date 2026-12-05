@@ -10,11 +10,13 @@ instead of a wrong picture.
 """
 from __future__ import annotations
 
+import math
 import threading
 from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import display_window as dw
 from . import quality_view as qv
 from .display import DisplayFilter, apply_montage, montage_matrix, order_channels
 from .reference import NAMES as REFERENCE_NAMES
@@ -43,6 +45,8 @@ MODES = ("single", "split", "overlay", "diff")
 ICA_KINDS = ("ica", "ica_clean")
 MIN_ROW_PX = 18.0  # rows never get thinner than this: with more channels than fit, the rows scroll (plain wheel / scroll bar / PageUp-PageDown)
 MAX_THROUGH_MARKS = 60
+ROW_MARGIN = 1  # rows computed beyond the edge of the plot on each side
+MAX_WINDOWS = 6  # display windows kept (display_window.py): a few panes x layers
 IMPORTANT_MARKS = ("onset", "end", "start")
 GLYPHS = {"start": "▶", "onset": "▶", "end": "◀"}  # an arrow tells a start from an end even in black and white
 
@@ -93,6 +97,7 @@ class Packet:
     overview: dict
     status: str
     needs: list[tuple[str, float, float]]  # (source key, t0, t1) that a worker should ``prepare`` before the next render
+    jobs: list[tuple] = field(default_factory=list)  # (tag, function): display windows a worker should make (display_window.py); the tag says when two are the same
 
 
 class ViewModel:
@@ -477,11 +482,26 @@ class ViewModel:
                 out[i] = electrodes[a] + electrodes[b]
         return out
 
+    def _src_rows(self, src: SignalSource, names) -> list[int]:
+        """The rows of ``src`` that hold ``names`` (``src.names.index`` for each, from a map made once per source and list of names: the view asks at every frame)."""
+        cache = self.__dict__.setdefault("_src_rows_cache", {})
+        key = (id(src), tuple(names))
+        got = cache.get(key)
+        if got is None or got[0] is not src:
+            if len(cache) > 32:
+                cache.clear()
+            at = {n: i for i, n in reversed(list(enumerate(src.names)))}  # (the first one of a name, as list.index finds it)
+            missing = [n for n in names if n not in at]
+            if missing:
+                raise ValueError(f"{missing[0]!r} is not in list")
+            got = cache[key] = (src, [at[n] for n in names])
+        return got[1]
+
     def _display_baseline(self, src: SignalSource, display_names: list[str], matrix) -> np.ndarray:
         """Per-row offset (uV) removed for display only: the source's own baseline in the montage; none when a high-pass already removed the DC."""
         if self.filter.highpass:
             return np.zeros(len(display_names), np.float32)
-        base = np.array([src.baseline()[src.names.index(n)] for n in self.base_names(src)], np.float32)
+        base = np.asarray(src.baseline(), np.float32)[self._src_rows(src, self.base_names(src))]
         return base if matrix is None else (matrix @ base).astype(np.float32)
 
     def _needs_samples(self) -> bool:
@@ -492,32 +512,78 @@ class ViewModel:
         margin = min(10.0, t1 - t0) if self.filter.active else 0.0
         return t0 - margin, t1 + margin
 
-    def _samples_for(self, src: SignalSource, t0: float, t1: float, matrix) -> np.ndarray:
-        """Real samples of [t0, t1) in display rows: loaded with a margin, filtered, re-montaged, cropped."""
+    def _samples_for(self, src: SignalSource, t0: float, t1: float, matrix, rows=None) -> np.ndarray:
+        """Real samples of [t0, t1) in display rows: loaded with a margin, filtered, re-montaged, cropped. ``rows`` (display rows, only without a montage): just these
+        rows; every step works row by row, so each row is the same as in the whole set."""
         a, b = self._margin_span(t0, t1)
-        x = src.window(a, b)[[src.names.index(n) for n in self.base_names(src)]]
+        idx = self._src_rows(src, self.base_names(src))
+        if rows is not None and matrix is None:
+            x = src.window(a, b, [idx[i] for i in rows])
+        else:
+            x = src.window(a, b)[idx]
         if self.filter.active:
             x = self.filter.apply(x, src.fs)
         if matrix is not None:
             x = apply_montage(x, matrix)
+            if rows is not None:
+                x = x[list(rows)]
         i0 = int(round((t0 - a) * src.fs))
         return x[:, i0:i0 + int(round((t1 - t0) * src.fs))]
 
-
-    def _layer_envelope(self, src: SignalSource, t0, t1, px, matrix, sample_path: bool):
+    def _layer_envelope(self, src: SignalSource, t0, t1, px, matrix, sample_path: bool, rows=None):
+        """(min, max) per column of the display rows ``rows`` (None: all), in that order."""
+        if rows is not None and len(rows) == 0:  # (no row on screen: nothing to read)
+            return np.zeros((0, px), np.float32), np.zeros((0, px), np.float32)
         if sample_path:
-            arr = self._samples_for(src, t0, t1, matrix)
+            arr = self._samples_for(src, t0, t1, matrix, rows)
             return MinMaxPyramid(arr, src.fs).window(0.0, arr.shape[1] / src.fs, px)
-        lo, hi = src.envelope(t0, t1, px)
-        rows = [src.names.index(n) for n in self.base_names(src)]
-        return lo[rows], hi[rows]
+        idx = self._src_rows(src, self.base_names(src))
+        lo, hi = src.envelope(t0, t1, px, idx if rows is None else [idx[i] for i in rows])
+        return lo, hi
+
+    def _window_envelope(self, src: SignalSource, t0, t1, px, matrix, rows, jobs: list):
+        """(min, max) of the display rows ``rows`` from the source's display window (display_window.py): made once, at once when it is small (the old way), else
+        by the worker (``jobs``; None until it is there). Near an edge of the window the next one is asked for while this one is still drawn."""
+        base = self.base_names(src)
+        idx = self._src_rows(src, base)
+        filt = self.filter
+        spec = dw.spec_of(src, filt, matrix, base)
+        windows = self.__dict__.setdefault("_windows", {})
+        w = windows.get(spec)
+        per_px = (t1 - t0) * src.fs / max(px, 1)
+        ok = w is not None and w.src is src and w.covers(t0, t1, per_px)
+        if not ok or w.near_edge(t0, t1):
+            a, b, fm, block = dw.plan(src, t0, t1, px, filt.active)
+            tag = dw.plan_tag(spec, a, b, block)
+            if w is not None and w.src is src and w.tag == tag:  # (made from this very plan already: it is what there is; never ask for it again)
+                return w.envelope(t0, t1, px, rows)
+
+            def make(src=src, idx=list(idx), filt=filt, matrix=None if matrix is None else matrix.copy(), a=a, b=b, fm=fm, block=block, spec=spec):
+                made = dw.build(src, idx, filt, matrix, a, b, fm, block, spec)
+                windows.pop(spec, None)
+                windows[spec] = made
+                while len(windows) > MAX_WINDOWS:  # (the oldest first: insertion order)
+                    windows.pop(next(iter(windows)), None)
+
+            if not ok and dw.size(idx, a, b, fm, src.fs) <= dw.SYNC_SAMPLES and src.ready(a - fm, b + fm, True):
+                make()
+                w, ok = windows[spec], True
+            else:
+                jobs.append((tag, make))
+        if not ok:
+            if w is not None and w.src is src:  # (meanwhile the part the last window has is drawn: the rest of the view stays empty, the pane says it is computing)
+                self._partial = True
+                return w.envelope(t0, t1, px, rows)
+            return None
+        return w.envelope(t0, t1, px, rows)
 
     def _apply_bad_display(self, lo, hi, rect_masks, px, px_per_uv_rows, display_rows):
+        """``display_rows[m["row"]]``: the row of ``lo``/``hi`` that a mask's row (its place among the rows shown) is drawn in; -1: not drawn (off screen)."""
         if self.bad_display == "as_is" or not rect_masks:
             return lo, hi
         lo, hi = lo.copy(), hi.copy()
         for m in rect_masks:
-            if m["status"] not in qv.DRAWN_HARD or m["row"] >= len(display_rows):
+            if m["status"] not in qv.DRAWN_HARD or m["row"] >= len(display_rows) or display_rows[m["row"]] < 0:
                 continue
             r = display_rows[m["row"]]
             c0, c1 = int(np.floor(m["x0"] * px)), int(np.ceil(m["x1"] * px))
@@ -525,7 +591,7 @@ class ViewModel:
                 lo[r, c0:c1] = np.nan
                 hi[r, c0:c1] = np.nan
             else:  # zero: a thin baseline instead of the signal
-                e = 0.6 / max(px_per_uv_rows[m["row"]], 1e-9)
+                e = 0.6 / max(px_per_uv_rows[r], 1e-9)
                 lo[r, c0:c1], hi[r, c0:c1] = -e, e
         return lo, hi
 
@@ -691,12 +757,17 @@ class ViewModel:
         self.v_offset = min(max(self.v_offset, 0.0), self._v_range)
         self._row_h = row_h
         px = max(int(width), 1)
-        panes, needs = [], []
+        panes, needs, jobs = [], [], []
         for p, (title, keys) in enumerate(specs):
             self._ctx_pane = 0 if "diff" in keys else p
             names, matrix = self._rows()
             vis = self._visible(names)
             centres = [(k + 0.5) * row_h - self.v_offset for k in range(len(vis))]
+            # only the rows on screen are computed and drawn (a trace never leaves its own row: CLIP_ROWS); 198 contacts at 18 px are 3500 px, the plot shows 40-50 of them
+            k0 = max(0, int(math.floor(self.v_offset / row_h)) - ROW_MARGIN)
+            k1 = min(len(vis), int(math.ceil((self.v_offset + height) / row_h)) + ROW_MARGIN)
+            on = list(range(k0, max(k0, k1)))
+            drawn = [vis[k] for k in on]
             ref = self._amp_reference(names, matrix, self.pane_source(p))
             vp = self.vp(p)
             t0, t1 = vp.t0, vp.t1
@@ -728,15 +799,22 @@ class ViewModel:
                         if sa.fs != sb.fs:
                             notice = "两个步骤的采样率不同，无法逐点相减（请比较同一采样率的相邻步骤）"
                         else:
-                            d = self._samples_for(sa, t0, t1, matrix) - self._samples_for(sb, t0, t1, matrix)
+                            d = self._samples_for(sa, t0, t1, matrix, drawn) - self._samples_for(sb, t0, t1, matrix, drawn)
                             lo, hi = MinMaxPyramid(d, sa.fs).window(0.0, d.shape[1] / sa.fs, px)
                             mid = np.nanmedian((lo + hi) / 2, axis=1)  # a difference of two steps carries the removed DC: centre it
-                            layers.append(self._layer(lo, hi, vis, width, height, ref, p, "diff", LAYER_COLORS[0], centres, rect_masks, names, mid))
+                            layers.append(self._layer(lo, hi, drawn, on, len(vis), width, ref, p, "diff", LAYER_COLORS[0], centres, rect_masks, names, mid))
                     else:
-                        for li, s in enumerate(srcs):
-                            lo, hi = self._layer_envelope(s, t0, t1, px, matrix, use_samples)
-                            layers.append(self._layer(lo, hi, vis, width, height, ref, p, s.key, LAYER_COLORS[li % 2], centres, rect_masks if li == 0 else [], names,
-                                                      self._display_baseline(s, names, matrix)))
+                        self._partial = False
+                        got = [self._window_envelope(s, t0, t1, px, matrix, drawn, jobs) if use_samples else self._layer_envelope(s, t0, t1, px, matrix, False, drawn)
+                               for s in srcs]  # (every source asks for its window before any waits: one round of work for both layers)
+                        if any(g is None for g in got):
+                            raise _Pending
+                        if self.__dict__.pop("_partial", False):
+                            notice = "正在计算…"
+                        for li, (s, (lo, hi)) in enumerate(zip(srcs, got)):
+                            base = self._display_baseline(s, names, matrix)
+                            layers.append(self._layer(lo, hi, drawn, on, len(vis), width, ref, p, s.key, LAYER_COLORS[li % 2], centres, rect_masks if li == 0 else [], names,
+                                                      base[drawn]))
                 except _Pending:
                     notice, layers = "正在计算…", []
                 except NotAvailable as e:
@@ -753,22 +831,25 @@ class ViewModel:
             prob = self.prob_curve.window(t0, t1, px) if self.show_prob and self.prob_curve else []
             panes.append(PaneRender(title, layers, [names[i] for i in vis], centres, rect_masks, self._label_geometry(vp, width), notice, cursor_x, sel, t0, t1, pxv,
                                     row_h, self.v_offset, total, float(height), ticks, bands, bad_spans, prob))
-        return Packet(panes, self._overview(), self._status(), needs)
+        return Packet(panes, self._overview(), self._status(), needs, jobs)
 
 
-    def _layer(self, lo, hi, vis, width, height, ref, pane, key, color, centres, rect_masks, names, baseline=None):
+    def _layer(self, lo_v, hi_v, drawn, on, n_shown, width, ref, pane, key, color, centres, rect_masks, names, baseline=None):
+        """The vertices of the rows drawn: ``lo_v``/``hi_v`` and ``baseline`` are those rows' (display rows ``drawn``, at the places ``on`` among the ``n_shown`` rows
+        shown). The layer's ``rows`` says for every vertex row its place among the rows shown (``PaneRender.rows``)."""
         row_h = self._row_h
         gain = self.split.gain["left" if pane == 0 else "right"]
-        px_per_uv = np.array([row_h * 0.45 / ref[i] * gain * self.channel_gain.get(names[i], 1.0) for i in vis], np.float32)
-        lo_v, hi_v = lo[vis], hi[vis]
+        px_per_uv = np.array([row_h * 0.45 / ref[i] * gain * self.channel_gain.get(names[i], 1.0) for i in drawn], np.float32)
         if baseline is not None:
-            b = np.asarray(baseline, np.float32)[vis][:, None]
+            b = np.asarray(baseline, np.float32)[:, None]
             lo_v, hi_v = lo_v - b, hi_v - b
-        lo_v, hi_v = self._apply_bad_display(lo_v, hi_v, rect_masks, lo_v.shape[1], px_per_uv, list(range(len(vis))))
+        where = np.full(n_shown, -1, np.int64)
+        where[on] = np.arange(len(on))
+        lo_v, hi_v = self._apply_bad_display(lo_v, hi_v, rect_masks, lo_v.shape[1], px_per_uv, where)
         lim = (CLIP_ROWS * row_h / 2 / np.maximum(px_per_uv, 1e-12))[:, None]  # a spike must not run through the neighbouring rows
         lo_v, hi_v = np.clip(lo_v, -lim, lim), np.clip(hi_v, -lim, lim)
-        verts = strip_vertices(lo_v, hi_v, width, np.array(centres, np.float32), px_per_uv)
-        return dict(key=key, vertices=verts, color=color)
+        verts = strip_vertices(lo_v, hi_v, width, np.array([centres[k] for k in on], np.float32), px_per_uv)
+        return dict(key=key, vertices=verts, color=color, rows=list(on))
 
     def _overview(self, bins: int = 400) -> dict:
         masks = self.masks_final or self.masks_raw

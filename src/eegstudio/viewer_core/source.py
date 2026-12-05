@@ -20,27 +20,68 @@ from .envelope import MinMaxPyramid
 from .reference import SYSTEM, snapshot_reference
 
 MAX_STEP_WINDOW_S = 330.0  # the viewer limits sample views to 300 s; the rest absorbs the 10 s filter margins
+PREPARE_MARGIN_MAX_S = 60.0  # a stage computed on demand computes this much (at most one view length) beyond what was asked on each side
 
 
 class NotAvailable(Exception):
     """The requested view cannot be produced (e.g. a step snapshot over a span that is too long)."""
 
 
+MMAP_MIN_BYTES = 1 << 20  # arrays of a cached pyramid at least this big are mapped, not read
+
+
+def npz_arrays(path) -> dict[str, np.ndarray]:
+    """The arrays of an UNCOMPRESSED .npz (what ``np.savez`` writes), the big ones memory-mapped where they lie in the file instead of read into memory: the pyramid of
+    a 4 h record at 198 contacts is 1.5-1.9 GB, and opening a patient's records used to read all of them. The values are the file's own (read only). A compressed member,
+    or anything this cannot parse, is read the ordinary way."""
+    import struct
+    import zipfile
+    from numpy.lib import format as npf
+    out: dict[str, np.ndarray] = {}
+    with zipfile.ZipFile(path) as z, open(path, "rb") as f:
+        for info in z.infolist():
+            name = info.filename[:-4] if info.filename.endswith(".npy") else info.filename
+            arr = None
+            if info.compress_type == zipfile.ZIP_STORED and info.file_size >= MMAP_MIN_BYTES:
+                f.seek(info.header_offset)
+                head = f.read(30)
+                if head[:4] == b"PK\x03\x04":
+                    n_name, n_extra = struct.unpack("<HH", head[26:30])
+                    f.seek(info.header_offset + 30 + n_name + n_extra)
+                    version = npf.read_magic(f)
+                    shape, fortran, dtype = (npf.read_array_header_1_0 if version == (1, 0) else npf.read_array_header_2_0)(f)
+                    if not dtype.hasobject and len(shape) > 0 and all(n > 0 for n in shape):
+                        arr = np.memmap(path, dtype=dtype, mode="r", offset=f.tell(), shape=shape, order="F" if fortran else "C")
+            if arr is None:
+                with z.open(info) as m:
+                    arr = npf.read_array(m)
+            out[name] = arr
+    return out
+
+
 def load_levels(path):
     if path is None or not Path(path).exists():
         return None
     try:
-        with np.load(path) as z:
-            return [(int(b), z[f"lo{i}"], z[f"hi{i}"]) for i, b in enumerate(z["blocks"])]
-    except (OSError, ValueError, KeyError):
+        z = npz_arrays(path)
+        return [(int(b), z[f"lo{i}"], z[f"hi{i}"]) for i, b in enumerate(z["blocks"])]
+    except (OSError, ValueError, KeyError, EOFError):
         return None
 
 
 def save_levels(path, pyr) -> None:
+    """Write a pyramid's derived levels next to the data, atomically (a reader never sees half a file). When another builder got there first and the file is in use
+    (mapped: Windows cannot replace it), that one stays: it is the same pyramid of the same data."""
+    import os
     st = pyr.levels_state()
-    tmp = Path(str(path) + ".tmp.npz")
+    tmp = Path(f"{path}.{os.getpid()}.{id(pyr):x}.tmp.npz")
     np.savez(tmp, blocks=np.array([b for b, _, _ in st]), **{f"lo{i}": lo for i, (_, lo, _) in enumerate(st)}, **{f"hi{i}": hi for i, (_, _, hi) in enumerate(st)})
-    tmp.replace(path)
+    try:
+        tmp.replace(path)
+    except OSError:
+        if not Path(path).exists():
+            raise
+        tmp.unlink(missing_ok=True)
 
 
 class SignalSource:
@@ -54,11 +95,12 @@ class SignalSource:
     reference = SYSTEM  # the reference of the rows (reference.py): system | average | robust | bipolar (then ``names`` are electrode pairs)
     left_out: frozenset = frozenset()  # electrodes the person chose not to let go on after the repair step: this stage does not have them (the viewer does not call that a mismatch)
 
-    def envelope(self, t0: float, t1: float, px: int) -> tuple[np.ndarray, np.ndarray]:  # pragma: no cover - interface
+    def envelope(self, t0: float, t1: float, px: int, rows=None) -> tuple[np.ndarray, np.ndarray]:  # pragma: no cover - interface
+        """Per pixel column (min, max), (channels, px). ``rows`` (indices into ``names``): only these, in this order, the same values as ``envelope(...)[rows]``."""
         raise NotImplementedError
 
-    def window(self, t0: float, t1: float) -> np.ndarray:  # pragma: no cover - interface
-        """float32 (channels, round((t1-t0)*fs)) samples in uV starting at ``t0``; NaN where outside the record."""
+    def window(self, t0: float, t1: float, rows=None) -> np.ndarray:  # pragma: no cover - interface
+        """float32 (channels, round((t1-t0)*fs)) samples in uV starting at ``t0``; NaN where outside the record. ``rows``: as for ``envelope``."""
         raise NotImplementedError
 
     def ready(self, t0: float, t1: float, need_samples: bool = False) -> bool:
@@ -100,11 +142,11 @@ class PrefixedSource(SignalSource):
         self.inner_reference = inner.reference
         self.left_out = frozenset(other_names) | frozenset(prefix + n for n in inner.left_out)
 
-    def envelope(self, t0, t1, px):
-        return self.inner.envelope(t0, t1, px)
+    def envelope(self, t0, t1, px, rows=None):
+        return self.inner.envelope(t0, t1, px, rows)
 
-    def window(self, t0, t1):
-        return self.inner.window(t0, t1)
+    def window(self, t0, t1, rows=None):
+        return self.inner.window(t0, t1, rows)
 
     def ready(self, t0, t1, need_samples=False):
         return self.inner.ready(t0, t1, need_samples)
@@ -157,12 +199,13 @@ class ArraySource(SignalSource):
         if cache is not None and levels is None:
             save_levels(cache, self.pyr)
 
-    def envelope(self, t0, t1, px):
-        return self.pyr.window(t0, t1, px)
+    def envelope(self, t0, t1, px, rows=None):
+        return self.pyr.window(t0, t1, px, rows)
 
-    def window(self, t0, t1):
+    def window(self, t0, t1, rows=None):
         a, n = int(round(t0 * self.fs)), int(round((t1 - t0) * self.fs))
-        return _pad_window(np.asarray(self.data[:, max(a, 0):max(a, 0) + n], np.float32), a, n, self.data.shape[1])
+        sel = slice(None) if rows is None else np.asarray(rows, np.int64)
+        return _pad_window(np.asarray(self.data[sel, max(a, 0):max(a, 0) + n], np.float32), a, n, self.data.shape[1])
 
     def _stats(self):
         """(baseline, robust amplitude) from the coarsest level: computed once (the view asks for them at every frame)."""
@@ -200,13 +243,10 @@ class ReaderSource(SignalSource):
         cache = None if cache_dir is None else Path(cache_dir) / f"pyramid_{hashlib.sha1(ident.encode()).hexdigest()[:16]}.npz"
         levels = None
         if cache is not None and cache.exists():
-            z = np.load(cache)
-            levels = [(int(b), z[f"lo{i}"], z[f"hi{i}"]) for i, b in enumerate(z["blocks"])]
+            levels = load_levels(cache)  # (mapped, not read: the file is named after its content and never replaced)
         self.pyr = MinMaxPyramid(counts, self.fs, first_block=first_block, scale=gains, levels=levels)
         if cache is not None and levels is None:
-            st = self.pyr.levels_state()
-            np.savez(cache, blocks=np.array([b for b, _, _ in st]), **{f"lo{i}": lo for i, (_, lo, _) in enumerate(st)},
-                     **{f"hi{i}": hi for i, (_, _, hi) in enumerate(st)})
+            save_levels(cache, self.pyr)  # (atomic: the single record and the timeline may build the same one at once, in two threads)
         self.gains = np.array(gains, np.float32)
 
     @staticmethod
@@ -226,12 +266,13 @@ class ReaderSource(SignalSource):
             Path(str(path) + ".tmp").replace(path)
         return np.load(path, mmap_mode="r")
 
-    def envelope(self, t0, t1, px):
-        return self.pyr.window(t0, t1, px)
+    def envelope(self, t0, t1, px, rows=None):
+        return self.pyr.window(t0, t1, px, rows)
 
-    def window(self, t0, t1):
+    def window(self, t0, t1, rows=None):
         a, n = int(round(t0 * self.fs)), int(round((t1 - t0) * self.fs))
-        got = self.reader.read_uv(max(a, 0), max(a, 0) + n, self.names) if n > 0 else np.zeros((len(self.names), 0), np.float32)
+        names = self.names if rows is None else [self.names[int(r)] for r in rows]
+        got = self.reader.read_uv(max(a, 0), max(a, 0) + n, names) if n > 0 else np.zeros((len(names), 0), np.float32)
         return _pad_window(got, a, n, self.reader.samples)
 
     def _stats(self):
@@ -288,7 +329,7 @@ class StepSource(SignalSource):
         if self.ready(t0, t1):
             return
         lo, hi = self._clamp(t0, t1)
-        span = hi - lo
+        span = min(hi - lo, PREPARE_MARGIN_MAX_S)
         a, b = max(0.0, lo - span), min(self.duration, hi + span)  # margin: panning inside it costs nothing
         try:
             arr = preview(self.read, self.samples, self.fitted, a, b, keys=(self.key,), warmup=self.warmup)[self.key]
@@ -296,10 +337,11 @@ class StepSource(SignalSource):
             raise NotAvailable(f"{self.label}：{e}") from e
         self._cache = (a, b, arr.astype(np.float32))
 
-    def window(self, t0, t1):
+    def window(self, t0, t1, rows=None):
         self._check(t0, t1)
         n = int(round((t1 - t0) * self.fs))
-        out = np.full((len(self.names), n), np.nan, np.float32)
+        sel = slice(None) if rows is None else np.asarray(rows, np.int64)
+        out = np.full((len(self.names) if rows is None else len(sel), n), np.nan, np.float32)
         lo, hi = self._clamp(t0, t1)
         if hi <= lo:
             return out
@@ -307,12 +349,12 @@ class StepSource(SignalSource):
         a, _, arr = self._cache
         i = int(round((lo - a) * self.fs))  # where the clamped span starts in the cache
         off = int(round((lo - t0) * self.fs))  # where it starts in the output (NaN before the record starts)
-        seg = arr[:, i:i + (n - off)]
+        seg = arr[sel, i:i + (n - off)]
         out[:, off:off + seg.shape[1]] = seg
         return out
 
-    def envelope(self, t0, t1, px):
-        w = self.window(t0, t1)
+    def envelope(self, t0, t1, px, rows=None):
+        w = self.window(t0, t1, rows)
         return MinMaxPyramid(w, self.fs).window(0.0, w.shape[1] / self.fs, px)
 
 
@@ -335,10 +377,10 @@ class StagedSource(StepSource):
     def pyramid_for(self, t0, t1):
         return (t1 - t0) > STAGE_SHORT_SPAN
 
-    def envelope(self, t0, t1, px):
+    def envelope(self, t0, t1, px, rows=None):
         if self.pyramid_for(t0, t1):
-            return self.pyr.window(t0, t1, px)
-        return super().envelope(t0, t1, px)
+            return self.pyr.window(t0, t1, px, rows)
+        return super().envelope(t0, t1, px, rows)
 
     def ready(self, t0, t1, need_samples=False):
         return True if self.pyramid_for(t0, t1) and not need_samples else super().ready(t0, t1, need_samples)
@@ -387,7 +429,7 @@ class ComputedSource(SignalSource):
         if self.ready(t0, t1):
             return
         lo, hi = self._clamp(t0, t1)
-        span = hi - lo
+        span = min(hi - lo, PREPARE_MARGIN_MAX_S)  # (the view keeps its own display window for panning: a margin of one view length up to a minute is enough here)
         a, b = max(0.0, lo - span), min(self.duration, hi + span)
         try:
             arr, start = self.compute(a, b)
@@ -395,10 +437,11 @@ class ComputedSource(SignalSource):
             raise NotAvailable(f"{self.label}：{e}") from e
         self._cache = (start, start + arr.shape[1] / self.fs, arr.astype(np.float32))
 
-    def window(self, t0, t1):
+    def window(self, t0, t1, rows=None):
         self._check(t0, t1)
         n = int(round((t1 - t0) * self.fs))
-        out = np.full((len(self.names), n), np.nan, np.float32)
+        sel = slice(None) if rows is None else np.asarray(rows, np.int64)
+        out = np.full((len(self.names) if rows is None else len(sel), n), np.nan, np.float32)
         lo, hi = self._clamp(t0, t1)
         if hi <= lo:
             return out
@@ -406,12 +449,12 @@ class ComputedSource(SignalSource):
         a, _, arr = self._cache
         i = int(round((lo - a) * self.fs))
         off = int(round((lo - t0) * self.fs))
-        seg = arr[:, max(i, 0):max(i, 0) + (n - off)]
+        seg = arr[sel, max(i, 0):max(i, 0) + (n - off)]
         out[:, off:off + seg.shape[1]] = seg
         return out
 
-    def envelope(self, t0, t1, px):
-        w = self.window(t0, t1)
+    def envelope(self, t0, t1, px, rows=None):
+        w = self.window(t0, t1, rows)
         return MinMaxPyramid(w, self.fs).window(0.0, w.shape[1] / self.fs, px)
 
 
@@ -429,10 +472,10 @@ class ComputedStagedSource(ComputedSource):
     def pyramid_for(self, t0, t1):
         return (t1 - t0) > STAGE_SHORT_SPAN
 
-    def envelope(self, t0, t1, px):
+    def envelope(self, t0, t1, px, rows=None):
         if self.pyramid_for(t0, t1):
-            return self.pyr.window(t0, t1, px)
-        return super().envelope(t0, t1, px)
+            return self.pyr.window(t0, t1, px, rows)
+        return super().envelope(t0, t1, px, rows)
 
     def ready(self, t0, t1, need_samples=False):
         return True if self.pyramid_for(t0, t1) and not need_samples else super().ready(t0, t1, need_samples)

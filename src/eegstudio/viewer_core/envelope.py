@@ -81,26 +81,31 @@ class MinMaxPyramid:
                 chosen = level
         return chosen
 
-    def window(self, t0: float, t1: float, px: int) -> tuple[np.ndarray, np.ndarray]:
+    def window(self, t0: float, t1: float, px: int, rows=None) -> tuple[np.ndarray, np.ndarray]:
         """Per pixel column min and max over [t0, t1) seconds. Shape (channels, px), float32.
 
         Columns that lie outside the recording are NaN. When there is at most one sample per column the result is
         exact (level 0). With a coarser level the envelope may include up to one block of samples just outside a
         column, so it always *contains* the exact min/max and never under-reports a peak.
+        ``rows``: only these channels (indices), in this order: the same values as ``window(...)[rows]``, without reading the others (the viewer asks for the rows
+        on screen only: 40 of 198 contacts).
         """
         if px < 1 or t1 <= t0:
             raise ValueError("need px >= 1 and t1 > t0")
+        sel = slice(None) if rows is None else np.asarray(rows, np.int64)
+        n_ch = self.channels if rows is None else len(sel)
         s0, s1 = t0 * self.fs, t1 * self.fs
         per_px = (s1 - s0) / px
         block, lo_all, hi_all = self._pick_level(per_px)
-        out_lo = np.full((self.channels, px), np.nan, np.float32)
-        out_hi = np.full((self.channels, px), np.nan, np.float32)
+        out_lo = np.full((n_ch, px), np.nan, np.float32)
+        out_hi = np.full((n_ch, px), np.nan, np.float32)
         edges = s0 + per_px * np.arange(px + 1)  # sample position of every column edge
         cols = np.flatnonzero((edges[1:] > 0) & (edges[:-1] < self.samples))  # columns that touch the recording
-        if len(cols) == 0:
+        if len(cols) == 0 or n_ch == 0:
             return out_lo, out_hi
+        scale = None if self.scale is None else self.scale[sel]
         if block == 1 and per_px < SPARSE_SAMPLES_PER_PX:
-            lo_cols, hi_cols = self._sparse(lo_all, edges, cols)
+            lo_cols, hi_cols = self._sparse(lo_all, edges, cols, sel, scale)
             out_lo[:, cols], out_hi[:, cols] = lo_cols, hi_cols
             return out_lo, out_hi
         m = lo_all.shape[1]
@@ -108,19 +113,19 @@ class MinMaxPyramid:
         b = np.clip(np.ceil(edges[cols + 1] / block).astype(np.int64), 1, m)  # one past the last block
         b = np.maximum(b, a + 1)
         base = int(a[0])
-        seg_lo, seg_hi = lo_all[:, base:int(b.max())], hi_all[:, base:int(b.max())]
+        seg_lo, seg_hi = lo_all[sel, base:int(b.max())], hi_all[sel, base:int(b.max())]
         rel = a - base
         # reduceat covers [a_i, a_{i+1}) (and [a_last, end)); the column's own end block b_i-1 can lie one block
         # beyond that, so fold it in explicitly. Equal consecutive starts give the single block, which is correct.
         last_block = b - base - 1
         lo_cols = np.minimum(np.minimum.reduceat(seg_lo, rel, axis=1), seg_lo[:, last_block]).astype(np.float32)
         hi_cols = np.maximum(np.maximum.reduceat(seg_hi, rel, axis=1), seg_hi[:, last_block]).astype(np.float32)
-        if self.scale is not None:
-            lo_cols, hi_cols = lo_cols * self.scale, hi_cols * self.scale
+        if scale is not None:
+            lo_cols, hi_cols = lo_cols * scale, hi_cols * scale
         out_lo[:, cols], out_hi[:, cols] = lo_cols, hi_cols
         return out_lo, out_hi
 
-    def _sparse(self, data, edges: np.ndarray, cols: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def _sparse(self, data, edges: np.ndarray, cols: np.ndarray, sel=slice(None), scale=None) -> tuple[np.ndarray, np.ndarray]:
         """Columns when there are only a few samples per column (zoomed in to the samples): the signal between two samples is the straight line joining them, and
         a column spans the line from its left edge to its right edge (plus the samples inside). Neighbouring columns share their edge value, so the trace is
         continuous and every channel turns at the same place. (Min/max of the samples alone gave flat pieces of zero thickness, which are not drawn, and one
@@ -129,9 +134,9 @@ class MinMaxPyramid:
         e_l = np.clip(edges[cols], 0.0, last)
         e_r = np.clip(edges[cols + 1], 0.0, last)
         k0, k1 = int(np.floor(e_l[0])), min(last, int(np.ceil(e_r[-1])) + 1)
-        x = np.asarray(data[:, k0:k1 + 1], np.float32)
-        if self.scale is not None:
-            x = x * self.scale
+        x = np.asarray(data[sel, k0:k1 + 1], np.float32)
+        if scale is not None:
+            x = x * scale
         n = x.shape[1] - 1
 
         def at(e):

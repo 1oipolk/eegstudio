@@ -20,6 +20,7 @@ class WaveItem(QQuickItem):
         self.verts = np.zeros((0, 0, 2), np.float32)  # (channels, vertices per channel, 2)
         self.colors: list[QColor] = []
         self.hidden: set[int] = set()
+        self._node_colors: dict[int, int] = {}  # the colour each node's material has now
 
     def set_vertices(self, verts: np.ndarray, colors: list[str] | None = None, hidden=()) -> None:
         self.verts = np.ascontiguousarray(verts, np.float32)
@@ -63,6 +64,8 @@ class WaveItem(QQuickItem):
             return old
         # ONE root for the life of the item. A different root returned for a different channel count used to leave the old one in the scene graph: the
         # picture of the first state (25 channels) stayed under the next state (19 channels) and could be neither scrolled nor scaled.
+        if old is None:
+            self._node_colors = {}  # (a new scene graph: new materials)
         root = old if old is not None else QSGNode()
         while root.childCount() < channels:
             root.appendChildNode(self._new_node(per))
@@ -75,9 +78,14 @@ class WaveItem(QQuickItem):
                 np.frombuffer(geo.vertexDataAsPoint2D(), dtype=np.float32).reshape(-1, 2)[:] = 0
             else:
                 np.frombuffer(geo.vertexDataAsPoint2D(), dtype=np.float32).reshape(-1, 2)[:] = self.verts[i]
-            child.material().setColor(self._color(i))
             geo.markVertexDataDirty()
-            child.markDirty(QSGNode.DirtyStateBit.DirtyGeometry | QSGNode.DirtyStateBit.DirtyMaterial)
+            color = self._color(i)
+            if self._node_colors.get(i) != color.rgba():  # (a material re-set every frame costs the render thread a state change per channel)
+                child.material().setColor(color)
+                self._node_colors[i] = color.rgba()
+                child.markDirty(QSGNode.DirtyStateBit.DirtyGeometry | QSGNode.DirtyStateBit.DirtyMaterial)
+            else:
+                child.markDirty(QSGNode.DirtyStateBit.DirtyGeometry)
             child = child.nextSibling()
         while child is not None:  # nodes left over from a state with more channels
             self._collapse(child)

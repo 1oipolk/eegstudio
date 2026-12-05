@@ -53,21 +53,36 @@ DENSE_LABELS = 40  # more labels than this in view: drawn as rectangles in scene
 
 
 class _Done(QObject):
-    done = pyqtSignal()
-    failed = pyqtSignal(str)
+    done = pyqtSignal(object)  # the tag of the work that is done (the others still queued stay pending: they are not asked for again)
+    failed = pyqtSignal(object, str)
 
 
 class _Prepare(QRunnable):
-    def __init__(self, source, a, b, signals):
+    def __init__(self, source, a, b, signals, tag=None):
         super().__init__()
-        self.source, self.a, self.b, self.signals = source, a, b, signals
+        self.source, self.a, self.b, self.signals, self.tag = source, a, b, signals, tag
 
     def run(self):
         try:
             self.source.prepare(self.a, self.b)
-            self.signals.done.emit()
+            self.signals.done.emit(self.tag)
         except Exception as e:  # shown in the pane instead of failing silently
-            self.signals.failed.emit(f"{type(e).__name__}: {e}")
+            self.signals.failed.emit(self.tag, f"{type(e).__name__}: {e}")
+
+
+class _Job(QRunnable):
+    """A display window made on the worker (viewer_core/display_window.py)."""
+
+    def __init__(self, fn, signals, tag=None):
+        super().__init__()
+        self.fn, self.signals, self.tag = fn, signals, tag
+
+    def run(self):
+        try:
+            self.fn()
+            self.signals.done.emit(self.tag)
+        except Exception as e:  # shown in the pane instead of failing silently
+            self.signals.failed.emit(self.tag, f"{type(e).__name__}: {e}")
 
 
 class ViewerBackend(QObject):
@@ -152,8 +167,8 @@ class ViewerBackend(QObject):
         self.items = items
         for layers in items:
             for it in layers:
-                it.widthChanged.connect(self.refresh)
-                it.heightChanged.connect(self.refresh)
+                it.widthChanged.connect(self.schedule)  # (one frame for a resize: the four items' width and height changes used to draw it eight times)
+                it.heightChanged.connect(self.schedule)
         self._bad = self._bad_rows()
         self.refresh()
 
@@ -856,7 +871,7 @@ class ViewerBackend(QObject):
             info.append(dict(title=pane.title, active=self.vm.active_pane == p, montageChoices=choices,
                              montageIndex=max(0, choices.index(next(l for l, k in MONTAGES.items() if k == self.vm.effective_montage(mp)))),
                              filterName=self._filter_name(self.vm.pane_filter[mp]), notice=self._errors.get(pane.layers[0]["key"] if pane.layers else "", "") or pane.notice,
-                             rows=[dict(name=n, y=c) for n, c in zip(pane.rows, pane.centres)], maskCount=len(pane.masks), labels=self._draw_labels(p, pane, pane.v_height),
+                             rows=[dict(name=n, y=c) for n, c in zip(pane.rows, pane.centres) if -row_h < c < pane.v_height + row_h], maskCount=len(pane.masks), labels=self._draw_labels(p, pane, pane.v_height),
                              cursorX=-1.0 if pane.cursor_x is None else float(pane.cursor_x), sel=[] if pane.selection is None else list(pane.selection),
                              t0=pane.t0, t1=pane.t1, ticks=pane.ticks, bands=pane.bands,
                              prob=[[dict(x=f, y=v) for f, v in line] for line in pane.prob]))
@@ -873,7 +888,11 @@ class ViewerBackend(QObject):
             tag = (key, round(a, 3), round(b, 3))
             if tag not in self._pending:
                 self._pending.add(tag)
-                self._pool.start(_Prepare(self.vm.sources[key], a, b, self._signals))
+                self._pool.start(_Prepare(self.vm.sources[key], a, b, self._signals, tag))
+        for tag, fn in pk.jobs:
+            if tag not in self._pending:
+                self._pending.add(tag)
+                self._pool.start(_Job(fn, self._signals, tag))
         self.paneInfoChanged.emit()
         self.overviewChanged.emit()
         self.statusChanged.emit()
@@ -886,12 +905,12 @@ class ViewerBackend(QObject):
         if PERF_LOG:
             print("perf refresh " + " ".join(f"{k}={v:.1f}" if isinstance(v, float) else f"{k}={v}" for k, v in self.perf.items()), flush=True)
 
-    def _prepared(self):
-        self._pending.clear()
+    def _prepared(self, tag=None):
+        self._pending.discard(tag)
         self.refresh()
 
-    def _prepare_failed(self, msg):
-        self._pending.clear()
+    def _prepare_failed(self, tag, msg):
+        self._pending.discard(tag)
         for k in self.vm.pane_keys:
             self._errors[k] = msg
         self.refresh()
