@@ -290,3 +290,18 @@ def test_command_line_marks_and_the_s2_options(tmp_path, capsys):
     assert main(["seeg-process", str(rec.path), "--work", work, "--filter", "fir", "--lowpass", "240", "--quiet"]) == 2  # refused: the FIR's transition would fold into the band
     del info
     gc.collect()
+
+
+def test_fir_designs_are_made_once_and_are_the_same_numbers():
+    """The FIR designs are kept per set of numbers (the viewer's windows of a stage asked for them at every window): the same coefficients as designing anew, and a caller
+    that writes into its copy changes nothing for the next one."""
+    from eegstudio.seeg import process as pr
+    h1, h2 = pr.design_main_fir(2000.0, 4, 0.5, 120.0)
+    fresh1, fresh2 = pr._design_main_fir.__wrapped__(2000.0, 4, 0.5, 120.0)
+    np.testing.assert_array_equal(h1, fresh1)
+    np.testing.assert_array_equal(h2, fresh2)
+    h1[:] = 0
+    np.testing.assert_array_equal(pr.design_main_fir(2000.0, 4, 0.5, 120.0)[0], fresh1)
+    hf = pr.design_hfo_fir(2000.0, (80.0, 240.0), (70.0, 250.0))
+    np.testing.assert_array_equal(hf, pr._design_hfo_fir.__wrapped__(2000.0, (80.0, 240.0), (70.0, 250.0)))
+    assert pr.design_main_fir(2000.0, 4, None, 120.0)[1] is None

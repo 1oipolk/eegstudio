@@ -41,6 +41,7 @@ Chunked streaming gives the same result for any chunk size (tested against the o
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 import shutil
@@ -224,7 +225,13 @@ def causality(p: "ProcessParams") -> dict:
 
 
 def design_hfo_fir(fs: float, passband: tuple[float, float], stopband: tuple[float, float]) -> np.ndarray:
-    """Equiripple linear-phase band-pass (Remez), odd length. ``stopband``: the two stop edges (below and above the pass band)."""
+    """Equiripple linear-phase band-pass (Remez), odd length. ``stopband``: the two stop edges (below and above the pass band). Designed once per set of numbers (the
+    viewer's windows of a stage asked for it again at every window); every caller gets its own copy."""
+    return _design_hfo_fir(float(fs), tuple(float(x) for x in passband), tuple(float(x) for x in stopband)).copy()
+
+
+@functools.lru_cache(maxsize=16)
+def _design_hfo_fir(fs: float, passband: tuple[float, float], stopband: tuple[float, float]) -> np.ndarray:
     tw = min(passband[0] - stopband[0], stopband[1] - passband[1])
     numtaps = int(np.ceil(4.0 * fs / tw)) | 1
     return signal.remez(numtaps, [0, stopband[0], passband[0], passband[1], stopband[1], fs / 2], [0, 1, 0], weight=[3, 1, 3], fs=fs, maxiter=200)
@@ -315,7 +322,14 @@ def _tuned(make, edge: float, fs: float, width: float, rising: bool) -> np.ndarr
 
 def design_main_fir(fs: float, q: int, hp: float | None, lp: float) -> tuple[np.ndarray, np.ndarray | None]:
     """(low-pass at ``fs``, high-pass at ``fs / q`` or None): linear-phase Kaiser FIRs, 60 dB stop band, -3 dB at the corners. The low-pass is made so that its delay is a
-    whole number of output samples (a multiple of ``q``), which keeps the decimated stream on the record's own sample grid."""
+    whole number of output samples (a multiple of ``q``), which keeps the decimated stream on the record's own sample grid. Designed once per set of numbers (the -3 dB
+    corners are found by 28 bisection steps: the viewer's every window of a stage did that again); every caller gets its own copy."""
+    h1, h2 = _design_main_fir(float(fs), int(q), None if hp is None else float(hp), float(lp))
+    return h1.copy(), None if h2 is None else h2.copy()
+
+
+@functools.lru_cache(maxsize=16)
+def _design_main_fir(fs: float, q: int, hp: float | None, lp: float) -> tuple[np.ndarray, np.ndarray | None]:
     w_hp, w_lp = fir_widths(hp, lp)
     n1, beta1 = signal.kaiserord(FIR_ATTEN_DB, w_lp / (fs / 2))
     n1 = 2 * q * int(np.ceil(n1 / (2 * q))) + 1  # (n1 - 1) / 2 is a multiple of q

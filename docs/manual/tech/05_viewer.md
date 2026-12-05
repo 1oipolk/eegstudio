@@ -213,6 +213,8 @@
 
 后续复测：`docs/p15_findings.md` 单窗整段拖动 7.0 ms、两窗 14.5 ms、叠加 7.2 ms、放大到 2 小时 2.3 ms；`docs/p16_findings.md` 分屏 2 小时拖动 6.8 ms（坏道泳道并集若不按掩码列表分别缓存，两窗来回重算会到 20 ms）；`docs/p17_findings.md` 在 1600×900 下单窗整段 8.3 ms、两窗 17–19 ms，这部分是 Python 按像素算包络的时间。更早的单记录数字（`docs/p3_findings.md`）：4 小时整段刷新中位数 15 ms、最大 16 ms；2000 Hz 的 sEEG 含头皮记录建状态 2.3 s、整段渲染 22 ms。
 
+**sEEG（2026-12-05，`docs/p30_perf.md`）**：198 个触点、2000 Hz（开发集患者 1，5 个记录 2.68 小时；离屏、1500×900，`tools/seeg_perf.py`，从事件到空闲的中位数）。只算屏幕上的行和显示窗口之后：原始信号各跨度拖动 13–16 → 3–5 ms；按需阶段 ③ 60 s 拖动 350 → 3.9 ms、④ 60 s 96 → 3.7 ms；原始 60 s 开显示滤波拖动 954 → 3.8 ms；改窗口大小 251 → 21 ms。300 s 的按需阶段每拖一下仍要在工作线程里重算约 2–3 s（一次最多算 330 s，余量只剩 5 s；期间先画已有部分），“运行到此步”之后即时。金字塔缓存改为内存映射后，打开记录 3.0 → 0.36 s、EEG→sEEG 切换 1.6 → 0.45 s。EEG 支线（同批录制的 25 导头皮）普通拖动本来就是 2–3 ms，不变；开显示滤波后拖动 121 → 2.9 ms。
+
 ### 5.8 场景图节点：WaveItem 与 MaskItem
 
 `WaveItem(QQuickItem)`（`src/eegstudio/ui/wave_item.py:16-93`）每个通道一个 `QSGGeometryNode`，几何为 `QSGGeometry.defaultAttributes_Point2D()`、绘制模式 `DrawTriangleStrip`，材质 `QSGFlatColorMaterial`（`src/eegstudio/ui/wave_item.py:34-44`）。`updatePaintNode` 用 `np.frombuffer(geo.vertexDataAsPoint2D(), ...)` 把 numpy 顶点直接写进 Qt 的顶点缓冲（零拷贝视图），然后 `markVertexDataDirty()` 并标 `DirtyGeometry | DirtyMaterial`（`src/eegstudio/ui/wave_item.py:72-89`）。这些规则来自 `docs/p0_findings.md` 第 3 节的实测：

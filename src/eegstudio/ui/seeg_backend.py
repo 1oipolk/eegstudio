@@ -358,7 +358,7 @@ class SeegBackend(QObject):
         if self._rec is None or name not in self._rec.contacts:
             return
         (self._selected.remove if name in self._selected else self._selected.append)(name)
-        self._changed()
+        self._selection_changed()
 
     @pyqtSlot(str)
     def selectShaft(self, shaft):
@@ -366,12 +366,22 @@ class SeegBackend(QObject):
             return
         mine = [c for c in self._rec.contacts if c.split("'")[0] == shaft]
         self._selected = [] if all(c in self._selected for c in mine) and mine else [c for c in self._rec.contacts if c in self._selected or c in mine]
-        self._changed()
+        self._selection_changed()
 
     @pyqtSlot()
     def clearSelection(self):
         self._selected = []
-        self._changed()
+        self._selection_changed()
+
+    def _selection_changed(self) -> None:
+        """Ticking contacts changes only their ``selected`` in the table: the rows are not read again (every record's state, the quality table: for nothing at every tick)."""
+        rows = self._snap.get("contacts")
+        if not rows:
+            self._changed()
+            return
+        sel = set(self._selected)
+        self._snap = dict(self._snap, contacts=[r if r["selected"] == (r["name"] in sel) else dict(r, selected=r["name"] in sel) for r in rows])
+        self.changed.emit()
 
     @pyqtProperty("QStringList", notify=changed)
     def selected(self):

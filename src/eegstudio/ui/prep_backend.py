@@ -395,7 +395,10 @@ class PrepBackend(QObject):
     def select(self, name):
         if name in self.cs.by_name and name != self._selected:
             self._selected = name
-            self._refresh()
+            if self._snap.get("cards") and not self._running:  # (which step is chosen changes only the stages that are locked: every step's state was read again for nothing)
+                self._snap["locked"] = self._locked_stages()
+            else:
+                self._refresh()
             self.changed.emit()
 
     @pyqtSlot(str)

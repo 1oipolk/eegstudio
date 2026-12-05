@@ -276,3 +276,14 @@ Windows 上结果文件被查看器映射时不能替换：处理前窗口先让
 
 **测试**：`test_seeg_config.py`、`test_seeg_prep.py`（9，含九步旧表的迁移、命令行）、`test_seeg_working.py`、`test_seeg_assess.py`、`test_seeg_audit.py`、`test_seeg_overview.py`（2）、`test_seeg_marks_display.py`（5，含重叠不合并、处理各按各的）、`test_labels.py`（off/over、设备行、旧规则升级）；`tools/seeg_ui_check.py` 44 步（七步、建议不勾、总览的点击和画法、电刺激/坏段筛选），由 `tests/test_app_ui.py` 运行；`tools/seeg_ui_real.py` 在真实的 5 个记录上 8 步全部通过。**未验证**：真实屏幕上的样子（离屏渲染不画波形和标签色带的图元，只检查了数据和布局）。
 
+### 10.19 性能（2026-12-05，`docs/p30_perf.md`）
+
+sEEG 的数据量约是 EEG 的 60 倍（198 个触点、2000 Hz）。这一轮只改“怎么算、什么时候算”，不改任何结果：
+
+- **查看器**（两条支线共用，见 5.3.1、5.7）：只算屏幕上的行（每行与算全部行时逐位相同）；需要真实采样的视图（③④⑤ 按需阶段、显示滤波）从**显示窗口**取列——视图两侧各多 `min(跨度, 60 s)` 处理一次并保存，大的交给工作线程，下一个窗口还没好时先画已有部分；每列仍包含真实最小/最大值、最多多一个块。显示滤波的真实上下文一律 10 s（以前 `min(10 s, 视图长度)`，短视图偏差可达约 9 µV）。
+- **缓存**：金字塔 `.npz` 按数组在文件里的位置内存映射，不读进内存（4 h 记录每个 1.5–1.9 GB），格式不变；写入是原子的；时间线用每个记录自己的 `viewer_cache`，不再另存 `seeg/_timeline_cache/`（旧文件夹可以删）。
+- **预处理页**：移动焦点只发 `focusChanged`（不重读任何东西）；勾选只改表里的“选中”；点步骤卡只重算被锁的阶段；时频请求以最新为准；记录的公共色标存在 `viewer_cache/tf_range.json`（键：数据身份 `record_identity`）；总览按记录一次画完全部触点（与逐行画法逐像素相同，`tests/test_seeg_overview_fast.py`）；主频带 FIR 与 HFO 的设计按参数只做一次（`seeg/process.py`）。
+
+**实测**（患者 1，打开 `DP0345G8`）：打开记录 3.0 → 0.36 s；EEG→sEEG 1.6 → 0.45 s；对齐视图关 1.4 → 0.47 s；④ 预览 1.3 → 0.43 s；③ 60 s 拖动 350 → 3.9 ms；下一个触点（界面线程上）47 → 1 ms；勾选 45 → 19 ms；总览 144 → 47 ms。**剩下的**：300 s 的按需阶段拖动（每次 2–3 s，在工作线程里）、每个新触点的第一张时频图约 0.25 s；真实屏幕和真实显卡上没有重新量。
+
+**测试**：`test_view_rows.py`（9）、`test_display_window.py`（9）、`test_pyramid_cache.py`（3）、`test_seeg_overview_fast.py`（6）、`test_seeg_marks_fir.py`（加 1）。**真实数据**：`tools/seeg_perf.py`（离屏，在真实记录上驱动真实界面；`--compare` 前后对照，`--branch eeg` 量 EEG 支线）、`tools/seeg_ui_real.py`（7 步通过）。

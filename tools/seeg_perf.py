@@ -1,7 +1,7 @@
 """How fast the sEEG branch answers, measured on REAL records through the application's window (offscreen platform + software scene graph: no window appears).
 
     .venv/Scripts/python.exe -X utf8 tools/seeg_perf.py <records_seeg folder> <record id> [--eeg <the EEG branch's records folder>] [--aids <folder of <id>/ aids>]
-                                                       [--out <json>] [--fresh] [--only viewer,switch,prep]
+                                                       [--out <json>] [--fresh] [--only viewer,switch,prep] [--branch eeg]
 
 Every record of the patient of ``<record id>`` is hard-linked into ``<records_seeg>/../perf_scratch`` (read only on the records; the work folder there is the tool's own and is kept
 between runs, so a second run measures with the viewer's caches built; ``--fresh`` starts it again). ``--eeg``: the EEG branch's records of the same ids are linked too (switching
@@ -12,7 +12,8 @@ What is measured (milliseconds, median / 90th percentile / max over the events o
   again (every frame drawn, every computation the frame asked for done), and the frame's own parts (``ViewerBackend.perf``: view model / drawing / QML);
 * switch: opening another record, EEG -> sEEG -> EEG, the aligned view on and off, a working preview;
 * prep: switching the focus contact (to its pictures), ticking a contact, choosing a step card, dragging the detail picture, drawing the overview.
-The result is one JSON file (default ``out/perf/seeg_perf.json``) and a table on stdout. (Not part of the test suite: it needs the data.)
+The result is one JSON file (default ``out/perf/seeg_perf.json``) and a table on stdout; ``seeg_perf.py --compare <before.json> <after.json>`` prints the two runs side by
+side (markdown). (Not part of the test suite: it needs the data.)
 """
 import json
 import os
@@ -65,6 +66,7 @@ def main(argv):
     aids = Path(argv[argv.index("--aids") + 1]) if "--aids" in argv else None
     out = Path(argv[argv.index("--out") + 1]) if "--out" in argv else Path(__file__).resolve().parents[1] / "out" / "perf" / "seeg_perf.json"
     only = set(argv[argv.index("--only") + 1].split(",")) if "--only" in argv else {"viewer", "switch", "prep"}
+    branch = argv[argv.index("--branch") + 1] if "--branch" in argv else "seeg"  # eeg: the viewer scenarios on the EEG branch of the same recordings (needs --eeg)
     pk = SeegRecord(recs_dir / rid).meta.get("patient_key", "")
     same = [d for d in list_records(recs_dir) if SeegRecord(d).meta.get("patient_key", "") == pk]
     scratch = recs_dir.parent / "perf_scratch"
@@ -123,6 +125,10 @@ def main(argv):
     sh.openRecording(rid)
     settle()
     record("switch", f"open {rid} (first time in this run)", [(time.perf_counter() - t) * 1000])
+    if branch == "eeg":
+        sh.setBranch("eeg")
+        settle()
+        only &= {"viewer"}
 
     # ------------------------------------------------------------------ viewer
     if "viewer" in only:
@@ -150,7 +156,7 @@ def main(argv):
             return ts, ex
 
         for key in stages:
-            spans = [10.0, 60.0, 300.0] + ([1800.0, None] if key in ("S0", "S5", "S6") else [])
+            spans = [10.0, 60.0, 300.0] + ([1800.0, None] if key in ("S0", "S5", "S6") or (branch == "eeg" and key in (stages[0], stages[-1])) else [])
             be.setStep(0, key)
             settle()
             for span in spans:
@@ -303,5 +309,21 @@ def main(argv):
     os._exit(0)  # (the worker pools hold the interpreter otherwise)
 
 
+def compare(before: str, after: str) -> None:
+    """A markdown table of two runs (median ms of every scenario both have): ``seeg_perf.py --compare before.json after.json``."""
+    a = {(r["group"], r["name"]): r for r in json.loads(Path(before).read_text(encoding="utf-8"))["rows"]}
+    b = {(r["group"], r["name"]): r for r in json.loads(Path(after).read_text(encoding="utf-8"))["rows"]}
+    print("| 场景 | 之前 中位 / p90 (ms) | 之后 中位 / p90 (ms) | 倍数 |")
+    print("|---|---|---|---|")
+    for k, r in a.items():
+        if k in b and r.get("n") and b[k].get("n"):
+            x, y = r["median"], b[k]["median"]
+            ratio = f"{x / y:.0f}×" if y > 0 and x / y >= 1.5 else ("≈" if y > 0 and x / y > 0.67 else f"{x / y:.2f}×" if y > 0 else "-")
+            print(f"| {k[0]} · {k[1]} | {x:g} / {r['p90']:g} | {y:g} / {b[k]['p90']:g} | {ratio} |")
+
+
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    if sys.argv[1:2] == ["--compare"]:
+        compare(sys.argv[2], sys.argv[3])
+    else:
+        main(sys.argv[1:])
