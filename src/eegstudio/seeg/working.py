@@ -26,7 +26,7 @@ from . import assess as asx
 from . import config as sc
 from . import marks as mk
 from .chain import changes_raw, stage_rows, window
-from .stages import stage_file
+from .stages import load_preview, preview_file, preview_sig, stage_file
 from .viewer_state import raw_source, shift_overrides, split_overrides
 
 STEP_STAGES = ("S0", "S1", "S2", "S3", "S4", "S5", "S6")
@@ -97,6 +97,12 @@ def record_sources(group, rid: str, cache: Path | None, raw=None) -> dict:
         rows = stage_rows(rec, p, removed, "S7")
         out["S5"] = ComputedSource("S5", LABELS["S5"] + "（预览）", rows, p.out_fs, rec.duration, lambda a, b: window(rec, p, removed, iv, "S7", a, b), reference=ref,
                                    left_out=set(rec.names) - set(rows) if ref != BIPOLAR else set())
+        # the final step's whole-record envelope: stored under what it is made of, or made in the background (ui/seeg_binding.py) and attached when it is there
+        sig = preview_sig(group, rid, p, removed, iv)
+        got = load_preview(preview_file(group, rid, sig))
+        if got is not None:
+            out["S5"].attach_stage(got[0], got[1], sig)
+        out["S5"].preview = dict(rid=rid, sig=sig)
     return out
 
 

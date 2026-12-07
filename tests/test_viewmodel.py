@@ -190,12 +190,12 @@ def test_traces_are_clipped_inside_their_own_row():
 
 
 def test_filter_and_montage_fall_back_to_the_envelope_for_long_spans():
-    long = tones(seconds=400)
-    m = ViewModel({"S0": ArraySource("S0", "原始", CH, FS_A, long)}, CH, 400.0)
+    long = tones(seconds=2000)  # (a filtered view is made in pieces up to 30 minutes; beyond that the envelope of the unfiltered signal, with the notice)
+    m = ViewModel({"S0": ArraySource("S0", "原始", CH, FS_A, long)}, CH, 2000.0)
     m.set_filter(highpass=1.0)
     pk = m.render(300, 190)
-    assert "300" not in pk.panes[0].notice and "≤5 分钟" in pk.panes[0].notice and len(pk.panes[0].layers) == 1  # still drawn, from the envelope
-    m.jump_to(200.0, span=100.0)
+    assert "300" not in pk.panes[0].notice and "≤30 分钟" in pk.panes[0].notice and len(pk.panes[0].layers) == 1  # still drawn, from the envelope
+    m.jump_to(1000.0, span=400.0)
     assert m.render(300, 190).panes[0].notice == ""
 
 
@@ -224,17 +224,22 @@ def test_step_snapshots_are_computed_on_demand_and_refused_for_long_spans():
     m.jump_to(60.0, span=10.0)
     pk = m.render(300, 120)
     assert pk.panes[1].notice == "正在计算…" and pk.panes[1].layers == [] and len(pk.panes[0].layers) == 1  # raw is instant, the step is pending
-    assert [n[0] for n in pk.needs] == ["S3"]
-    key, a, b = pk.needs[0]
-    m.sources[key].prepare(a, b)  # what a worker thread would do
+    assert pk.needs == [] and pk.jobs and {tag[0][1] for tag, _ in pk.jobs} == {"S3"}  # the step's pieces, made by the worker (display_window.py)
+    for _, fn in pk.jobs:  # what the worker threads would do
+        fn()
     pk2 = m.render(300, 120)
-    assert pk2.needs == [] and pk2.panes[1].notice == "" and len(pk2.panes[1].layers) == 1
-    m.jump_to(50.0, span=100.0)  # 100 s fits; the whole 100 s record is within the 330 s limit
-    assert m.render(300, 120).needs != [] or m.render(300, 120).panes[1].notice == ""
+    assert pk2.jobs == [] and pk2.panes[1].notice == "" and len(pk2.panes[1].layers) == 1
+    m.jump_to(50.0, span=100.0)  # the whole 100 s record: in pieces (a stage's own window limit is for its own window, not for the view's pieces)
+    for _, fn in m.render(300, 120).jobs:
+        fn()
+    assert m.render(300, 120).panes[1].notice == ""
     long_step = StepSource("S3", lambda a, b: x[:, a:b], x.shape[1], res.fitted, max_window_s=30.0)
     m2 = ViewModel({"S0": raw, "S3": long_step}, NAMES, 100.0)
-    pk3 = m2.render(300, 120)  # whole 100 s record
-    assert "分钟" in pk3.panes[1].notice and pk3.needs == []
+    pk3 = m2.render(300, 120)  # whole 100 s record: pieces of 60 s, never one window longer than the stage allows
+    assert pk3.needs == [] and pk3.jobs
+    for _, fn in pk3.jobs:
+        fn()
+    assert m2.render(300, 120).panes[1].notice == ""
 
 
 def test_compare_with_previous_and_source_validation(vm):

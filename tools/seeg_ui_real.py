@@ -160,7 +160,7 @@ def main(argv):
         u.pump(app, 200)
         assert sp.cards[0]["confirmed"], sp.message
         for i in sp.session.ids:
-            assert sp.session.removed_in(i) == sorted(cand), (i, sp.session.removed_in(i))
+            assert sorted(sp.session.removed_in(i)) == sorted(cand), (i, sp.session.removed_in(i))  # (the same contacts; the order is the order they were ticked in)
         ui.shot("r03_step3")
         return f"confirmed in {time.time() - t:.1f} s; removed {sp.session.removed_in(rid)}"
 

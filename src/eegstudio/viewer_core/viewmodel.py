@@ -27,7 +27,8 @@ from .source import NotAvailable, SignalSource
 from .viewport import SplitView, Viewport, classify_wheel
 from .timeline import Timeline
 
-MAX_SAMPLE_SPAN_S = 300.0
+MAX_SAMPLE_SPAN_S = 300.0  # the difference of two steps (made of the view's samples at once)
+MAX_PIECE_SPAN_S = 1800.0  # views made of pieces (display_window.py): a stage computed on demand, a display filter, a montage
 LANES = ["stim", "bad", "doctor", "model", "manual"]  # the label lanes above the traces; "bad": where any channel is masked; final events are the person's (manual) lane;
 #   "stim": the electrical stimulation, a lane of its own in the sEEG branch only (there "bad" is the bad stretches without it)
 LANE_OF = {"doctor": "doctor", "model": "model", "manual": "manual", "final": "manual"}
@@ -46,7 +47,6 @@ ICA_KINDS = ("ica", "ica_clean")
 MIN_ROW_PX = 18.0  # rows never get thinner than this: with more channels than fit, the rows scroll (plain wheel / scroll bar / PageUp-PageDown)
 MAX_THROUGH_MARKS = 60
 ROW_MARGIN = 1  # rows computed beyond the edge of the plot on each side
-MAX_WINDOWS = 6  # display windows kept (display_window.py): a few panes x layers
 IMPORTANT_MARKS = ("onset", "end", "start")
 GLYPHS = {"start": "▶", "onset": "▶", "end": "◀"}  # an arrow tells a start from an end even in black and white
 
@@ -542,40 +542,74 @@ class ViewModel:
         return lo, hi
 
     def _window_envelope(self, src: SignalSource, t0, t1, px, matrix, rows, jobs: list):
-        """(min, max) of the display rows ``rows`` from the source's display window (display_window.py): made once, at once when it is small (the old way), else
-        by the worker (``jobs``; None until it is there). Near an edge of the window the next one is asked for while this one is still drawn."""
+        """(min, max) of the display rows ``rows`` from the source's pieces (display_window.py). A piece that is missing is made at once when the view's missing pieces
+        are few samples of stored data (19 EEG channels: as before), else by the worker (``jobs``, nearest the view first, then the ones just around it); meanwhile its
+        span is drawn from a piece kept at another zoom or from the stage's stored envelope. None when nothing at all is there yet."""
         base = self.base_names(src)
-        idx = self._src_rows(src, base)
+        idx = list(self._src_rows(src, base))
         filt = self.filter
         spec = dw.spec_of(src, filt, matrix, base)
-        windows = self.__dict__.setdefault("_windows", {})
-        w = windows.get(spec)
-        per_px = (t1 - t0) * src.fs / max(px, 1)
-        ok = w is not None and w.src is src and w.covers(t0, t1, per_px)
-        if not ok or w.near_edge(t0, t1):
-            a, b, fm, block = dw.plan(src, t0, t1, px, filt.active)
-            tag = dw.plan_tag(spec, a, b, block)
-            if w is not None and w.src is src and w.tag == tag:  # (made from this very plan already: it is what there is; never ask for it again)
-                return w.envelope(t0, t1, px, rows)
+        store = self.__dict__.get("_store")
+        if store is None:
+            store = self.__dict__["_store"] = dw.Store()
+        block, length, view, around = dw.plan(src, t0, t1, px)
+        mcopy = None if matrix is None else matrix.copy()
+        dur = float(src.duration)
 
-            def make(src=src, idx=list(idx), filt=filt, matrix=None if matrix is None else matrix.copy(), a=a, b=b, fm=fm, block=block, spec=spec):
-                made = dw.build(src, idx, filt, matrix, a, b, fm, block, spec)
-                windows.pop(spec, None)
-                windows[spec] = made
-                while len(windows) > MAX_WINDOWS:  # (the oldest first: insertion order)
-                    windows.pop(next(iter(windows)), None)
+        def maker(k):
+            def make():
+                if store.get((spec, block, k)) is None:
+                    store.put(dw.build(src, idx, filt, mcopy, k, block, spec))
+            return make
 
-            if not ok and dw.size(idx, a, b, fm, src.fs) <= dw.SYNC_SAMPLES and src.ready(a - fm, b + fm, True):
-                make()
-                w, ok = windows[spec], True
-            else:
-                jobs.append((tag, make))
-        if not ok:
-            if w is not None and w.src is src:  # (meanwhile the part the last window has is drawn: the rest of the view stays empty, the pane says it is computing)
-                self._partial = True
-                return w.envelope(t0, t1, px, rows)
+        def mine(k):
+            got = store.get((spec, block, k))
+            return got if got is not None and got.src is src else None
+
+        have = {k: mine(k) for k in view}
+        missing = [k for k, v in have.items() if v is None]
+        if missing and getattr(src, "cheap", True):
+            fm = dw.FILTER_MARGIN_S if filt.active else 0.0
+            if len(idx) * sum(length + 2 * fm for _ in missing) * src.fs <= dw.SYNC_SAMPLES:
+                for k in missing:
+                    maker(k)()
+                    have[k] = mine(k)
+                missing = [k for k, v in have.items() if v is None]
+        pieces = [(v.a, v.b, (lambda a, b, n, v=v: v.envelope(a, b, n, rows))) for v in have.values() if v is not None]
+        uncovered = False
+        if missing:
+            others = store.of_spec(spec)
+            for k in missing:
+                a, b = dw.span_of(k, length, dur)
+                alt = self._other_pieces(others, block, a, b, src)
+                if alt:
+                    pieces += [(max(v.a, a), min(v.b, b), (lambda x, y, n, v=v: v.envelope(x, y, n, rows))) for v in alt]
+                elif src.stage_covers(a, b):
+                    pieces.append((a, b, (lambda x, y, n: src.stage_envelope(x, y, n, rows))))
+                else:
+                    uncovered = True
+                jobs.append(((spec, block, k), maker(k)))
+        for k in around:
+            if mine(k) is None:
+                jobs.append(((spec, block, k), maker(k)))
+        if not pieces:
             return None
-        return w.envelope(t0, t1, px, rows)
+        if uncovered:
+            self._partial = True
+        return dw.compose(t0, t1, px, len(rows), pieces)
+
+    @staticmethod
+    def _other_pieces(others: dict, block: int, a: float, b: float, src) -> list:
+        """Pieces kept at another zoom that together cover [a, b): the finest such zoom first (a coarser one is never wrong, only less sharp)."""
+        for blk in sorted(others):
+            if blk == block:
+                continue
+            length = dw.piece_len(blk)
+            ks = range(int(math.floor(a / length)), int(math.floor((b - 1e-9) / length)) + 1)
+            got = [others[blk].get(k) for k in ks]
+            if got and all(v is not None and v.src is src for v in got):
+                return got
+        return []
 
     def _apply_bad_display(self, lo, hi, rect_masks, px, px_per_uv_rows, display_rows):
         """``display_rows[m["row"]]``: the row of ``lo``/``hi`` that a mask's row (its place among the rows shown) is drawn in; -1: not drawn (off screen)."""
@@ -732,11 +766,12 @@ class ViewModel:
         want = must or self._needs_samples()
         if not want:
             return False, ""
-        if (t1 - t0) <= MAX_SAMPLE_SPAN_S:
+        limit = MAX_SAMPLE_SPAN_S if diff else MAX_PIECE_SPAN_S  # (the difference is made of the view's samples at once; the others in pieces)
+        if (t1 - t0) <= limit:
             return True, ""
         if must:
-            return False, f"放大到 {MAX_SAMPLE_SPAN_S / 60:.0f} 分钟以内才能显示此视图（当前 {(t1 - t0) / 60:.1f} 分钟）"
-        return False, f"显示滤波/导联组合只在 ≤{MAX_SAMPLE_SPAN_S / 60:.0f} 分钟的范围内可用；当前显示未滤波的原始包络"
+            return False, f"放大到 {limit / 60:.0f} 分钟以内才能显示此视图（当前 {(t1 - t0) / 60:.1f} 分钟）"
+        return False, f"显示滤波/导联组合只在 ≤{limit / 60:.0f} 分钟的范围内可用；当前显示未滤波的原始包络"
 
     def render(self, width: int, height: float) -> Packet:
         try:
@@ -787,7 +822,7 @@ class ViewModel:
                 masks = self._row_masks(self._mask_source(key0), names) if self.show_masks else []
                 rect_masks = self._mask_table(masks).rects([names[i] for i in vis], t0, t1, width) if masks else []
                 try:
-                    if use_samples:
+                    if use_samples and diff:  # (the difference of two steps: their samples of the view itself, prepared by the worker first)
                         a, b = self._margin_span(t0, t1)
                         pending = [s for s in srcs if not s.ready(a, b, True)]
                         for s in pending:

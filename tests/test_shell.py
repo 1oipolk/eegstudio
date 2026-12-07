@@ -231,8 +231,10 @@ def test_the_aligned_view_has_both_branches_of_one_recording_on_one_clock_and_is
     import numpy as np
     be.vm.jump_to(30.0, span=10.0)
     pk = be.vm.render(700, 500)
-    for key, t0, t1 in pk.needs:  # (a stage computed on demand: the viewer's worker prepares it, then draws)
+    for key, t0, t1 in pk.needs:  # (a stage computed on demand: the viewer's worker makes its pieces, then draws)
         be.vm.sources[key].prepare(t0, t1)
+    for _, fn in pk.jobs:
+        fn()
     pk = be.vm.render(700, 500)
     assert len(pk.panes) == 2 and pk.panes[0].rows[0] == "EEG·Fp1" and pk.panes[1].rows[0] == "sEEG·A'1-A'2" and len(pk.panes[0].rows) == 19 and len(pk.panes[1].rows) == 12  # (the sEEG pane: the main band's 12 bipolar pairs)
     for pane in pk.panes:

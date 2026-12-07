@@ -357,7 +357,42 @@ class TimelineSource(SignalSource):
             hi[out_k, j0:j1] = np.fmax(hi[out_k, j0:j1], h[:, : j1 - j0])
         return lo, hi
 
-    def window(self, t0, t1, rows=None):
+    @property
+    def cheap(self) -> bool:
+        """Every part reads stored data (nothing to compute): its pieces may be made in the frame when they are small."""
+        return all(getattr(s, "cheap", True) for _, s in self.parts if s is not None)
+
+    def exact(self, t0, t1, rows=None):
+        return self.window(t0, t1, rows, exact=True)
+
+    def stage_covers(self, t0, t1):
+        parts = list(self._overlap(t0, t1))
+        return bool(parts) and all(src.stage_covers(a, b) for _, src, a, b in parts)
+
+    def stage_envelope(self, t0, t1, px, rows=None):
+        """The parts' stored envelopes (``SignalSource.stage_envelope``) on the timeline; None when no part in view has one."""
+        lo = np.full((len(self.names) if rows is None else len(rows), px), np.nan, np.float32)
+        hi = np.full_like(lo, np.nan)
+        span, got = t1 - t0, False
+        for seg, src, a, b in self._overlap(t0, t1):
+            if not src.stage_covers(a, b):
+                continue
+            j0 = max(0, int(math.floor((seg.offset + a - t0) / span * px)))
+            j1 = min(px, max(j0 + 1, int(math.ceil((seg.offset + b - t0) / span * px))))
+            out_k, src_rows = self._part_rows(src, rows)
+            if j1 <= j0 or not src_rows:
+                continue
+            # (the columns of the whole view, not of the sliver: [t0 + j0 w, t0 + j1 w) in the part's own time)
+            w = span / px
+            env = src.stage_envelope(t0 + j0 * w - seg.offset, t0 + j1 * w - seg.offset, j1 - j0, src_rows)
+            if env is None:
+                continue
+            got = True
+            lo[out_k, j0:j1] = np.fmin(lo[out_k, j0:j1], env[0])
+            hi[out_k, j0:j1] = np.fmax(hi[out_k, j0:j1], env[1])
+        return (lo, hi) if got else None
+
+    def window(self, t0, t1, rows=None, exact=False):
         n = int(round((t1 - t0) * self.fs))
         if rows is not None:
             out = np.full((len(rows), n), np.nan, np.float32)
@@ -365,7 +400,7 @@ class TimelineSource(SignalSource):
                 out_k, src_rows = self._part_rows(src, rows)
                 if not src_rows:
                     continue
-                w = src.window(a, b, src_rows)
+                w = src.exact(a, b, src_rows) if exact else src.window(a, b, src_rows)
                 if src.fs != self.fs:
                     w = _resample(w, src.fs, self.fs)
                 i = int(round((seg.offset + a - t0) * self.fs))
@@ -375,7 +410,7 @@ class TimelineSource(SignalSource):
             return out
         out = np.full((len(self.names), n), np.nan, np.float32)
         for seg, src, a, b in self._overlap(t0, t1):
-            w = _take(src.window(a, b), self._rows[id(src)])
+            w = _take(src.exact(a, b) if exact else src.window(a, b), self._rows[id(src)])
             if src.fs != self.fs:
                 w = _resample(w, src.fs, self.fs)
             i = int(round((seg.offset + a - t0) * self.fs))  # >= 0: the part starts inside the asked span

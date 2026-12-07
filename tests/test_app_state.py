@@ -53,11 +53,11 @@ def test_the_assembled_viewer_renders_raw_vs_final_and_a_step_on_demand(state):
     vm.set_step(1, "S3")
     vm.jump_to(60.0, span=20.0)
     pk = vm.render(500, 380)
-    assert pk.panes[1].notice == "正在计算…" and [n[0] for n in pk.needs] == ["S3"]
-    key, a, b = pk.needs[0]
-    vm.sources[key].prepare(a, b)
+    assert pk.panes[1].notice == "正在计算…" and pk.needs == [] and {tag[0][1] for tag, _ in pk.jobs} == {"S3"}
+    for _, fn in pk.jobs:  # (the step's pieces: what the viewer's worker makes)
+        fn()
     pk = vm.render(500, 380)
-    assert pk.panes[1].notice == "" and len(pk.panes[1].layers) == 1 and pk.needs == []
+    assert pk.panes[1].notice == "" and len(pk.panes[1].layers) == 1 and pk.needs == [] and pk.jobs == []
     vm.set_mode("diff")
     vm.set_step(0, "S2")
     vm.set_step(1, "S3")
@@ -83,5 +83,6 @@ def test_working_state_follows_the_working_parameters_without_any_result(state, 
     wvm.jump_to(60.0, span=20.0)
     wvm.set_step(1, "S3")
     pk = wvm.render(500, 380)
-    wvm.sources["S3"].prepare(*[pk.needs[0][1], pk.needs[0][2]])
+    for _, fn in pk.jobs:
+        fn()
     assert wvm.render(500, 380).panes[1].notice == ""

@@ -104,8 +104,13 @@ def main(argv):
     sh, be, tl, seeg, sp = parts["shell"], parts["backend"], parts["timeline"], parts["seeg"], parts["seeg_prep"]
 
     def idle():
-        return (not be._scheduled and be._pool.activeThreadCount() == 0 and not be._pending and not tl.busy and not seeg.tfBusy
+        busy = be.busy() if hasattr(be, "busy") else (be._pool.activeThreadCount() > 0 or bool(be._pending))  # (the views' work: computations and pieces)
+        return (not be._scheduled and not busy and not tl.busy and not seeg.tfBusy
                 and not getattr(sp, "previewing", False) and not getattr(sp, "running", False))
+
+    def stages_done():
+        pool = getattr(getattr(sh, "binding", None), "_stage_pool", None)
+        return pool is None or pool.activeThreadCount() == 0
 
     def settle(limit=600.0):
         t0 = time.perf_counter()
@@ -134,25 +139,47 @@ def main(argv):
     if "viewer" in only:
         ui.click("pageView")
         settle()
+        t0 = time.perf_counter()
+        while not stages_done() and time.perf_counter() - t0 < 1800:  # (the final step's whole-record envelope, made in the background: not an interaction)
+            app.processEvents()
+            time.sleep(0.05)
+        record("switch", "final step's background envelope (all records)", [(time.perf_counter() - t0) * 1000])
+        settle()
         w = be._size()[0]
         stages = [s["key"] for s in be.steps if s["key"] not in be._locked]
         print(f"viewer: {len(be.vm.names)} rows, plot {be._size()}, stages {stages}, locked {be._locked}", flush=True)
         seg = next((sg for sg in be.vm.timeline.segments if getattr(sg, "rid", getattr(sg, "id", None)) == rid), be.vm.timeline.segments[0])
         mid = seg.offset + (seg.end - seg.offset) / 2
 
+        def until_complete(t0):
+            """ms from ``t0`` until the pane no longer says it is computing (the whole view is there; -1: it never said so)."""
+            app.processEvents()
+            if "正在计算" not in (be.panes[0].get("notice") or ""):
+                return -1.0
+            while "正在计算" in (be.panes[0].get("notice") or "") and time.perf_counter() - t0 < 600:
+                app.processEvents()
+                time.sleep(0.002)
+            return round((time.perf_counter() - t0) * 1000, 1)
+
         def frames(action, n):
-            ts, parts_ = [], dict(render=[], draw=[], qml=[], total=[])
+            """Per event: the time to idle (every frame drawn, every piece the frames asked for made, also those ahead of the view), the frame's own parts, and
+            whether the first frame after the event said it was computing (part of the view not there yet: what the person would see as blank)."""
+            ts, parts_, waiting = [], dict(render=[], draw=[], qml=[], total=[]), 0
             for i in range(n):
                 before = be.refreshes
                 t0 = time.perf_counter()
                 action(i)
+                app.processEvents()  # (the frame of this event)
+                first = dict(be.perf)
+                waiting += "正在计算" in ((be.panes[0].get("notice") or "") if be.panes else "")
                 settle()
                 ts.append((time.perf_counter() - t0) * 1000)  # (from the event to idle)
                 if be.refreshes > before:
                     for k in parts_:
-                        parts_[k].append(be.perf.get(k, 0.0))
+                        parts_[k].append(first.get(k, 0.0))
             ex = {f"{k}_med": round(statistics.median(v), 1) for k, v in parts_.items() if v}
             ex["rows"] = be.perf.get("rows")
+            ex["computing"] = f"{waiting}/{n}"
             return ts, ex
 
         for key in stages:
@@ -167,10 +194,11 @@ def main(argv):
                 else:
                     be.vm.jump_to(mid, span)
                     be.refresh()
+                shown = until_complete(t0)
                 settle()
                 first = (time.perf_counter() - t0) * 1000
                 label = "whole timeline" if whole else f"{span:g} s"
-                record("viewer", f"{key} {label}: first frame", [first], dict(notice=(be.panes[0].get("notice") or "")[:40]))
+                record("viewer", f"{key} {label}: first frame", [first], dict(computing_ms=shown, notice=(be.panes[0].get("notice") or "")[:40]))
                 ts, ex = frames(lambda i: be.drag(0, -w / 10.0, float(w)), 12)
                 record("viewer", f"{key} {label}: pan", ts, ex)
                 ts, ex = frames(lambda i: be.wheel(0, 120.0 if i % 2 else -120.0, 0.0, 0.0, 0.0, True, False, False, 0.5), 6)
@@ -184,9 +212,10 @@ def main(argv):
         for label in ("0.5–40 Hz", "1–70 Hz"):
             t0 = time.perf_counter()
             be.setFilterPreset(label)
+            shown = until_complete(t0)
             settle()
             first = (time.perf_counter() - t0) * 1000
-            record("viewer", f"S0 60 s display filter {label}: first frame", [first])
+            record("viewer", f"S0 60 s display filter {label}: first frame", [first], dict(computing_ms=shown))
             ts, ex = frames(lambda i: be.drag(0, -w / 10.0, float(w)), 12)
             record("viewer", f"S0 60 s display filter {label}: pan", ts, ex)
         be.setFilterPreset("无")

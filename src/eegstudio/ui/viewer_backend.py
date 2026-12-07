@@ -70,19 +70,68 @@ class _Prepare(QRunnable):
             self.signals.failed.emit(self.tag, f"{type(e).__name__}: {e}")
 
 
-class _Job(QRunnable):
-    """A display window made on the worker (viewer_core/display_window.py)."""
+class Pieces:
+    """The pieces of the views (viewer_core/display_window.py) that the frames want, made by a few worker threads, the most wanted first. Every frame replaces the
+    list (nearest the view first): a piece that no frame wants any more is not made; one being made is finished. ``done(tag)`` is called on the worker's thread."""
 
-    def __init__(self, fn, signals, tag=None):
+    def __init__(self, threads: int, done, failed):
+        import threading
+        self.pool = QThreadPool()
+        self.pool.setMaxThreadCount(threads)
+        self.threads, self.done, self.failed = threads, done, failed
+        self._lock = threading.Lock()
+        self._wanted: list = []
+        self._running: set = set()
+        self._runners = 0
+
+    def want(self, jobs: list) -> None:
+        with self._lock:
+            self._wanted = [(t, f) for t, f in jobs if t not in self._running]
+            start = min(self.threads - self._runners, len(self._wanted))
+            self._runners += max(start, 0)
+        for _ in range(max(start, 0)):
+            self.pool.start(_Runner(self))
+
+    def clear(self) -> None:
+        with self._lock:
+            self._wanted = []
+
+    def busy(self) -> bool:
+        with self._lock:
+            return bool(self._wanted or self._running)
+
+    def _next(self):
+        with self._lock:
+            if not self._wanted:
+                self._runners -= 1
+                return None
+            tag, fn = self._wanted.pop(0)
+            self._running.add(tag)
+            return tag, fn
+
+    def _finished(self, tag) -> None:
+        with self._lock:
+            self._running.discard(tag)
+
+
+class _Runner(QRunnable):
+    def __init__(self, pieces: Pieces):
         super().__init__()
-        self.fn, self.signals, self.tag = fn, signals, tag
+        self.pieces = pieces
 
     def run(self):
-        try:
-            self.fn()
-            self.signals.done.emit(self.tag)
-        except Exception as e:  # shown in the pane instead of failing silently
-            self.signals.failed.emit(self.tag, f"{type(e).__name__}: {e}")
+        while True:
+            got = self.pieces._next()
+            if got is None:
+                return
+            tag, fn = got
+            try:
+                fn()
+                self.pieces._finished(tag)
+                self.pieces.done(tag)
+            except Exception as e:  # shown in the pane instead of failing silently
+                self.pieces._finished(tag)
+                self.pieces.failed(tag, f"{type(e).__name__}: {e}")
 
 
 class ViewerBackend(QObject):
@@ -126,6 +175,10 @@ class ViewerBackend(QObject):
         self._signals = _Done()
         self._signals.done.connect(self._prepared)
         self._signals.failed.connect(self._prepare_failed)
+        self._piece_signals = _Done()  # (a piece is done: one frame for all that are done meanwhile)
+        self._piece_signals.done.connect(lambda tag: self.schedule())
+        self._piece_signals.failed.connect(self._prepare_failed)
+        self._pieces = Pieces(2, self._piece_signals.done.emit, self._piece_signals.failed.emit)
         self._errors: dict[str, str] = {}
         self.render_ms = 0.0
         self.perf: dict = {}
@@ -154,6 +207,7 @@ class ViewerBackend(QObject):
         self.on_overrides = on_overrides
         self._scope = "record"  # whoever shows a timeline says so after rebinding
         self._pending.clear()
+        self._pieces.clear()
         self._errors.clear()
         self._bad = self._bad_rows()
         self.badListChanged.emit()
@@ -889,10 +943,7 @@ class ViewerBackend(QObject):
             if tag not in self._pending:
                 self._pending.add(tag)
                 self._pool.start(_Prepare(self.vm.sources[key], a, b, self._signals, tag))
-        for tag, fn in pk.jobs:
-            if tag not in self._pending:
-                self._pending.add(tag)
-                self._pool.start(_Job(fn, self._signals, tag))
+        self._pieces.want(pk.jobs)  # (the pieces the views want now, nearest first; the ones no view wants any more are dropped)
         self.paneInfoChanged.emit()
         self.overviewChanged.emit()
         self.statusChanged.emit()
@@ -916,7 +967,11 @@ class ViewerBackend(QObject):
         self.refresh()
 
     def wait_idle(self, timeout_ms: int = 60000) -> bool:
-        return self._pool.waitForDone(timeout_ms)
+        return self._pool.waitForDone(timeout_ms) and self._pieces.pool.waitForDone(timeout_ms)
+
+    def busy(self) -> bool:
+        """Work the views asked for is still being done (a computation, a piece)."""
+        return bool(self._pending) or self._pool.activeThreadCount() > 0 or self._pieces.busy()
 
     # ------------------------------------------------------------------ input from QML
     @pyqtSlot(int, float, float, float, float, bool, bool, bool, float)

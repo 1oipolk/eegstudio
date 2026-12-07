@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+from PyQt6.QtCore import QObject, QRunnable, QThread, QThreadPool, pyqtSignal
 
 from ..labels.group import GroupLabels
 from ..seeg.labels import make_store
@@ -24,6 +25,37 @@ from ..seeg.working import build_working_state
 from ..viewer_core.timeline import Timeline
 
 PLACEHOLDER = "__none__"
+
+
+class _StageSignal(QObject):
+    done = pyqtSignal(str)
+
+
+class _PreviewStages(QRunnable):
+    """The final step's whole-record envelope of every record of the timeline that lacks one (the open record first), on a low-priority thread: made
+    (``seeg.stages.make_preview``), stored, and attached to the live source (mapped from its file), so long views of the final step are drawn at once and short ones
+    are never blank while their samples are made. A newer timeline, leaving the branch or a run stops it (``gen``)."""
+
+    def __init__(self, binding, gen: int, todo: list):
+        super().__init__()
+        self.binding, self.gen, self.todo = binding, gen, todo
+
+    def run(self):
+        from ..seeg.stages import load_preview, make_preview, preview_file
+        QThread.currentThread().setPriority(QThread.Priority.LowPriority)
+        stop = lambda: self.binding._stage_gen != self.gen  # noqa: E731
+        for group, rid, sig, part in self.todo:
+            if stop():
+                return
+            try:
+                make_preview(group, rid, sig, cancelled=stop)
+                got = load_preview(preview_file(group, rid, sig))
+                if got is None or stop():
+                    continue
+                part.attach_stage(got[0], got[1], sig)
+                self.binding._stage_signal.done.emit(rid)
+            except Exception:  # noqa: BLE001 - (cancelled, or a record that cannot be made: its pieces are still made on demand)
+                continue
 
 
 def make_placeholder(work_root: Path) -> SeegRecord:
@@ -52,6 +84,11 @@ class SeegBinding:
         self.compare: str | None = None  # the step to compare with the one before when the next timeline is shown
         self.bound: tuple | None = None
         self._connected = False
+        self._stage_gen = 0  # (a new timeline, leaving the branch, a run: the background envelopes of the old one stop)
+        self._stage_pool = QThreadPool()
+        self._stage_pool.setMaxThreadCount(1)
+        self._stage_signal = _StageSignal()
+        self._stage_signal.done.connect(lambda rid: self.viewer.schedule() if self.active else None)
 
     # ------------------------------------------------------------------ what is open
     def current(self):
@@ -166,6 +203,27 @@ class SeegBinding:
         if key and key in self.viewer.vm.sources:  # the step page asked to look at this step: against the one before it
             self.viewer.compareWithPrevious(key)
         self.apply_locks()
+        self.start_preview_stages()
+
+    def start_preview_stages(self) -> None:
+        """Make, in the background, the final step's whole-record envelope of the records of the timeline that lack one (the open record first)."""
+        self._stage_gen += 1
+        g = self.group
+        src = self.viewer.vm.sources.get("S5")
+        if g is None or src is None:
+            return
+        parts = [(seg.id, part) for seg, part in getattr(src, "parts", []) if part is not None and getattr(part, "preview", None) and getattr(part, "pyr", None) is None]
+        if not parts:
+            return
+        cur = self.current()[0].id
+        order = [seg.id for seg in self.viewer.vm.timeline.segments]
+        at = order.index(cur) if cur in order else 0
+        parts.sort(key=lambda x: (x[0] != cur, abs(order.index(x[0]) - at) if x[0] in order else 99))
+        todo = [(g, rid, part.preview["sig"], part) for rid, part in parts if rid in g.sessions]
+        self._stage_pool.start(_PreviewStages(self, self._stage_gen, todo))
+
+    def stop_preview_stages(self) -> None:
+        self._stage_gen += 1
 
     # ------------------------------------------------------------------ events of the sEEG backend
     def on_opened(self, rid: str) -> None:
@@ -183,6 +241,7 @@ class SeegBinding:
         """Before a run: the viewer lets go of the stored result (files that are mapped cannot be replaced on Windows) and shows the raw signal meanwhile."""
         if not self.active:
             return
+        self.stop_preview_stages()  # (the run needs the processor more)
         self.timeline.invalidate()
         rec, _ = self.current()
         ses = self.seeg.session
@@ -245,4 +304,5 @@ class SeegBinding:
 
     def deactivate(self) -> None:
         self.active = False
+        self.stop_preview_stages()
         self.timeline.invalidate()

@@ -76,3 +76,61 @@ def run_stage(group, rid: str, card: str, progress=None, cancelled=lambda: False
     tmp.write_text(json.dumps(t, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, d / "stages.json")
     return path
+
+
+# ---------------------------------------------------------------------------------------------- the final step's preview: its whole-record envelope, made in the background
+PREVIEW_KEY = "S7"  # the chain's key of the referenced main band (viewer stage S5 while there is no current result)
+PREVIEW_BLOCK = 64  # samples per block of the stored envelope (at the main band's rate: 0.128 s at 500 Hz); a view up to 200 s is drawn from samples (pieces)
+PREVIEW_VERSION = 1
+
+
+def preview_sig(group, rid: str, p=None, removed=None, intervals=None) -> str:
+    """What the final step's preview of a record is made of: the parameters of the whole chain, the contacts removed in this record, the stretches handled, the data."""
+    import hashlib
+    from . import marks as mk
+    ses = group.sessions[rid]
+    p = sc.to_params(group.cfg) if p is None else p
+    removed = group.removed_in(rid) if removed is None else removed
+    iv = ses.intervals() if intervals is None else intervals
+    blob = json.dumps([p.to_json(), sorted(removed), ses.record_identity(), mk.intervals_signature(iv), PREVIEW_KEY, PREVIEW_BLOCK, PREVIEW_VERSION], sort_keys=True)
+    return hashlib.sha1(blob.encode()).hexdigest()[:16]
+
+
+def preview_file(group, rid: str, sig: str) -> Path:
+    """One file per signature (a new set of parameters makes a new file: a file a viewer still maps is never replaced, Windows could not)."""
+    return _dir(group, rid) / f"{PREVIEW_KEY}_{sig}.npz"
+
+
+def load_preview(path: Path):
+    """(levels, samples) of a stored preview envelope (mapped, not read), or None."""
+    from ..viewer_core.source import npz_arrays
+    try:
+        z = npz_arrays(path)
+        return [(int(b), z[f"lo{i}"], z[f"hi{i}"]) for i, b in enumerate(z["blocks"])], int(z["samples"])
+    except (OSError, ValueError, KeyError, EOFError):
+        return None
+
+
+def make_preview(group, rid: str, sig: str, cancelled=lambda: False):
+    """Stream the record through the whole chain (as the run does) into the envelope; stored under its signature; the other signatures' files of this record are
+    removed when nobody maps them. Returns (levels, samples)."""
+    s = group.sessions[rid]
+    rec = s.record
+    p = sc.to_params(group.cfg)
+    removed = group.removed_in(rid)
+    rows = stage_rows(rec, p, removed, PREVIEW_KEY)
+    env = StreamingEnvelope(len(rows), block=PREVIEW_BLOCK)
+    for blk in blocks(rec, p, removed, s.intervals(), PREVIEW_KEY, 0, rec.samples, cancelled=cancelled):
+        env.feed(blk)
+    d = _dir(group, rid)
+    d.mkdir(parents=True, exist_ok=True)
+    path = preview_file(group, rid, sig)
+    save_stage(path, env, env.samples)
+    for old in d.glob(f"{PREVIEW_KEY}_*.npz"):
+        if old != path:
+            try:
+                old.unlink()
+            except OSError:  # (mapped by a viewer: removed next time)
+                pass
+    return env.levels(), env.samples
+

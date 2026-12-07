@@ -98,3 +98,38 @@ def test_the_working_state_has_a_stage_per_step_and_the_masks_of_the_steps(work)
     lo, hi = big.envelope(0.0, big.duration, 300)  # a long span: from the stored pyramid at once
     assert big.pyramid_for(0.0, big.duration) and np.isfinite(lo).any()
     assert ch.changes_raw("zero") and not ch.changes_raw("exclude") and sc.defaults()["stretch"]["handling"] == "exclude"
+
+
+def test_the_final_steps_preview_has_a_whole_record_envelope_made_once_for_what_it_is_made_of(work):  # noqa: F811
+    """The final step (⑤) before a run is computed on demand; its whole-record envelope is made in the background (``stages.make_preview``), stored under the
+    parameters, removed contacts, handled stretches and data it is made of, and attached: long views come from it at once, short ones fall back to it."""
+    from eegstudio.seeg.stages import PREVIEW_BLOCK, load_preview, make_preview, preview_file, preview_sig
+    g = SeegGroupSession(work, work / "records_seeg", "p1", "tester", jobs=1)
+    g.ensure_working()
+    src = build_working_state(g)["vm"].sources["S5"]
+    part = next(p for seg, p in src.parts if seg.id == "P1")
+    assert part.pyr is None and part.preview["rid"] == "P1"  # nothing stored yet
+    sig = part.preview["sig"]
+    assert sig == preview_sig(g, "P1")
+    levels, n = make_preview(g, "P1", sig)
+    assert levels[0][0] == PREVIEW_BLOCK and preview_file(g, "P1", sig).exists()
+    # it contains the final step's own samples: the stream of the whole chain (what the run makes)
+    p = sc.to_params(g.cfg)
+    s7 = np.concatenate(list(ch.blocks(g.sessions["P1"].record, p, set(g.removed_in("P1")), g.sessions["P1"].intervals(), "S7", 0, g.sessions["P1"].record.samples)), axis=1)
+    assert s7.shape[1] == n
+    m = s7.shape[1] // PREVIEW_BLOCK
+    r = s7[:, :m * PREVIEW_BLOCK].reshape(s7.shape[0], m, PREVIEW_BLOCK)
+    np.testing.assert_allclose(levels[0][1][:, :m], r.min(axis=2), atol=1e-4)
+    np.testing.assert_allclose(levels[0][2][:, :m], r.max(axis=2), atol=1e-4)
+    # stored: the next state has it attached (mapped); long views are drawn from it, nothing to compute
+    again = next(p for seg, p in build_working_state(g)["vm"].sources["S5"].parts if seg.id == "P1")
+    assert again.pyr is not None and again.stage_tag == sig and again.pyramid_for(0.0, 300.0) and not again.pyramid_for(0.0, 100.0)
+    # anything it is made of changes the signature: the stored one is not used
+    g.set_value("filter.lowpass_hz", 100)
+    assert preview_sig(g, "P1") != sig
+    fresh = next(p for seg, p in build_working_state(g)["vm"].sources["S5"].parts if seg.id == "P1")
+    assert fresh.pyr is None and load_preview(preview_file(g, "P1", preview_sig(g, "P1"))) is None
+    g.set_value("filter.lowpass_hz", 120)
+    g.toggle_candidate("A'3")
+    g.confirm_step("s_assess", "tester")
+    assert preview_sig(g, "P1") != sig  # (a contact removed)

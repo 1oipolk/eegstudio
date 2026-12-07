@@ -1,21 +1,28 @@
-"""The real samples behind a short view, made once and kept: the display window.
+"""The real samples behind a view, made in pieces and kept: what the viewer draws when it needs samples (a stage computed on demand, a display filter, a montage).
 
-A view that needs real samples (a stage computed on demand, a display filter, a montage) used to rebuild them at every frame on the GUI thread: read the window with
-its filter margin, filter it, apply the montage, build a min/max pyramid of it, then pick the columns. With 198 contacts at 2000 Hz that was 0.3-1.5 s per frame.
-Now the processed samples of a wider window (the view and up to ``MARGIN_MAX_S`` on each side, so panning stays inside it) are made ONCE, on the viewer's worker when they
-are many, and kept as a min/max pyramid; a frame only picks its columns.
+The view is cut on a fixed grid of the source's time into pieces of ``piece_len`` seconds (60 s; 20 s when zoomed in close to the samples). A piece is the processed
+samples of its span (the display filter row by row with ``FILTER_MARGIN_S`` of real context on each side, the montage on all rows) kept as a min/max pyramid; a frame
+only picks its columns from the pieces it overlaps. Panning makes only the piece that comes into view (and the ones just ahead of it, made before they are needed);
+nothing is made twice while it is kept (``Store``, a memory budget, the least recently used piece goes first).
+
+While a piece is being made the view does not go blank: the same span from a piece kept at another zoom, or the stage's stored whole-record envelope
+(``SignalSource.stage_envelope``), is drawn in its place (coarser, never wrong). Only when nothing at all is there does the pane say it is computing.
 
 What stays the same (tests/test_display_window.py):
-* every row is processed as before (the filter row by row, the montage on all rows), with ``FILTER_MARGIN_S`` of real context for the zero-phase filter at least: the old
-  ``min(10 s, view length)`` gave a 2 s view 2 s, and the 0.5 Hz high-pass was then off by up to ~9 uV near the view (the test measures it); the window always has 10 s;
-* the columns come from a min/max pyramid, so each column CONTAINS the exact min/max of its samples and reaches at most one block (at most half a column) beyond them,
-  the guarantee of every envelope the viewer draws. Zoomed in to the samples (few samples per column) the window keeps every sample and joins them by lines as before.
-* the window is made from the source itself: a different source object (another record, a new run) never shares a window (``spec`` holds the source).
+* every row is processed as before, with ``FILTER_MARGIN_S`` (10 s) of real context for the zero-phase filter (the old ``min(10 s, view length)`` gave a 2 s view 2 s,
+  and the 0.5 Hz high-pass was then off by up to ~9 uV; a test measures it);
+* the columns are the view's own (one grid over all pieces): a column that two pieces share takes the min / max of both. Each column CONTAINS the exact min/max of its
+  samples and reaches at most one block (at most half a column) beyond them, the guarantee of every envelope the viewer draws; zoomed in to the samples a piece keeps
+  every sample and they are joined by lines;
+* a piece belongs to its source object: another record or a new run never shares one (``spec`` holds the source; the piece keeps it alive).
 """
 from __future__ import annotations
 
 import hashlib
+import math
 import os
+import threading
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
@@ -23,104 +30,142 @@ import numpy as np
 
 from .envelope import MinMaxPyramid
 
-MARGIN_MAX_S = 60.0  # the window reaches this far beyond the view on each side (at most one view length): panning inside it costs nothing
-SYNC_SAMPLES = 6_000_000  # rows x samples up to which a window is made at once in the frame (19 EEG channels; the old way, but kept); more goes to the worker
+MARGIN_MAX_S = 60.0  # pieces are made ahead of the view up to this far (at most one view length) on each side: panning finds them made
+SYNC_SAMPLES = 6_000_000  # rows x samples up to which the missing pieces of a view of stored data are made at once in the frame (19 EEG channels: as before); more: the worker
 ROW_CHUNK = 16  # rows filtered at a time (the filter works in float64: a chunk keeps the memory small; rows are independent, so the result is the same)
-THREADS = max(1, min(4, (os.cpu_count() or 2) // 2))  # chunks filtered at once
-FILTER_MARGIN_S = 10.0  # real signal loaded before and after for the zero-phase filter (as ``ViewModel._margin_span``)
+THREADS = max(1, min(4, (os.cpu_count() or 2) // 2))  # row chunks filtered at once
+FILTER_MARGIN_S = 10.0  # real signal loaded before and after a piece for the zero-phase display filter
+BUDGET_BYTES = 768 << 20  # the pieces kept (all panes and stages together)
 
 
 def spec_of(src, filt, matrix, names) -> tuple:
-    """What a window depends on: the source (the object itself), the display filter, the montage, the rows."""
+    """What a piece depends on: the source (the object itself), the display filter, the montage, the rows."""
     mkey = None if matrix is None else (matrix.shape, hashlib.sha1(np.ascontiguousarray(matrix, np.float32).tobytes()).hexdigest())
     return (id(src), src.key, filt, mkey, tuple(names))
 
 
 def first_block(per_px: float) -> int:
-    """The finest level kept: fine enough to zoom in four times without making the window again; 1 (every sample) when the view is close to the samples."""
+    """The finest level kept: fine enough to zoom in four times without making the pieces again; 1 (every sample) when the view is close to the samples."""
     fb = 1
     while fb * 4 <= per_px / 8:
         fb *= 4
     return fb
 
 
+def piece_len(block: int) -> float:
+    """Seconds per piece: 60 s; 20 s when every sample is kept (a piece of 198 contacts at 2000 Hz is then 32 MB)."""
+    return 60.0 if block >= 16 else 20.0
+
+
 @dataclass
-class DisplayWindow:
-    src: object  # (kept: the id in ``spec`` cannot be reused while the window lives)
+class Piece:
+    src: object  # (kept: the id in ``spec`` cannot be reused while the piece lives)
     spec: tuple
-    t0: float  # time of the window's first sample (source time)
-    t1: float
-    lo_lim: float  # the window's bounds were clamped here (the source's start / end): no need to reach beyond
-    hi_lim: float
-    block: int  # the finest level kept
+    block: int
+    k: int
+    a: float  # the piece's span on the grid
+    b: float
+    t0: float  # time of its first sample
     pyr: MinMaxPyramid
-    tag: tuple = ()  # the plan it was made from (``plan_tag``)
-
-    def covers(self, t0: float, t1: float, per_px: float) -> bool:
-        a, b = max(t0, self.lo_lim), min(t1, self.hi_lim)
-        tol = 1.0 / self.pyr.fs + 1e-9  # (the window starts and ends on samples: within one sample of what was asked)
-        return self.t0 <= a + tol and self.t1 >= b - tol and (self.block == 1 or self.block <= per_px / 2)
-
-    def near_edge(self, t0: float, t1: float) -> bool:
-        """The view came within a third of the margin of an edge that is not the source's own: time to make the next window (while this one is still drawn)."""
-        span = t1 - t0
-        room = min(span, MARGIN_MAX_S) / 3
-        return (t0 - self.t0 < room and self.t0 > self.lo_lim + 1e-9) or (self.t1 - t1 < room and self.t1 < self.hi_lim - 1e-9)
+    nbytes: int
 
     def envelope(self, t0: float, t1: float, px: int, rows=None):
         return self.pyr.window(t0 - self.t0, t1 - self.t0, px, rows)
 
 
-def plan(src, t0: float, t1: float, px: int, filter_active: bool) -> tuple[float, float, float, int]:
-    """(window start, window end, filter margin, finest block) for a view [t0, t1) drawn in ``px`` columns."""
-    span = t1 - t0
-    fm = FILTER_MARGIN_S if filter_active else 0.0  # (always the full margin: the old ``min(10 s, view)`` left a 2 s view 2 s of context, too little for a 0.5 Hz high-pass)
-    margin = min(span, MARGIN_MAX_S)
-    cap = getattr(src, "max_window_s", None)
-    if cap is not None:  # a stage computed on demand refuses longer windows: the margin gives way, never the view
-        margin = max(0.0, min(margin, (cap - span - 2 * fm) / 2))
-    lo, hi = 0.0, float(src.duration)
-    a, b = max(lo, min(t0, hi) - margin), min(hi, max(t1, lo) + margin)
-    if b <= a:
-        a, b = max(lo, t0), min(hi, t1)
-    return a, b, fm, first_block(span * src.fs / max(px, 1))
+class Store:
+    """The pieces kept, least recently used first out when over ``budget`` bytes. Any thread (one lock)."""
+
+    def __init__(self, budget: int = BUDGET_BYTES):
+        self.budget, self.used = budget, 0
+        self._d: OrderedDict = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key):
+        with self._lock:
+            p = self._d.get(key)
+            if p is not None:
+                self._d.move_to_end(key)
+            return p
+
+    def put(self, p: Piece) -> None:
+        key = (p.spec, p.block, p.k)
+        with self._lock:
+            old = self._d.pop(key, None)
+            if old is not None:
+                self.used -= old.nbytes
+            self._d[key] = p
+            self.used += p.nbytes
+            while self.used > self.budget and len(self._d) > 1:
+                _, gone = self._d.popitem(last=False)
+                self.used -= gone.nbytes
+
+    def of_spec(self, spec) -> dict:
+        """{block: {k: piece}} of one spec (a snapshot)."""
+        out: dict = {}
+        with self._lock:
+            for (sp, blk, k), p in self._d.items():
+                if sp == spec:
+                    out.setdefault(blk, {})[k] = p
+        return out
+
+    def __len__(self):
+        return len(self._d)
 
 
-def samples_of(src, idx, filt, matrix, a: float, b: float, fm: float, rows=None) -> np.ndarray:
-    """Rows ``rows`` of ``idx`` (or all) of [a - fm, b + fm), filtered, re-montaged, cropped to [a, b): exactly what the view model's samples were, for a longer span."""
+def span_of(k: int, length: float, duration: float) -> tuple[float, float]:
+    return k * length, min((k + 1) * length, duration)
+
+
+def samples_of(src, idx, filt, matrix, a: float, b: float, fm: float, rows=None, extra: int = 0) -> np.ndarray:
+    """Rows ``rows`` of ``idx`` (or all) of [a - fm, b + fm) made afresh (``SignalSource.exact``), filtered, re-montaged, cropped to [a, b) and ``extra`` samples
+    after it."""
     sel = list(idx) if rows is None else [idx[i] for i in rows]
-    x = src.window(a - fm, b + fm, sel) if matrix is None else src.window(a - fm, b + fm)[list(idx)]
+    tail = fm + extra / src.fs
+    x = src.exact(a - fm, b + tail, sel) if matrix is None else src.exact(a - fm, b + tail)[list(idx)]
     if filt.active:
         x = filt.apply(x, src.fs)
     if matrix is not None:
         from .display import apply_montage
         x = apply_montage(x, matrix)
     i0 = int(round(fm * src.fs))
-    return x[:, i0:i0 + int(round((b - a) * src.fs))]
+    return x[:, i0:i0 + int(round((b - a) * src.fs)) + extra]
 
 
-def build(src, idx, filt, matrix, a: float, b: float, fm: float, block: int, spec: tuple) -> DisplayWindow:
-    """Make the window (any thread: it touches nothing but the source)."""
-    start = (a - fm) + int(round(fm * src.fs)) / src.fs  # the time of the first sample kept (``window`` starts at its first argument)
+def build(src, idx, filt, matrix, k: int, block: int, spec: tuple) -> Piece:
+    """Make one piece (any thread: it touches nothing but the source's ``exact``)."""
+    length = piece_len(block)
+    a, b = span_of(k, length, float(src.duration))
+    fm = FILTER_MARGIN_S if filt.active else 0.0
+    start = (a - fm) + int(round(fm * src.fs)) / src.fs  # the time of the first sample kept (``exact`` starts at its first argument)
+    extra = 1 if b < float(src.duration) - 1e-9 else 0  # one sample of the next piece: the line from a piece's last sample to the next one's first is the piece's own
     if block == 1 or matrix is not None or len(idx) == 0:
-        x = samples_of(src, idx, filt, matrix, a, b, fm)
+        x = samples_of(src, idx, filt, matrix, a, b, fm, extra=extra)
         if block == 1 or x.shape[0] == 0:
-            pyr = MinMaxPyramid(x, src.fs)
+            pyr = MinMaxPyramid(np.ascontiguousarray(x), src.fs)
+            nbytes = int(x.nbytes * 5 // 3)
         else:
             pyr = _coarse([MinMaxPyramid(x, src.fs, first_block=block).levels_state()], x.shape, src.fs, block)
+            nbytes = _levels_bytes(pyr)
     else:  # rows a chunk at a time (the processed samples of all rows are never held at once), a few chunks at once: the filter lets go of the interpreter
         def chunk(r0):
-            x = samples_of(src, idx, filt, None, a, b, fm, list(range(r0, min(len(idx), r0 + ROW_CHUNK))))
+            x = samples_of(src, idx, filt, None, a, b, fm, list(range(r0, min(len(idx), r0 + ROW_CHUNK))), extra=extra)
             return x.shape[1], MinMaxPyramid(x, src.fs, first_block=block).levels_state()
 
         starts = list(range(0, len(idx), ROW_CHUNK))
-        if filt.active and len(starts) > 1 and getattr(src, "uses_pyramid", True) and src.ready(a - fm, b + fm, True):
+        if filt.active and len(starts) > 1 and getattr(src, "cheap", True):
             with ThreadPoolExecutor(max_workers=THREADS) as ex:  # (rows are independent: the same numbers as one after the other)
                 got = list(ex.map(chunk, starts))
-        else:  # (a stage computed on demand computes all its rows at the first call anyway)
-            got = [chunk(r0) for r0 in starts]
+        else:  # (a stage computed on demand computes all its rows at once anyway: one call)
+            x = samples_of(src, idx, filt, None, a, b, fm, extra=extra)
+            got = [(x.shape[1], MinMaxPyramid(x, src.fs, first_block=block).levels_state())]
         pyr = _coarse([g[1] for g in got], (len(idx), got[0][0]), src.fs, block)
-    return DisplayWindow(src, spec, start, start + pyr.samples / src.fs, 0.0, float(src.duration), block, pyr, plan_tag(spec, a, b, block))
+        nbytes = _levels_bytes(pyr)
+    return Piece(src, spec, block, k, a, b, start, pyr, nbytes)
+
+
+def _levels_bytes(pyr: MinMaxPyramid) -> int:
+    return int(sum(lo.nbytes + hi.nbytes for _, lo, hi in pyr.levels[1:]))
 
 
 def _coarse(parts: list, shape: tuple, fs: float, block: int) -> MinMaxPyramid:
@@ -132,11 +177,40 @@ def _coarse(parts: list, shape: tuple, fs: float, block: int) -> MinMaxPyramid:
     return pyr
 
 
-def plan_tag(spec: tuple, a: float, b: float, block: int) -> tuple:
-    return (spec, round(a, 3), round(b, 3), block)
+def compose(t0: float, t1: float, px: int, n_rows: int, pieces) -> tuple[np.ndarray, np.ndarray]:
+    """The view's columns from pieces ``(a, b, envelope)`` that cover [a, b) each: every piece fills the view's own columns that meet its span (asked on the view's grid, so
+    a column two pieces share takes both pieces' samples: min of the mins, max of the maxes)."""
+    lo = np.full((n_rows, px), np.nan, np.float32)
+    hi = np.full((n_rows, px), np.nan, np.float32)
+    w = (t1 - t0) / px
+    for a, b, env in pieces:
+        j0 = max(0, int(math.floor((a - t0) / w + 1e-9)))
+        j1 = min(px, int(math.ceil((b - t0) / w - 1e-9)))
+        if j1 <= j0:
+            continue
+        got = env(t0 + j0 * w, t0 + j1 * w, j1 - j0)
+        if got is None:
+            continue
+        lo[:, j0:j1] = np.fmin(lo[:, j0:j1], got[0])
+        hi[:, j0:j1] = np.fmax(hi[:, j0:j1], got[1])
+    return lo, hi
 
 
-def size(idx, a: float, b: float, fm: float, fs: float) -> float:
-    return len(idx) * (b - a + 2 * fm) * fs
-
-
+def plan(src, t0: float, t1: float, px: int) -> tuple[int, float, list[int], list[int]]:
+    """(block, piece length, the pieces of the view, the pieces just around it nearest first) for [t0, t1) in ``px`` columns."""
+    span = t1 - t0
+    block = first_block(span * src.fs / max(px, 1))
+    length = piece_len(block)
+    dur = float(src.duration)
+    last = max(0, int(math.ceil(dur / length)) - 1)
+    v0, v1 = max(t0, 0.0), min(t1, dur)
+    if v1 <= v0:
+        return block, length, [], []
+    k0, k1 = int(math.floor(v0 / length)), min(last, int(math.floor((v1 - 1e-9) / length)))
+    view = list(range(k0, k1 + 1))
+    centre = (v0 + v1) / 2
+    view.sort(key=lambda k: abs((k + 0.5) * length - centre))
+    m = min(span, MARGIN_MAX_S)
+    a0, a1 = max(0, int(math.floor((v0 - m) / length))), min(last, int(math.floor((v1 + m - 1e-9) / length)))
+    around = sorted((k for k in range(a0, a1 + 1) if k < k0 or k > k1), key=lambda k: abs((k + 0.5) * length - centre))
+    return block, length, view, around
