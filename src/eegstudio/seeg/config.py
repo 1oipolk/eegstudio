@@ -1,11 +1,14 @@
 """The sEEG branch's parameter table (Qt-free): one table per patient, in sections that follow the steps of the page (``seeg/cards.py``), and its translation to the
 processing chain's ``ProcessParams`` (``seeg/process.py``) and back (an older record's ``params.json`` becomes the patient's table the first time).
 
-Sections: ``quality`` (① assessment over the timeline), ``contacts`` (① contacts removed for the whole timeline: ``remove`` is what the person ticked), ``stim``
-(the windows' margins in ①, the reach and handling in ②), ``stretch`` (② short bad stretches), ``filter`` (③ high-pass + notch, ④ low-pass + decimation),
-``reference`` (⑤), ``hfo`` (⑥), ``audit`` (⑦). The defaults are the values the branch used so far
-(0.5-120 Hz, 500 Hz out, bipolar, causal IIR), so a record processed before keeps its result; the one new default is the handling of short bad stretches ("exclude": marked
-and out of the reference, the signal kept).
+Sections (the five steps since 2026-12-07): ``correlation`` (① the neighbour correlation and the negative gain), ``quality`` (② the bad stretches: saturation / flat,
+short bursts, several features out together), ``stim`` (② the stimulation: windows, reach, handling), ``stretch`` (② the short bad stretches' handling),
+``contacts`` (the contacts removed for the whole timeline: ``remove_corr`` ticked in ①, ``remove_bad`` in ②; the thresholds of ②'s suggestions; the records'
+exceptions), ``filter`` and ``hfo`` (③ every filter: main band and HFO band, each with its decimation), ``reference`` (④), ``audit`` (⑤).
+
+The handling of a marked stretch is one of three (2026-12-07): ``exclude`` 掩码 (the default: the signal kept, out of the average reference, masked), ``zero`` 置零,
+``neighbours`` 插值 (from the shaft's neighbours); every one keeps the mask. Older tables are brought to these by ``migrate`` (keep -> exclude, hold -> zero, linear
+-> neighbours; the old list of removed contacts is step ②'s).
 """
 from __future__ import annotations
 
@@ -16,21 +19,43 @@ from .montage import MontageSpec
 from .process import HFO_PRESETS, PRESETS, ProcessParams
 
 DEFAULTS: dict = {
-    "stim": dict(margin_before_s=marks.STIM_MARGIN[0], margin_after_s=marks.STIM_MARGIN[1], open_s=marks.STIM_OPEN, scope="marked", handling="keep"),
+    "correlation": dict(z_limit=6.0, share_max=0.5, neg_min_segments=20, neg_share=0.8, auto=False),
+    "stim": dict(margin_before_s=marks.STIM_MARGIN[0], margin_after_s=marks.STIM_MARGIN[1], open_s=marks.STIM_OPEN, scope="marked", handling="exclude"),
     "quality": dict(z_limit=6.0, min_soft=2, nbcorr_alone=True, fine_s=1.0, jump_z=8.0, rail_count=marks.RAIL_COUNT, rail_gap_s=marks.RAIL_GAP_S,
                     rail_min_samples=marks.RAIL_MIN_SAMPLES, flat_min_s=marks.FLAT_MIN_S),
-    "contacts": dict(bad_share_max=0.5, hard_share_max=0.05, remove=[], exceptions={}),  # remove: ticked by the person (suggestions are never ticked for them)
+    # remove_corr / remove_bad: ticked by the person in ① / ② (or by the threshold when its switch is on: auto_bad, correlation.auto)
+    "contacts": dict(bad_share_max=0.5, hard_share_max=0.05, auto_bad=False, remove_corr=[], remove_bad=[], exceptions={}),
     "stretch": dict(handling="exclude", ref_pad_s=0.5, merge_gap_s=1.0),
     "filter": dict(highpass_enabled=True, highpass_hz=0.5, notch_enabled=False, notch_hz=50, notch_harmonics=False, main_filter="iir", lowpass_hz=120.0, out_fs=500),
     "reference": dict(kind="bipolar", scope="shaft", pairs=None, groups=None),
     "hfo": dict(enabled=False, preset="ripple", lo=80.0, hi=240.0, out_fs=1000, filter="fir_causal"),
     "audit": dict(enabled=False, z_limit=12.0),
 }
-OLD_DEFAULT_STRETCH = "keep"  # what short bad stretches were given before the table existed (an older record keeps it, so its result does not change)
+HANDLINGS = ("exclude", "zero", "neighbours")  # 掩码 / 置零 / 插值: the three a stretch can be given (each keeps the mask)
+HANDLING_MIGRATION = {"keep": "exclude", "hold": "zero", "linear": "neighbours", "bridge": "neighbours"}
 
 
 def defaults() -> dict:
     return copy.deepcopy(DEFAULTS)
+
+
+def migrate(cfg: dict, raw: dict | None = None) -> bool:
+    """Bring an older table to the five steps (in place): the handlings to the three of 2026-12-07, the old single list of removed contacts to step ②'s. True when
+    something changed (the caller saves it; a result made with the old handling becomes stale, as its key says)."""
+    changed = False
+    for sec in ("stim", "stretch"):
+        h = cfg[sec].get("handling")
+        if h in HANDLING_MIGRATION:
+            cfg[sec]["handling"] = HANDLING_MIGRATION[h]
+            changed = True
+    old = (raw or {}).get("contacts", {}) if isinstance((raw or {}).get("contacts"), dict) else {}
+    if "remove" in old and "remove_bad" not in old:
+        cfg["contacts"]["remove_bad"] = list(dict.fromkeys(old["remove"]))
+        changed = True
+    if "remove" in cfg["contacts"]:
+        cfg["contacts"].pop("remove")
+        changed = True
+    return changed
 
 
 def to_params(cfg: dict) -> ProcessParams:
@@ -45,8 +70,8 @@ def to_params(cfg: dict) -> ProcessParams:
 
 
 def from_params(p: ProcessParams, base: dict | None = None) -> dict:
-    """A table with these chain parameters (the other sections from ``base`` or the defaults). Used for an older record's ``params.json``: its short-stretch handling is
-    kept as it was (``keep`` = "mark only"), so its result stays what it was."""
+    """A table with these chain parameters (the other sections from ``base`` or the defaults). Used for an older record's ``params.json`` the first time a patient's
+    table is made (its handlings are then brought to the three of today by ``migrate``)."""
     cfg = copy.deepcopy(base) if base is not None else defaults()
     f, r, h = cfg["filter"], cfg["reference"], cfg["hfo"]
     f["highpass_enabled"] = p.highpass_hz is not None
@@ -62,6 +87,7 @@ def from_params(p: ProcessParams, base: dict | None = None) -> dict:
         h["lo"], h["hi"] = float(p.hfo_band[0]), float(p.hfo_band[1])
     cfg["stim"].update(handling=p.stim_handling, scope=p.stim_scope)
     cfg["stretch"]["handling"] = p.bad_handling
+    migrate(cfg)
     return cfg
 
 

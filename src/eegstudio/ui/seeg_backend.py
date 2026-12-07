@@ -802,7 +802,7 @@ class SeegBackend(QObject):
         else:
             rh = {"6": 6, "12": 12}.get(o["rows"]) or max(2, min(12, int(o["h"]) // max(len(names), 1)))
         img, lay = ov.render(parts, names, shaft_of, mode=o["mode"], band=o["band"], width=int(o["w"]), row_h=rh, marks=marks, shares=shares,
-                             suggested=g.suggested(), ticked=g.proposed_removed(), removed=removed, overlay=o["overlay"])
+                             suggested=list(dict.fromkeys(g.suggested("corr") + g.suggested("bad"))), ticked=g.proposed_removed(), removed=removed, overlay=o["overlay"])
         first: dict[str, int] = {}
         for r in lay["rows"]:
             first.setdefault(r["shaft"], r["y0"])

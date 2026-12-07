@@ -4,11 +4,14 @@ like the EEG branch's ``GroupSession``.
 One patient, all of its recordings that use the sEEG branch, ONE parameter table (``seeg/config.py``), the steps of ``seeg/cards.py``. Stored in
 ``<work>/seeg/_patients/<patient key>/``::
 
-    config.json            the table (the first time: from the first record's params.json, so a record processed before keeps its result)
-    steps.json             the confirmations of the steps (who, when, and the signature they hold for)
-    assessment.json        step ①: every record's bad stretches and the contacts' bad-time shares over the timeline (with its key)
-    contacts_decision.json step ① in force: the contacts removed for the timeline and in each record (written when the person confirms the step)
-    contacts_trail.jsonl   every confirmation of step ① (append-only)
+    config.json                 the table (the first time: from the first record's params.json)
+    steps.json                  the confirmations of the steps (who, when, and the signature they hold for)
+    corr_assessment.json        step ①: every record's neighbour correlation and negative gain, and the contacts' shares over the timeline (with its key)
+    assessment.json             step ②: every record's bad stretches and the contacts' bad-time shares over the timeline (with its key)
+    contacts_decision_corr.json step ① in force: the contacts removed for the timeline and in each record (written when the person confirms the step)
+    contacts_decision.json      step ② in force: the same for step ② (a table of the seven-step page had its one list here)
+    contacts_trail.jsonl        every confirmation of step ① or ② (append-only, with the step)
+    auto.json                   the suggestions ticked by the threshold (when its switch is on), per step, and the assessment they came from
 
 Each record keeps its own folder (``<work>/seeg/<id>``: aids, the person's decisions on stretches, the result), and its ``params.json`` / ``decisions.json`` are written
 from here, so the record's own session, the export and the command line see the same thing.
@@ -34,8 +37,10 @@ from .quality import Quality
 from .record import SeegRecord, list_records
 from .session import SeegSession
 
-ASSESS_CARDS = ("s_assess", "s_stretch", "s_hp", "s_lp", "s_ref", "s_hfo", "s_audit")  # the steps that need the assessment
-AFTER_CONTACTS = ("s_stretch", "s_hp", "s_lp", "s_ref", "s_hfo", "s_audit")  # the steps that depend on the confirmed removals (and on the person's decisions on stretches)
+ASSESS_CARDS = ("s_corr", "s_bad", "s_filter", "s_ref", "s_audit")  # the steps that need the assessments
+STEPS_OF = {"corr": "s_corr", "bad": "s_bad"}  # the two steps that remove contacts
+DECISION_FILE = {"corr": "contacts_decision_corr.json", "bad": "contacts_decision.json"}
+LIST_KEY = {"corr": "remove_corr", "bad": "remove_bad"}
 
 
 class Cancelled(Exception):
@@ -104,15 +109,19 @@ class SeegGroupSession:
             raw = _read(p, None) or {}
             self.cfg = SEEG.complete(raw)
             old = raw.get("contacts", {}) if isinstance(raw.get("contacts"), dict) else {}
-            if "remove" not in old and ("keep" in old or "extra" in old):  # (a table of the 9-step page: candidates were ticked unless unticked; now the person ticks)
+            changed = sc.migrate(self.cfg, raw)  # (the seven-step table: the handlings, the one list of removals is step ②'s)
+            if "remove" not in old and "remove_bad" not in old and ("keep" in old or "extra" in old):  # (a table of the 9-step page: candidates were ticked unless unticked)
                 d = _read(self.dir / "contacts_decision.json", None)
-                self.cfg["contacts"]["remove"] = list(d["removed"]) if d else list(old.get("extra", []))
+                self.cfg["contacts"]["remove_bad"] = list(d["removed"]) if d else list(old.get("extra", []))
+                changed = True
+            if changed:
                 self._save_cfg()
         else:  # the first time: the first record's parameters (processed before: its result stays fresh), else the defaults
             first = next((s for s in self.sessions.values() if (s.dir / "params.json").exists()), None)
             self.cfg = sc.from_params(first.params) if first is not None else sc.defaults()
             self._save_cfg()
         self._assessment = None
+        self._corr = None
         self._wire()
 
     # ------------------------------------------------------------------ the table, written through to every record
@@ -153,6 +162,12 @@ class SeegGroupSession:
             return str(e)
         self.cfg = new
         self._changed_table()
+        if key in ("correlation.auto", "contacts.auto_bad") and value:  # (switched on: the suggestions there are now ticked at once)
+            which = "corr" if key == "correlation.auto" else "bad"
+            st = _read(self.dir / "auto.json", {})
+            st.pop(which, None)
+            _write(self.dir / "auto.json", st)
+            self._auto_apply(which)
         return ""
 
     def set_switch(self, card: str, on: bool) -> None:
@@ -207,24 +222,26 @@ class SeegGroupSession:
 
     def issues(self) -> list[Issue]:
         if not self.records:
-            return [Issue("error", "s_assess", "这个病人没有在用 sEEG 支线的记录")]
+            return [Issue("error", "s_corr", "这个病人没有在用 sEEG 支线的记录")]
         out = validate(self.cfg, self.records[0].fs, contacts=self.channel_names())
-        if self.contacts_decision() is None:
-            out.append(Issue("warning", "s_assess", "这一步还没有确认：后面的步骤不剔除任何触点（确认这一步时，勾上的触点才在所有记录里去掉）"))
-        elif self.contacts_stale():
-            out.append(Issue("warning", "s_assess", "勾选的触点和上次确认的不一样：请重新看一遍并确认"))
-        sugg = self.suggested()
-        if sugg:
-            left = [n for n in sugg if n not in set(self.proposed_removed())]
-            out.append(Issue("info", "s_assess", f"评估建议剔除 {len(sugg)} 个触点（超过阈值，没有替你勾上）"
-                             + (f"；还没勾的：{'、'.join(left[:8])}{' 等' if len(left) > 8 else ''}" if left else "")))
+        for which, card, n in (("corr", "s_corr", "①"), ("bad", "s_bad", "②")):
+            if self.contacts_decision(which) is None:
+                out.append(Issue("warning", card, f"这一步还没有确认：第 {n} 步勾的触点还没有剔除（确认这一步时，勾上的触点才在所有记录里去掉）"))
+            elif self.contacts_stale(which):
+                out.append(Issue("warning", card, "勾选的触点和上次确认的不一样：请重新看一遍并确认"))
+            sugg = self.suggested(which)
+            if sugg:
+                left = [x for x in sugg if x not in set(self.proposed_removed(which)) and x not in set(self._removed_before(which))]
+                auto = self.cfg["correlation"]["auto"] if which == "corr" else self.cfg["contacts"]["auto_bad"]
+                out.append(Issue("info", card, f"评估建议剔除 {len(sugg)} 个触点（超过阈值，{'已按阈值自动勾上' if auto else '没有替你勾上'}）"
+                                 + (f"；还没勾的：{'、'.join(left[:8])}{' 等' if len(left) > 8 else ''}" if left else "")))
         if self.cfg["audit"]["enabled"]:
             got = [a for a in (self.audit(rid) for rid in self.ids) if a is not None]
             if got:
                 n, secs, near = sum(len(a["marks"]) for a in got), sum(a["marked_s"] for a in got), sum(a.get("near_stim_s", 0) for a in got)
                 out.append(Issue("info", "s_audit", f"残余复检（{len(got)}/{len(self.ids)} 个记录）：" + ("没有找到前面没标出的问题" if not n else
                                  f"前面没有标出的 {n} 段、共 {secs:.0f} 行·秒，标为“残余复检”（疑似），在查看器里看")
-                                 + (f"；其中 {near:.0f} 行·秒在电刺激窗口附近：刺激影响到了标出范围以外的触点，可以在 ① 把影响范围扩到同轴 ±2" if near > 0.2 * max(secs, 1) else "")))
+                                 + (f"；其中 {near:.0f} 行·秒在电刺激窗口附近：刺激影响到了标出范围以外的触点，可以在 ② 把影响范围扩到同轴 ±2" if near > 0.2 * max(secs, 1) else "")))
         return out
 
     # ------------------------------------------------------------------ step ①: aids of every record, the assessment over the timeline
@@ -234,12 +251,12 @@ class SeegGroupSession:
     def work_status(self) -> dict:
         st = self.aids_state()
         done = sum(1 for v in st.values() if v == "fresh")
-        dec = self.contacts_decision()
+        ok = all(self.contacts_decision(w) is not None and not self.contacts_stale(w) for w in ("corr", "bad"))
         return dict(qc="ok" if done == len(st) and st else "none", asr="off", ready=done == len(st) and bool(st), qc_done=done, total=len(st),
-                    contacts="confirmed" if dec is not None and not self.contacts_stale() else "unconfirmed")
+                    contacts="confirmed" if ok else "unconfirmed")
 
     def work_ready(self) -> bool:
-        return self.work_status()["ready"] and self.assessment() is not None
+        return self.work_status()["ready"] and self.assessment() is not None and self.corr_assessment() is not None
 
     def ensure_working(self, progress=None, cancelled=lambda: False, allow_qc: bool = True) -> bool:
         """The aids of every record (computed when missing or stale: worker processes, one record each) and the assessment of the timeline."""
@@ -269,10 +286,32 @@ class SeegGroupSession:
                         raise Cancelled()
                     self.sessions[rid].compute_quality(progress=(lambda f, k=k: progress((k + f) / len(todo) * 0.95, f"质量辅助 {rid}")) if progress else None,
                                                        cancelled=cancelled)
+        self.corr_assessment(compute=True)
         self.assessment(compute=True)
         if progress:
             progress(1.0, "评估完成")
         return True
+
+    def corr_assessment_key(self) -> str:
+        return asx.corr_key([self.sessions[r].quality_key() for r in self.ids], self.cfg)
+
+    def corr_assessment(self, compute: bool = False) -> dict | None:
+        """Step ①: {key, items: [CorrAssessment], timeline}, like ``assessment``."""
+        k = self.corr_assessment_key()
+        if self._corr is not None and self._corr["key"] == k:
+            return self._corr
+        d = _read(self.dir / "corr_assessment.json", None)
+        if d is not None and d.get("key") == k:
+            self._corr = dict(key=k, items=[asx.CorrAssessment.from_json(x) for x in d["items"]], timeline=d["timeline"])
+            return self._corr
+        if not compute or any(v != "fresh" for v in self.aids_state().values()):
+            return None
+        items = [asx.assess_correlation(s.record, Quality(s.quality_dir), self.cfg) for s in (self.sessions[r] for r in self.ids)]
+        tl = asx.timeline_correlation(items, self.cfg)
+        _write(self.dir / "corr_assessment.json", dict(key=k, items=[it.to_json() for it in items], timeline=tl))
+        self._corr = dict(key=k, items=items, timeline=tl)
+        self._auto_apply("corr")
+        return self._corr
 
     def assessment_key(self) -> str:
         return asx.key([self.sessions[r].quality_key() for r in self.ids], self.cfg)
@@ -292,40 +331,84 @@ class SeegGroupSession:
         tl = asx.timeline(items, self.cfg)
         _write(self.dir / "assessment.json", dict(key=k, items=[it.to_json() for it in items], timeline=tl))
         self._assessment = dict(key=k, items=items, timeline=tl)
+        self._auto_apply("bad")
         return self._assessment
 
-    # ------------------------------------------------------------------ step ①: the contacts removed for the timeline
-    def proposed_removed(self) -> list[str]:
-        """The contacts the person ticked for removal (in force once step ① is confirmed)."""
-        return asx.removed_contacts(None, self.cfg)
+    def _assessment_of(self, which: str) -> dict | None:
+        return self.corr_assessment() if which == "corr" else self.assessment()
 
-    def suggested(self) -> list[str]:
-        """The contacts the assessment suggests removing (over a threshold): never ticked for the person."""
-        a = self.assessment()
-        return list(a["timeline"]["candidates"]) if a is not None else []
+    def _auto_apply(self, which: str) -> None:
+        """With its switch on, a step's suggestions are ticked: once per assessment (a contact the person unticks afterwards stays unticked until the assessment changes)."""
+        on = self.cfg["correlation"]["auto"] if which == "corr" else self.cfg["contacts"]["auto_bad"]
+        a = self._assessment_of(which)
+        if not on or a is None:
+            return
+        st = _read(self.dir / "auto.json", {})
+        if st.get(which) == a["key"]:
+            return
+        lst = self.cfg["contacts"][LIST_KEY[which]]
+        before = set(self._removed_before(which))
+        added = [n for n in self.suggested(which) if n not in lst and n not in before]
+        st[which] = a["key"]
+        st[which + "_added"] = sorted(set(st.get(which + "_added", [])) | set(added))
+        _write(self.dir / "auto.json", st)
+        if added:
+            self.cfg["contacts"][LIST_KEY[which]] = lst + added
+            self._changed_table()
 
-    def contact_candidates(self) -> list[dict]:
-        """The rows of step ①'s list: every suggestion of the assessment, then every other contact the person ticked; ``removed`` = ticked."""
-        a = self.assessment()
+    # ------------------------------------------------------------------ steps ① and ②: the contacts removed for the timeline
+    def proposed_removed(self, which: str | None = None) -> list[str]:
+        """The contacts the person ticked for removal in step ① (``corr``), ② (``bad``) or either (None); in force once that step is confirmed."""
+        c = self.cfg["contacts"]
+        if which is not None:
+            return list(dict.fromkeys(c[LIST_KEY[which]]))
+        return list(dict.fromkeys(c["remove_corr"] + c["remove_bad"]))
+
+    def _removed_before(self, which: str) -> list[str]:
+        """What an earlier step removed (in force): step ② does not list again what step ① removed."""
+        if which != "bad":
+            return []
+        d = self.contacts_decision("corr")
+        return list((d or {}).get("removed", []))
+
+    def suggested(self, which: str = "bad") -> list[str]:
+        """The contacts a step's assessment suggests removing (over a threshold); ticked for the person only when that step's switch is on."""
+        a = self._assessment_of(which)
+        before = set(self._removed_before(which))
+        return [n for n in a["timeline"]["candidates"] if n not in before] if a is not None else []
+
+    def contact_candidates(self, which: str = "bad") -> list[dict]:
+        """The rows of a step's list: every suggestion, then every other contact the person ticked there; ``removed`` = ticked."""
+        a = self._assessment_of(which)
         rows = {r["name"]: r for r in a["timeline"]["contacts"]} if a is not None else {}
-        sugg = self.suggested()
-        names = sugg + [n for n in self.proposed_removed() if n not in sugg]
-        removed = set(self.proposed_removed())
+        sugg = self.suggested(which)
+        mine = self.proposed_removed(which)
+        names = sugg + [n for n in mine if n not in sugg]
+        removed = set(mine)
+        auto = set(_read(self.dir / "auto.json", {}).get(which + "_added", []))
         out = []
         for n in names:
             r = rows.get(n, {})
+            if which == "corr":
+                share = max(r.get("corr_share", 0.0), r.get("neg_share", 0.0))
+                reasons = r.get("why", "")
+                out.append(dict(name=n, share=share, hardShare=0.0, why=r.get("why", "") or "你勾选的", reasons=reasons, candidate=n in sugg, removed=n in removed,
+                                text=f"{n} · {reasons or '你加的'}" + (" · 按阈值" if n in auto and n in removed else "")))
+                continue
             reasons = "、".join(f"{asx.REASON_TEXT.get(k, k)} {v:.0f} s" for k, v in list(r.get("reasons", {}).items())[:3])
             out.append(dict(name=n, share=r.get("share", 0.0), hardShare=r.get("hard_share", 0.0), why=r.get("why", "") or "你勾选的", reasons=reasons,
                             candidate=n in sugg, removed=n in removed,
-                            text=f"{n} · {r.get('share', 0.0) * 100:.0f} %" + (f" · {reasons}" if reasons else "") + (" · 建议" if n in sugg else " · 你加的")))
+                            text=f"{n} · {r.get('share', 0.0) * 100:.0f} %" + (f" · {reasons}" if reasons else "") + (" · 建议" if n in sugg else " · 你加的")
+                                 + (" · 按阈值" if n in auto and n in removed else "")))
         return out
 
-    def toggle_candidate(self, name: str) -> None:
-        """A click on a row of step ①'s list (or the contact table's buttons): the contact is ticked for removal, or unticked."""
+    def toggle_candidate(self, name: str, which: str = "bad") -> None:
+        """A click on a row of step ① / ②'s list (or the contact table's buttons): the contact is ticked for removal there, or unticked."""
         if name not in self.channel_names():
             raise ValueError(f"没有这个触点：{name}")
         c = self.cfg["contacts"]
-        c["remove"] = [x for x in c["remove"] if x != name] if name in c["remove"] else c["remove"] + [name]
+        k = LIST_KEY[which]
+        c[k] = [x for x in c[k] if x != name] if name in c[k] else c[k] + [name]
         self._changed_table()
 
     def set_exception(self, rid: str, contact: str, action: str) -> None:
@@ -353,7 +436,7 @@ class SeegGroupSession:
         listed = set(self.proposed_removed())
         for c in done:
             self.set_exception(rid, c, ("keep" if c in listed else "clear") if restore else ("clear" if c in listed else "remove"))
-        d = self.contacts_decision() or dict(removed=[], per_record={r: [] for r in self.ids}, shares={}, assessment="", partial=True)
+        d = self.contacts_decision("bad") or dict(removed=[], per_record={r: [] for r in self.ids}, shares={}, assessment="", partial=True)
         per = set(d["per_record"].get(rid, []))
         per = per - set(done) if restore else per | set(done)
         d["per_record"][rid] = sorted(per, key=s.record.contacts.index)
@@ -364,40 +447,48 @@ class SeegGroupSession:
                 f.write(json.dumps(d, ensure_ascii=False, default=float) + "\n")
         return done
 
-    def contacts_decision(self) -> dict | None:
-        return _read(self.dir / "contacts_decision.json", None)
+    def contacts_decision(self, which: str = "bad") -> dict | None:
+        return _read(self.dir / DECISION_FILE[which], None)
 
-    def contacts_stale(self) -> bool:
-        """The confirmed removals are not what the list proposes now (the assessment, the thresholds or the person's ticks changed since)."""
-        d = self.contacts_decision()
+    def contacts_stale(self, which: str = "bad") -> bool:
+        """The confirmed removals of a step are not what its list proposes now (the assessment, the thresholds or the person's ticks changed since)."""
+        d = self.contacts_decision(which)
         if d is None:
             return False
-        return d.get("per_record") != {rid: asx.removed_in(rid, self.proposed_removed(), self.cfg, self.sessions[rid].record.contacts) for rid in self.ids}
+        return d.get("per_record") != {rid: asx.removed_in(rid, self.proposed_removed(which), self.cfg, self.sessions[rid].record.contacts) for rid in self.ids}
 
-    def removed_in(self, rid: str) -> list[str]:
-        """The contacts removed in this record in force (those of the CONFIRMED step ①; nothing before it is confirmed)."""
-        d = self.contacts_decision()
-        return list((d or {}).get("per_record", {}).get(rid, []))
+    def removed_in(self, rid: str, which: str | None = None) -> list[str]:
+        """The contacts removed in this record in force: those of the CONFIRMED step ① and ② (``which``: of that step only); nothing before a step is confirmed."""
+        out: list[str] = []
+        for w in (("corr", "bad") if which is None else (which,)):
+            d = self.contacts_decision(w)
+            out += [c for c in (d or {}).get("per_record", {}).get(rid, []) if c not in out]
+        return out
 
-    def _apply_removals(self, by: str) -> dict:
-        removed = self.proposed_removed()
+    def _apply_removals(self, by: str, which: str) -> dict:
+        removed = self.proposed_removed(which)
         per = {rid: asx.removed_in(rid, removed, self.cfg, self.sessions[rid].record.contacts) for rid in self.ids}
-        a = self.assessment()
-        shares = {r["name"]: r["share"] for r in a["timeline"]["contacts"]} if a else {}
-        d = dict(by=by, at=_now(), removed=removed, per_record=per, shares={n: shares.get(n) for n in removed}, assessment=a["key"] if a else "",
-                 thresholds=dict(bad_share_max=self.cfg["contacts"]["bad_share_max"], hard_share_max=self.cfg["contacts"]["hard_share_max"]))
-        _write(self.dir / "contacts_decision.json", d)
+        a = self._assessment_of(which)
+        key = "share" if which == "bad" else "corr_share"
+        shares = {r["name"]: r.get(key) for r in a["timeline"]["contacts"]} if a else {}
+        auto = set(_read(self.dir / "auto.json", {}).get(which + "_added", []))
+        th = dict(bad_share_max=self.cfg["contacts"]["bad_share_max"], hard_share_max=self.cfg["contacts"]["hard_share_max"]) if which == "bad" else \
+            {k: v for k, v in self.cfg["correlation"].items() if k != "auto"}
+        d = dict(step=STEPS_OF[which], by=by, at=_now(), removed=removed, per_record=per, shares={n: shares.get(n) for n in removed}, assessment=a["key"] if a else "",
+                 thresholds=th, by_threshold=sorted(auto & set(removed)))
+        _write(self.dir / DECISION_FILE[which], d)
         with open(self.dir / "contacts_trail.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(d, ensure_ascii=False, default=float) + "\n")
-        for rid, s in self.sessions.items():  # every record's own decisions follow (the export and the record's own session see them)
+        for rid, s in self.sessions.items():  # every record's own decisions follow (the export and the record's own session see them): both steps' removals
             s.operator = by
-            want = set(per[rid])
+            want = set(self.removed_in(rid))
             gone = sorted(s.removed - want)
             new = sorted(want - s.removed)
+            note = f"全时间线评估（第 {'①' if which == 'corr' else '②'} 步确认）"
             if gone:
-                s.restore(gone, note="全时间线评估（第 ① 步确认）")
+                s.restore(gone, note=note)
             if new:
-                s.remove(new, note="全时间线评估（第 ① 步确认）")
+                s.remove(new, note=note)
         return d
 
     # ------------------------------------------------------------------ the marks of a record (stimulation and the stretches of step ①, handled in step ②, without removed contacts)
@@ -416,16 +507,26 @@ class SeegGroupSession:
         return hashlib.sha1(json.dumps([[o.__dict__ for o in self.sessions[r].overrides()] for r in self.ids], sort_keys=True, default=str).encode()).hexdigest()[:12]
 
     def step_sig(self, card: str) -> str:
+        """A step's confirmation holds for: its parameters and those before it, the records, the assessments it and the steps before it use, the removals confirmed
+        before it, and from step ② on the person's decisions on stretches."""
         parts = [SEEG.signature(self.cfg, card), hashlib.sha1(json.dumps(self.ids).encode()).hexdigest()[:6]]
         names = [c.name for c in SEEG.cards]
         i = names.index(card)
-        if i >= names.index("s_assess"):
-            a = self.assessment()
-            parts.append(a["key"] if a else "-")
-        if i > names.index("s_assess"):
-            d = self.contacts_decision()
-            parts.append(hashlib.sha1(json.dumps((d or {}).get("per_record", {}), sort_keys=True).encode()).hexdigest()[:8])
+        a1 = self.corr_assessment()
+        parts.append(a1["key"] if a1 else "-")
+
+        def removals(which):
+            d = self.contacts_decision(which)
+            return hashlib.sha1(json.dumps((d or {}).get("per_record", {}), sort_keys=True).encode()).hexdigest()[:8]
+
+        if i > names.index("s_corr"):
+            parts.append(removals("corr"))
+        if i >= names.index("s_bad"):
+            a2 = self.assessment()
+            parts.append(a2["key"] if a2 else "-")
             parts.append(self._overrides_sig())
+        if i > names.index("s_bad"):
+            parts.append(removals("bad"))
         return "|".join(parts)
 
     def step_rows(self) -> list[dict]:
@@ -440,32 +541,36 @@ class SeegGroupSession:
             raise ValueError("确认需要操作者姓名")
         if card not in SEEG.by_name:
             raise KeyError(card)
-        if card in ASSESS_CARDS and self.assessment() is None:
-            raise ValueError("先运行质量评估（第 ① 步）：没有评估，就没有可以确认的结果")
-        if card == "s_assess":
-            self._apply_removals(by.strip())
+        if card in ASSESS_CARDS and (self.assessment() is None or self.corr_assessment() is None):
+            raise ValueError("先运行评估（第 ① 步）：没有评估，就没有可以确认的结果")
+        if card == "s_corr":
+            self._apply_removals(by.strip(), "corr")
+        elif card == "s_bad":
+            self._apply_removals(by.strip(), "bad")
         rows = [r for r in self.step_rows() if r["step"] != card]
         rows.append(dict(step=card, by=by.strip(), at=_now(), sig=self.step_sig(card), enabled=SEEG.is_enabled(self.cfg, card)))
         _write(self.dir / "steps.json", rows)
 
     # ------------------------------------------------------------------ what each step has run
     def stage_state(self, card: str) -> str:
-        if card in ("s_assess", "s_stretch"):
+        if card == "s_corr":
+            return "ran" if self.corr_assessment() is not None else ("stale" if (self.dir / "corr_assessment.json").exists() else "none")
+        if card == "s_bad":
             return "ran" if self.assessment() is not None else ("stale" if (self.dir / "assessment.json").exists() else "none")
-        if card in ("s_hp", "s_lp"):
+        if card == "s_filter":
             return self._stage_files_state(card)
         if card == "s_audit":
             if not self.cfg["audit"]["enabled"]:
                 return "none"
             done = [self.audit(rid) is not None for rid in self.ids]
             return "ran" if done and all(done) else "none" if not any(done) else "stale"
-        if card in ("s_ref", "s_hfo"):
+        if card == "s_ref":
             st = self.counts()
             return "ran" if st["fresh"] == st["total"] and st["total"] else "none" if st["none"] == st["total"] else "stale"
         return "none"
 
     def _stage_files_state(self, card: str) -> str:
-        from .stages import stage_state  # (step ③ / ④: their stored stages)
+        from .stages import stage_state  # (step ③: its stored stages)
         states = [stage_state(self, rid, card) for rid in self.ids]
         return "ran" if states and all(s == "ran" for s in states) else "none" if all(s == "none" for s in states) else "stale"
 
@@ -473,7 +578,7 @@ class SeegGroupSession:
         st = self.stage_state(card)
         if card == "s_audit":
             return dict(ran=sum(1 for rid in self.ids if self.audit(rid) is not None), total=len(self.ids))
-        if card in ("s_ref", "s_hfo"):
+        if card == "s_ref":
             c = self.counts()
             return dict(ran=c["fresh"], total=c["total"])
         return dict(ran=len(self.ids) if st == "ran" else 0, total=len(self.ids))
@@ -481,11 +586,11 @@ class SeegGroupSession:
     def run_step(self, card: str, progress=None, cancelled=lambda: False) -> dict:
         t = time.time()
         failed: list[str] = []
-        if card in ("s_assess", "s_stretch"):
+        if card in ("s_corr", "s_bad"):
             self.ensure_working(progress, cancelled, allow_qc=True)
-        elif card in ("s_hp", "s_lp"):
+        elif card == "s_filter":
             from .stages import run_stage
-            if self.assessment() is None:
+            if self.assessment() is None or self.corr_assessment() is None:
                 self.ensure_working(progress, cancelled, allow_qc=True)
             for k, rid in enumerate(self.ids):
                 if cancelled():
@@ -496,7 +601,7 @@ class SeegGroupSession:
                     raise
                 except Exception as e:  # one record must not stop the others
                     failed.append(f"{rid}：{type(e).__name__}: {e}")
-        elif card in ("s_ref", "s_hfo", "s_audit"):
+        elif card in ("s_ref", "s_audit"):
             return self.run(progress, cancelled)
         return dict(seconds=time.time() - t, failed=failed)
 
@@ -513,7 +618,7 @@ class SeegGroupSession:
 
     def run(self, progress=None, cancelled=lambda: False) -> dict:
         t = time.time()
-        if self.assessment() is None:
+        if self.assessment() is None or self.corr_assessment() is None:
             self.ensure_working(progress, cancelled, allow_qc=True)
         failed = []
         todo = [rid for rid in self.ids if self.sessions[rid].result_state() != "fresh"]

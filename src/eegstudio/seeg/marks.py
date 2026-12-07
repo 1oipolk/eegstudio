@@ -53,7 +53,7 @@ STIM_HANDLING = BAD_HANDLING = HANDLING
 LEGACY_HANDLING = {"bridge": "linear"}  # (the first version called the straight line a bridge)
 STIM_SCOPE = ("marked", "near2", "all")
 CAUSALITY = {"keep": "causal", "exclude": "range", "zero": "range", "hold": "range", "neighbours": "range", "linear": "noncausal"}
-HANDLING_TEXT = {"keep": "保留", "exclude": "标出·不进参考", "zero": "置零", "hold": "保持上一个值", "neighbours": "邻点插值", "linear": "线性插值"}
+HANDLING_TEXT = {"keep": "只标出（旧）", "exclude": "掩码", "zero": "置零", "hold": "保持上一个值（旧）", "neighbours": "插值", "linear": "线性插值（旧）"}  # (2026-12-07: the three)
 OUT_OF_REFERENCE = ("zero", "exclude")  # stretches that leave the reference at those moments (zero also zeroes the output)
 HOLD_S = 0.05  # the level before a stretch (neighbours method): the median of this many seconds
 

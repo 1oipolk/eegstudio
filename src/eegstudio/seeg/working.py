@@ -1,11 +1,11 @@
 """The viewer's state while the person works through the sEEG steps (Qt-free): the patient's records on one timeline, one stage per step.
 
-    S0 原始 · S1 ① 质量评估（原始） · S2 ② 坏段处理后 · S3 ③ 高通+陷波（显示用） · S4 ④ 主频带（参考前） · S5 ⑤ 主频带（参考后） · S6 ⑥ HFO
+    S0 原始 · S1 ① 相关性（原始） · S2 ② 坏段处理后 · S3 ③ 主频带（参考前） · S5 ④ 主频带（参考后） · S6 ④ HFO（参考后）
 
 S0 and S1 are the raw signal (S1 shares its pyramid; what differs is what is looked at: the contacts struck out or ticked, the stimulation windows, the assessed
-stretches); S2 is the raw signal unless the handling of the stretches changes it (zero / hold / neighbours / linear: then computed on demand); S3 and S4 are computed on
-demand for a window, or drawn from the stored stage after "run up to this step" (``seeg/stages.py``); S5 is the stored result when it is the current one, else computed
-on demand; S6 is the stored HFO band of a current result. The chain keeps its own keys for these stages (``chain.STAGE_KEYS``: S4 handled, S5 high-pass, S6 low-pass,
+stretches); S2 is the raw signal unless the handling of the stretches changes it (zero / neighbours: then computed on demand); S3 is computed on demand for a window,
+or drawn from the stored stage after "run up to this step" (``seeg/stages.py``); S5 is the stored result when it is the current one, else computed on demand (with its
+whole-record envelope made in the background); S6 is the stored HFO band of a current result. The chain keeps its own keys for these stages (``chain.STAGE_KEYS``: S4 handled, S5 high-pass, S6 low-pass,
 S7 referenced; ``CHAIN_KEY``). The masks are one list for every stage: contacts removed (confirmed: ``removed``; ticked but not confirmed yet: ``proposed``, as
 suspect), the stimulation windows, every stretch the assessment found; the person's decisions on them (dismiss, own marks) apply on top.
 """
@@ -30,10 +30,10 @@ from .stages import load_preview, preview_file, preview_sig, stage_file
 from .viewer_state import raw_source, shift_overrides, split_overrides
 
 STEP_STAGES = ("S0", "S1", "S2", "S3", "S4", "S5", "S6")
-LABELS = {"S0": "原始（单极）", "S1": "① 质量评估（原始，坏段和剔除的触点）", "S2": "② 坏段处理后", "S3": "③ 高通 + 陷波（显示用）", "S4": "④ 主频带（参考前）",
-          "S5": "⑤ 主频带（参考后）", "S6": "⑥ HFO"}
-SHORT = {"S0": "原始", "S1": "①评估", "S2": "②坏段", "S3": "③高通", "S4": "④低通", "S5": "⑤参考", "S6": "⑥HFO"}
-CHAIN_KEY = {"S2": "S4", "S3": "S5", "S4": "S6", "S5": "S7"}  # viewer stage -> the chain's own key (``chain.window`` / ``chain.blocks``)
+LABELS = {"S0": "原始（单极）", "S1": "① 相关性（原始，剔除的触点）", "S2": "② 坏段处理后", "S3": "③ 滤波：主频带（参考前）", "S4": "③ 滤波：HFO（参考前）",
+          "S5": "④ 重参考后：主频带", "S6": "④ 重参考后：HFO"}
+SHORT = {"S0": "原始", "S1": "①相关", "S2": "②坏段", "S3": "③主频带", "S4": "③HFO", "S5": "④参考", "S6": "④HFO"}
+CHAIN_KEY = {"S2": "S4", "S3": "S6", "S5": "S7"}  # viewer stage -> the chain's own key (``chain.window`` / ``chain.blocks``)
 MAIN_KEY, HFO_KEY = "S5", "S6"  # the stored result's two bands (the aligned view, the release of mapped files)
 
 
@@ -78,8 +78,8 @@ def record_sources(group, rid: str, cache: Path | None, raw=None) -> dict:
     out["S2"] = (ComputedSource("S2", LABELS["S2"], kept, rec.fs, rec.duration, lambda a, b: window(rec, p, removed, iv, "S4", a, b, warmup=0.0), reference=SEEG,
                                 left_out=removed, baseline=s0.baseline()[[rec.names.index(c) for c in kept]])
                  if changes_raw(p.stim_handling) or changes_raw(p.bad_handling) else _copy(s0, "S2"))
-    for key, card in (("S3", "s_hp"), ("S4", "s_lp")):
-        fs = rec.fs if key == "S3" else p.out_fs
+    for key, card in (("S3", "s_filter"),):
+        fs = p.out_fs
         f = stage_file(group, rid, card)
         args = (key, LABELS[key], kept, fs, rec.duration, (lambda a, b, ck=CHAIN_KEY[key]: window(rec, p, removed, iv, ck, a, b)))
         out[key] = ComputedStagedSource(*args, reference=SEEG, left_out=removed, stage_file=f) if f is not None else ComputedSource(*args, reference=SEEG, left_out=removed)

@@ -279,11 +279,11 @@ def test_command_line_marks_and_the_s2_options(tmp_path, capsys):
     assert main(["seeg-marks", str(rec.path), "--work", work, "--list", "3"]) == 0
     out = capsys.readouterr().out
     assert all(any(ln.startswith(k + " ") for ln in out.splitlines()) for k in ("saturation", "flat", "stim")) and "only the stimulation" not in out
-    assert main(["seeg-process", str(rec.path), "--work", work, "--filter", "fir", "--stim-handling", "linear", "--stim-scope", "near2", "--bad-handling", "linear",
+    assert main(["seeg-process", str(rec.path), "--work", work, "--filter", "fir", "--stim-handling", "neighbours", "--stim-scope", "near2", "--bad-handling", "neighbours",
                  "--out-fs", "250", "--lowpass", "100", "--quiet"]) == 0
     ses = SeegSession(SeegRecord(rec.path), tmp_path / "work" / "seeg" / "REC")
     info = ses.result_info()
-    assert info["main"]["causal"] is False and info["handling"]["stim"] == "linear" and info["handling"]["scope"] == "near2" and info["handling"]["contacts"] >= 7
+    assert info["main"]["causal"] is False and info["handling"]["stim"] == "neighbours" and info["handling"]["scope"] == "near2" and info["handling"]["contacts"] >= 7
     capsys.readouterr()
     assert main(["seeg-marks", str(rec.path), "--work", work]) == 0
     assert "S2 would bridge" in capsys.readouterr().out

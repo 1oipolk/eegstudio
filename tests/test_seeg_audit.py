@@ -51,7 +51,7 @@ def test_the_audit_step_runs_on_every_current_result_and_shows_on_the_viewer(wor
     g = group(work)
     g.ensure_working()
     g.toggle_candidate("A'3")
-    g.confirm_step("s_assess", "tester")
+    g.confirm_step("s_bad", "tester")
     g.run()
     assert g.stage_state("s_audit") == "none" and g.audit("P1") is None  # (off by default)
     g.set_switch("s_audit", True)

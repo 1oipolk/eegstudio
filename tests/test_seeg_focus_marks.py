@@ -133,9 +133,9 @@ def test_marks_summary_handling_text_and_the_new_parameters(be):
     assert wait(lambda: be.busy == "") and be.marksNeedAids is False
     got = {m["key"]: m for m in be.marksSummary}
     assert got["flat"]["contacts"] == 1 and got["flat"]["marks"] == 1 and got["flat"]["seconds"] == pytest.approx(60.0, abs=1.0)
-    be.setParam("badHandling", "linear")
-    assert be.params["badHandling"] == "linear" and "线性插值 1 段" in be.handlingText and "1 个触点" in be.handlingText
-    be.setParam("stimHandling", "linear")
+    be.setParam("badHandling", "neighbours")
+    assert be.params["badHandling"] == "neighbours" and "插值 1 段" in be.handlingText and "1 个触点" in be.handlingText
+    be.setParam("stimHandling", "neighbours")
     be.setParam("stimScope", "all")
     assert be.params["stimScope"] == "all"
     be.setParam("stimScope", "everything")

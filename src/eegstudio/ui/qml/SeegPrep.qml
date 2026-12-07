@@ -18,7 +18,7 @@ Rectangle {
     readonly property var kindColor: ({ "causal": "#2e9b5b", "range": "#c98a00", "noncausal": "#c4552b", "note": "#8795a3" })
     readonly property string step: seegPrep.selected
     property bool showTable: false
-    readonly property int pane: step === "s_assess" ? 0 : step === "s_stretch" ? 1 : step === "s_ref" ? 2 : 3
+    readonly property int pane: step === "s_corr" ? 0 : step === "s_bad" ? 1 : step === "s_ref" ? 2 : 3
 
     FileDialog { id: exportDialog; title: "导出 sEEG 参数"; fileMode: FileDialog.SaveFile; nameFilters: ["参数文件 (*.json)"]; defaultSuffix: "json"; onAccepted: seegPrep.exportParams(selectedFile.toString()) }
     FileDialog { id: importDialog; title: "导入 sEEG 参数"; fileMode: FileDialog.OpenFile; nameFilters: ["参数文件 (*.json)"]; onAccepted: seegPrep.importParams(selectedFile.toString()) }
@@ -58,6 +58,7 @@ Rectangle {
                         StepWorkbench { objectName: "seegWorkbench"; width: parent.width; be: seegPrep; showChecks: false } } } }
 
             // ---------------------------------------------------------------- what the selected step is judged by
+            ColumnLayout { Layout.fillWidth: true; Layout.fillHeight: true; spacing: 0
             StackLayout { objectName: "seegEvidence"; Layout.fillWidth: true; Layout.fillHeight: true; currentIndex: page.pane
                 // 0 (①): the overview of the patient's whole timeline (every contact a row), the time-frequency pictures of the contact in focus, a record's own
                 //        exceptions, and (folded) the table of the open record's numbers
@@ -112,41 +113,7 @@ Rectangle {
                     Text { Layout.fillWidth: true; Layout.leftMargin: 8; Layout.preferredHeight: 14; font.pixelSize: 10; color: "#6b7a89"; elide: Text.ElideRight
                         text: "左边的条＝坏时间占比（红＝评估建议剔除，没有替你勾上；深色边＝你勾了）；所有触点共用色标；红＝坏段，浅红＝统计异常，蓝＝电刺激；点一下看那个触点的那个时刻" }
                     SeegFocus { id: focusPanel; Layout.fillWidth: true; Layout.preferredHeight: Math.max(220, page.height * 0.30) }
-                    Rectangle { objectName: "exceptionsRow"; visible: page.step === "s_assess" && seeg.focus !== "" && seegPrep.recordIds.length > 1; Layout.fillWidth: true; Layout.preferredHeight: visible ? 30 : 0; color: "#e9eef2"
-                        Row { x: 6; anchors.verticalCenter: parent.verticalCenter; spacing: 4
-                            Lbl { text: seeg.focus + " 在单个记录里例外：" }
-                            Repeater { model: seegPrep.recordIds
-                                Row { spacing: 2
-                                    readonly property var ex: seegPrep.exceptions.find(e => e.record === modelData && e.contact === seeg.focus)
-                                    Lbl { font.pixelSize: 11; text: modelData }
-                                    CB { objectName: "exKeep_" + modelData; text: "保留"; checkable: true; checked: parent.ex !== undefined && parent.ex.action === "keep"
-                                        onClicked: seegPrep.setException(modelData, seeg.focus, checked ? "keep" : "clear") }
-                                    CB { objectName: "exRemove_" + modelData; text: "只这里去掉"; checkable: true; checked: parent.ex !== undefined && parent.ex.action === "remove"
-                                        onClicked: seegPrep.setException(modelData, seeg.focus, checked ? "remove" : "clear") } } } } }
-                    RowLayout { Layout.fillWidth: true; Layout.margins: 4; spacing: 6
-                        CB { objectName: "tableToggle"; text: (page.showTable ? "▾ " : "▸ ") + "触点数值表（这个记录，" + seeg.contacts.length + " 个）"; onClicked: page.showTable = !page.showTable }
-                        Item { Layout.fillWidth: true }
-                        CB { visible: page.showTable; text: seeg.sortBy === "score" ? "按分数排序" : "按文件顺序"; onClicked: seeg.setSort(seeg.sortBy === "score" ? "name" : "score") }
-                        CB { visible: page.showTable; text: "清除选择"; onClicked: seeg.clearSelection() }
-                        CB { objectName: "removeButton"; text: seeg.selected.length > 0 ? "勾选剔除（选中的 " + seeg.selected.length + " 个）" : "勾选剔除 " + seeg.focus
-                            onClicked: seeg.selected.length > 0 ? seeg.removeSelected() : seegPrep.setProposed(seeg.focus, true) }
-                        CB { objectName: "restoreButton"; text: seeg.selected.length > 0 ? "取消剔除（选中的）" : "取消剔除 " + seeg.focus
-                            onClicked: seeg.selected.length > 0 ? seeg.restoreSelected() : seegPrep.setProposed(seeg.focus, false) } }
-                    ListView { id: ctable; objectName: "contactTable"; visible: page.showTable; Layout.fillWidth: true; Layout.preferredHeight: page.showTable ? Math.max(120, page.height * 0.22) : 0; clip: true; model: seeg.contacts
-                        ScrollBar.vertical: ScrollBar { }
-                        delegate: Rectangle { objectName: "contact_" + modelData.name; width: ctable.width; height: 24
-                            color: modelData.removed ? "#f3dde0" : modelData.proposed ? "#f8eadb" : modelData.name === seeg.focus ? "#fff1c7" : modelData.selected ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "#eef2f5"
-                            MouseArea { objectName: "contactRow_" + modelData.name; anchors.fill: parent; onClicked: { seeg.setFocus(modelData.name); focusPanel.forceActiveFocus() } }
-                            Row { x: 6; anchors.verticalCenter: parent.verticalCenter
-                                CheckBox { objectName: "contactCheck_" + modelData.name; width: 28; height: 22; padding: 0; checked: modelData.selected; onClicked: seeg.toggleSelect(modelData.name) }
-                                Text { width: 62; font.pixelSize: 12; font.bold: modelData.score > 0; text: modelData.name }
-                                Text { width: 40; font.pixelSize: 11; color: modelData.score >= 2 ? "#a06a00" : "#243746"; text: modelData.score }
-                                Text { width: 62; font.pixelSize: 11; text: modelData.std == null ? "—" : modelData.std }
-                                Text { width: 66; font.pixelSize: 11; text: modelData.nbcorr == null ? "—" : modelData.nbcorr }
-                                Text { width: 52; font.pixelSize: 11; text: modelData.rail == null ? "—" : modelData.rail }
-                                Text { width: 52; font.pixelSize: 11; text: modelData.flat == null ? "—" : modelData.flat }
-                                Text { width: 190; font.pixelSize: 10; color: "#8a5a00"; elide: Text.ElideRight; text: modelData.flagged }
-                                Text { width: 140; font.pixelSize: 11; color: "#d0364a"; text: modelData.removed ? "已剔除（" + modelData.removedBy + "）" : modelData.proposed ? "勾选剔除（待确认）" : modelData.suggested ? "建议剔除" : "" } } } } }
+                }
                 // 1 (②): the marks are judged in the viewer, stretch by stretch
                 Flickable { contentHeight: mcol.height + 16; clip: true
                     Column { id: mcol; x: 12; y: 10; width: parent.width - 24; spacing: 8
@@ -190,6 +157,43 @@ Rectangle {
                                 Text { objectName: "causal_" + index; width: ccol.width - 94; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#243746"; text: modelData.part + "——" + modelData.text } } }
                         Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"
                             text: "“预览”只算查看器里的当前窗口（前面多算 20 秒让滤波器稳定）；“运行到此步”把这一步对病人的所有记录整段算一遍存下来，之后任意缩放都能看。⑤ 的阶段只供显示：FIR 链里高通在降采样之后，最终结果由完整的链算出。" } } }
+                }
+                // ① ② : the contact table of the open record (tick contacts for the step on screen's list)
+                        Rectangle { objectName: "exceptionsRow"; visible: (page.step === "s_corr" || page.step === "s_bad") && seeg.focus !== "" && seegPrep.recordIds.length > 1; Layout.fillWidth: true; Layout.preferredHeight: visible ? 30 : 0; color: "#e9eef2"
+                            Row { x: 6; anchors.verticalCenter: parent.verticalCenter; spacing: 4
+                                Lbl { text: seeg.focus + " 在单个记录里例外：" }
+                                Repeater { model: seegPrep.recordIds
+                                    Row { spacing: 2
+                                        readonly property var ex: seegPrep.exceptions.find(e => e.record === modelData && e.contact === seeg.focus)
+                                        Lbl { font.pixelSize: 11; text: modelData }
+                                        CB { objectName: "exKeep_" + modelData; text: "保留"; checkable: true; checked: parent.ex !== undefined && parent.ex.action === "keep"
+                                            onClicked: seegPrep.setException(modelData, seeg.focus, checked ? "keep" : "clear") }
+                                        CB { objectName: "exRemove_" + modelData; text: "只这里去掉"; checkable: true; checked: parent.ex !== undefined && parent.ex.action === "remove"
+                                            onClicked: seegPrep.setException(modelData, seeg.focus, checked ? "remove" : "clear") } } } } }
+                        RowLayout { visible: page.pane <= 1; Layout.fillWidth: true; Layout.margins: 4; spacing: 6
+                            CB { objectName: "tableToggle"; text: (page.showTable ? "▾ " : "▸ ") + "触点数值表（这个记录，" + seeg.contacts.length + " 个）"; onClicked: page.showTable = !page.showTable }
+                            Item { Layout.fillWidth: true }
+                            CB { visible: page.showTable; text: seeg.sortBy === "score" ? "按分数排序" : "按文件顺序"; onClicked: seeg.setSort(seeg.sortBy === "score" ? "name" : "score") }
+                            CB { visible: page.showTable; text: "清除选择"; onClicked: seeg.clearSelection() }
+                            CB { objectName: "removeButton"; text: seeg.selected.length > 0 ? "勾选剔除（选中的 " + seeg.selected.length + " 个）" : "勾选剔除 " + seeg.focus
+                                onClicked: seeg.selected.length > 0 ? seeg.removeSelected() : seegPrep.setProposed(seeg.focus, true) }
+                            CB { objectName: "restoreButton"; text: seeg.selected.length > 0 ? "取消剔除（选中的）" : "取消剔除 " + seeg.focus
+                                onClicked: seeg.selected.length > 0 ? seeg.restoreSelected() : seegPrep.setProposed(seeg.focus, false) } }
+                        ListView { id: ctable; objectName: "contactTable"; visible: page.showTable && page.pane <= 1; Layout.fillWidth: true; Layout.preferredHeight: visible ? Math.max(120, page.height * 0.22) : 0; clip: true; model: seeg.contacts
+                            ScrollBar.vertical: ScrollBar { }
+                            delegate: Rectangle { objectName: "contact_" + modelData.name; width: ctable.width; height: 24
+                                color: modelData.removed ? "#f3dde0" : modelData.proposed ? "#f8eadb" : modelData.name === seeg.focus ? "#fff1c7" : modelData.selected ? "#dbe9f6" : index % 2 ? "#f7f9fb" : "#eef2f5"
+                                MouseArea { objectName: "contactRow_" + modelData.name; anchors.fill: parent; onClicked: { seeg.setFocus(modelData.name); focusPanel.forceActiveFocus() } }
+                                Row { x: 6; anchors.verticalCenter: parent.verticalCenter
+                                    CheckBox { objectName: "contactCheck_" + modelData.name; width: 28; height: 22; padding: 0; checked: modelData.selected; onClicked: seeg.toggleSelect(modelData.name) }
+                                    Text { width: 62; font.pixelSize: 12; font.bold: modelData.score > 0; text: modelData.name }
+                                    Text { width: 40; font.pixelSize: 11; color: modelData.score >= 2 ? "#a06a00" : "#243746"; text: modelData.score }
+                                    Text { width: 62; font.pixelSize: 11; text: modelData.std == null ? "—" : modelData.std }
+                                    Text { width: 66; font.pixelSize: 11; text: modelData.nbcorr == null ? "—" : modelData.nbcorr }
+                                    Text { width: 52; font.pixelSize: 11; text: modelData.rail == null ? "—" : modelData.rail }
+                                    Text { width: 52; font.pixelSize: 11; text: modelData.flat == null ? "—" : modelData.flat }
+                                    Text { width: 190; font.pixelSize: 10; color: "#8a5a00"; elide: Text.ElideRight; text: modelData.flagged }
+                                    Text { width: 140; font.pixelSize: 11; color: "#d0364a"; text: modelData.removed ? "已剔除（" + modelData.removedBy + "）" : modelData.proposed ? "勾选剔除（待确认）" : modelData.suggested ? "建议剔除" : "" } } } }
             }
         }
     }

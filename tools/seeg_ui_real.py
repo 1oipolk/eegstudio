@@ -3,9 +3,10 @@ to the records (read only: nothing is written beside the records themselves), th
 
     .venv/Scripts/python.exe -X utf8 tools/seeg_ui_real.py <records_seeg folder> <record id> [--aids <folder of <id>/ aids>] [--shots <folder>] [--stages] [--process] [--keep]
 
-Opens the record and looks at contacts' pictures; step ①: the assessment over the patient's timeline from the step's button (the aids of every record, in worker
-processes; ``--aids``: aids computed before, e.g. by ``seeg_assess_real.py``, are linked instead); the suggested contacts ticked and confirmed; step ②: the
-stretches in the viewer; a preview of ④; ``--stages``: ④ run for every record; ``--process``: the whole run with the audit (⑦) switched on. Prints the time of every step.
+Opens the record and looks at contacts' pictures; step ①: the assessments over the patient's timeline from the step's button (the aids of every record, in worker
+processes; ``--aids``: aids computed before, e.g. by ``seeg_assess_real.py``, are linked instead); ①'s suggestions (correlation, negative gain) ticked and
+confirmed, then ②'s (bad-stretch shares); step ②: the stretches in the viewer; a preview of ③; ``--stages``: ③ run for every record; ``--process``: the
+whole run with the audit (⑤) switched on. Prints the time of every step.
 (Not part of the test suite: it needs the data.)
 """
 import json
@@ -89,7 +90,7 @@ def main(argv):
 
     @T("switch contacts: five steps by button and one by key, timed")
     def _():
-        ui.click("step_s_assess")
+        ui.click("step_s_corr")
         ts = []
         for _i in range(5):
             t = time.time()
@@ -101,18 +102,20 @@ def main(argv):
         assert u.wait(app, lambda: not seeg.tfBusy, 60)
         return f"per switch {sum(ts) / len(ts):.2f} s (max {max(ts):.2f}); a same-shaft step {time.time() - t:.2f} s; now {seeg.focus}"
 
-    @T("step ①: the assessment over the patient's timeline from the step's button (time)")
+    @T("step ①: the assessments over the patient's timeline from the step's button (time); ① correlation / negative gain, ② bad-stretch shares")
     def _():
         t = time.time()
         ui.click("runStepButton")
         sp_idle(3600)
-        a = sp.session.assessment()
-        assert a is not None and sp.cards[0]["ranState"] == "ran", sp.message
+        a, c = sp.session.assessment(), sp.session.corr_assessment()
+        assert a is not None and c is not None and sp.cards[0]["ranState"] == "ran", sp.message
         assert seeg.qualityName == "最新", seeg.qualityName
         ui.shot("r02_wall")
-        tl = a["timeline"]
+        tl, ctl = a["timeline"], c["timeline"]
         top = sorted(tl["contacts"], key=lambda r: -r["share"])[:6]
-        return f"{time.time() - t:.0f} s; candidates {tl['candidates']}; top shares " + ", ".join(f"{r['name']} {r['share'] * 100:.0f} %" for r in top)
+        neg = sorted(ctl["contacts"], key=lambda r: -r["neg_share"])[:3]
+        return (f"{time.time() - t:.0f} s; ① candidates {ctl['candidates']} (top inverted " + ", ".join(f"{r['name']} {r['neg_share'] * 100:.1f} %" for r in neg)
+                + f"); ② candidates {tl['candidates']}; top shares " + ", ".join(f"{r['name']} {r['share'] * 100:.0f} %" for r in top))
 
     @T("step ①'s overview of the whole timeline: drawn from the aids (time), both drawings; a click in another record opens it at that moment")
     def _():
@@ -143,30 +146,36 @@ def main(argv):
         return (f"{len(lay['rows'])} rows x {lay['row_h']} px, {lay['width']} px wide, {len(lay['records'])} records; band drawn in {t_band:.2f} s (incl. the delay), "
                 f"small pictures {t_tf:.2f} s; a click in {other['id']}: opened and pictures in {t_click:.1f} s")
 
-    @T("step ①: the suggested contacts are listed with share and reason, NOT ticked; the person ticks them; confirming asks for the name, then removes them in every record")
+    @T("steps ① and ②: each step's suggestions are listed with share and reason, NOT ticked; the person ticks them; confirming asks for the name, then removes them in every record")
     def _():
-        ui.click("step_s_assess")
-        cand = sp.session.assessment()["timeline"]["candidates"]
-        for c in cand:
-            assert ui.has(f"cand_{c}") and ui.prop(f"cand_{c}", "checked") is False, c
-            ui.click(f"cand_{c}")
-            assert ui.prop(f"cand_{c}", "checked") is True, c
-        ui.click("confirmStepButton")
-        assert "操作者" in sp.message, sp.message
-        ui.type("Dr Real")
-        ui.click("step_s_assess")
-        t = time.time()
-        ui.click("confirmStepButton")
-        u.pump(app, 200)
-        assert sp.cards[0]["confirmed"], sp.message
+        out, removed, t_conf = [], [], []
+        for k, (step, which) in enumerate((("s_corr", "corr"), ("s_bad", "bad"))):
+            ui.click("step_" + step)
+            cand = [r["name"] for r in sp.session.contact_candidates(which) if r["candidate"]]
+            for c in cand:
+                assert ui.has(f"cand_{c}") and ui.prop(f"cand_{c}", "checked") is False, c
+                ui.click(f"cand_{c}")
+                assert ui.prop(f"cand_{c}", "checked") is True, c
+            if k == 0:
+                ui.click("confirmStepButton")
+                assert "操作者" in sp.message, sp.message
+                ui.type("Dr Real")
+                ui.click("step_" + step)
+            t = time.time()
+            ui.click("confirmStepButton")
+            u.pump(app, 200)
+            t_conf.append(time.time() - t)
+            assert sp.cards[k]["confirmed"], sp.message
+            removed += cand
+            out.append(f"{step} {cand}")
         for i in sp.session.ids:
-            assert sorted(sp.session.removed_in(i)) == sorted(cand), (i, sp.session.removed_in(i))  # (the same contacts; the order is the order they were ticked in)
+            assert sorted(sp.session.removed_in(i)) == sorted(removed), (i, sp.session.removed_in(i))  # (the same contacts; the order is the order they were ticked in)
         ui.shot("r03_step3")
-        return f"confirmed in {time.time() - t:.1f} s; removed {sp.session.removed_in(rid)}"
+        return f"confirmed in {max(t_conf):.1f} s; " + "; ".join(out)
 
     @T("step ②: the stretches in the viewer (the marks tab lists them)")
     def _():
-        ui.click("step_s_stretch")
+        ui.click("step_s_bad")
         t = time.time()
         ui.click("checkMarks")
         u.pump(app, 300)
@@ -177,34 +186,34 @@ def main(argv):
             reasons[g["reason"]] = reasons.get(g["reason"], 0) + 1
         return f"{time.time() - t:.1f} s; {len(backend.badGroups)} spans; by reason {reasons}"
 
-    @T("a preview of ④ (low-pass + decimation) against ③ on the viewer")
+    @T("a preview of ③ (the filters, the main band before the reference) against ② on the viewer")
     def _():
         ui.item("pages").setProperty("currentIndex", 1)
         u.pump(app, 100)
-        ui.click("step_s_lp")
+        ui.click("step_s_filter")
         t = time.time()
         ui.click("previewButton")
         sp_idle(600)
-        assert backend.paneKeys == ["S3", "S4"], backend.paneKeys
-        w = backend.vm.sources["S4"].window(600.0, 610.0)
+        assert backend.paneKeys == ["S2", "S3"], backend.paneKeys
+        w = backend.vm.sources["S3"].window(600.0, 610.0)
         ui.shot("r05_preview_lp")
         return f"{time.time() - t:.1f} s; a 10 s window {w.shape}"
 
     if "--stages" in argv:
-        @T("④ run for every record of the patient (stored stage pyramids; time)")
+        @T("③ run for every record of the patient (stored stage pyramids; time)")
         def _():
             ui.item("pages").setProperty("currentIndex", 1)
             u.pump(app, 100)
-            ui.click("step_s_lp")
+            ui.click("step_s_filter")
             t = time.time()
             ui.click("runStepButton")
             sp_idle(7200)
-            c = next(c for c in sp.cards if c["name"] == "s_lp")
+            c = next(c for c in sp.cards if c["name"] == "s_filter")
             assert c["ranState"] == "ran", (c["ranState"], sp.message)
             return f"{time.time() - t:.0f} s; {c['ranText']}"
 
     if "--process" in argv:
-        @T("the whole run from the header with the audit (⑦) on: every record; the results, the audit's marks (time)")
+        @T("the whole run from the header with the audit (⑤) on: every record; the results, the audit's marks (time)")
         def _():
             ui.item("pages").setProperty("currentIndex", 1)
             u.pump(app, 100)

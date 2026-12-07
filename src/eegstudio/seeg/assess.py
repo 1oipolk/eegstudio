@@ -273,7 +273,6 @@ def assess_correlation(record: SeegRecord, quality: Quality, cfg: dict) -> CorrA
     """Step 1: the neighbour correlation (a robust outlier below the other contacts, counted only where a neighbour is itself fine: no hard fault, not an outlier
     itself) and the negative gain against the shaft's median. Stimulation and events of the whole recording are left out, as in step 2. Nothing here depends on step
     2's thresholds."""
-    q = cfg["quality"]
     contacts = quality.contacts
     seg_s = float(quality.info.get("seg_s", 10.0))
     nseg = int(quality.info["segments"])
@@ -293,7 +292,7 @@ def assess_correlation(record: SeegRecord, quality: Quality, cfg: dict) -> CorrA
         for a, b in hard[c]:
             hard_seg[i, max(int(a // seg_s), 0):min(int(b // seg_s) + 1, nseg)] = True
     feats = quality.features
-    lim = float(q["z_limit"])
+    lim = float(cfg["correlation"]["z_limit"])
     res = CorrAssessment(record.id, record.duration, seg_s, list(contacts))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
@@ -325,10 +324,10 @@ def assess_correlation(record: SeegRecord, quality: Quality, cfg: dict) -> CorrA
 
 def timeline_correlation(items: list[CorrAssessment], cfg: dict) -> dict:
     """Step 1 over the patient's records: {contacts: [{name, corr_share, neg_share, neg_usable, gain, corr, records, per_record, candidate, why}], candidates}."""
-    c = cfg["contacts"]
-    share_max = float(c.get("corr_share_max", c["bad_share_max"]))
-    neg_min = int(c.get("neg_min_segments", NEG_MIN_SEGMENTS))
-    neg_share = float(c.get("neg_share", NEG_SHARE))
+    c = cfg["correlation"]
+    share_max = float(c["share_max"])
+    neg_min = int(c["neg_min_segments"])
+    neg_share = float(c["neg_share"])
     names: list[str] = []
     for it in items:
         names += [n for n in it.contacts if n not in names]
@@ -358,9 +357,10 @@ def timeline_correlation(items: list[CorrAssessment], cfg: dict) -> dict:
 
 
 def removed_contacts(tl: dict | None, cfg: dict) -> list[str]:
-    """The contacts removed for the whole timeline: those the person ticked (``contacts.remove``). The candidates over the thresholds are suggestions only: they are
+    """The contacts removed for the whole timeline: those the person ticked in step ① or ② (``contacts.remove_corr`` / ``remove_bad``). The candidates over the
+    thresholds are suggestions only (unless a step's switch ticks them by the threshold): they are
     never ticked for the person (2026-12-04: "the automatic judgement is an aid, the person's judgement matters most")."""
-    return list(dict.fromkeys(cfg["contacts"]["remove"]))
+    return list(dict.fromkeys(cfg["contacts"]["remove_corr"] + cfg["contacts"]["remove_bad"]))
 
 
 def removed_in(rid: str, removed: list[str], cfg: dict, contacts: list[str]) -> list[str]:
@@ -392,7 +392,17 @@ def stretch_marks(it: RecordAssessment, removed: list[str]) -> list[dict]:
     return out
 
 
+CORR_VERSION = 1
+
+
+def corr_key(items_keys: list[str], cfg: dict) -> str:
+    """What step ①'s assessment depends on: the records' aids, the stimulation windows (left out) and the correlation's thresholds (not its switch)."""
+    st = {k: cfg["stim"][k] for k in ("margin_before_s", "margin_after_s", "open_s")}
+    c = {k: v for k, v in cfg["correlation"].items() if k != "auto"}
+    return hashlib.sha1(json.dumps([CORR_VERSION, NEG_GAIN, NEG_CORR, items_keys, st, c], sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
 def key(items_keys: list[str], cfg: dict) -> str:
-    """What the timeline's assessment depends on: the records' aids and the thresholds of steps ① and ②."""
+    """What step ②'s assessment (the bad stretches) depends on: the records' aids, the stimulation windows and the thresholds of step ②."""
     st = {k: cfg["stim"][k] for k in ("margin_before_s", "margin_after_s", "open_s")}  # (how the stimulation is handled does not change what is assessed: only its windows)
     return hashlib.sha1(json.dumps([ASSESS_VERSION, items_keys, st, cfg["quality"]], sort_keys=True, default=str).encode()).hexdigest()[:16]

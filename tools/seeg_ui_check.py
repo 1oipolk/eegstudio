@@ -311,19 +311,19 @@ def main(argv: list[str]) -> int:
         assert wait(app, lambda: not parts["timeline"].busy, 120)
         pump(app, 150)
 
-    @step("the step page: seven steps in their order, step ① selected first; the panel on the right follows the selected step")
+    @step("the step page: five steps in their order, step ① selected first; the panel on the right follows the selected step")
     def _():
         names = [c["name"] for c in sp.cards]
-        assert names == ["s_assess", "s_stretch", "s_hp", "s_lp", "s_ref", "s_hfo", "s_audit"], names
-        assert sp.selected == "s_assess" and ui.visible_on_screen(ui.item("seegWorkbench")) and ui.prop("cardTitle", "text") == "① 质量评估与坏触点"
+        assert names == ["s_corr", "s_bad", "s_filter", "s_ref", "s_audit"], names
+        assert sp.selected == "s_corr" and ui.visible_on_screen(ui.item("seegWorkbench")) and ui.prop("cardTitle", "text") == "① 相关性与坏触点"
         for n in names:
             assert ui.has("step_" + n), n
         assert ui.visible_on_screen(ui.item("focusName")) and not ui.visible_on_screen(ui.item("checkMarks"))  # (① : the pictures; the marks belong to ②)
-        assert ui.prop("runStepButton", "text") == "运行质量评估（全部记录）"
+        assert ui.prop("runStepButton", "text") == "运行相关性评估（全部记录）"
         assert "病人时间线" in ui.prop("seegPrepTitle", "text") and "2 个记录" in ui.prop("seegPrepTitle", "text")
-        ui.click("step_s_stretch")
-        assert sp.selected == "s_stretch" and ui.prop("cardTitle", "text").startswith("② 坏段") and ui.visible_on_screen(ui.item("checkMarks"))
-        ui.click("step_s_assess")
+        ui.click("step_s_bad")
+        assert sp.selected == "s_bad" and ui.prop("cardTitle", "text").startswith("② 坏段与坏道") and ui.visible_on_screen(ui.item("checkMarks"))
+        ui.click("step_s_corr")
         ui.shot("01a_step_page")
 
     @step("clicking a contact's row in the table puts it in focus (and highlights the row)")
@@ -474,11 +474,17 @@ def main(argv: list[str]) -> int:
         assert not rows["H'2"]["candidate"] and rows["H'2"]["hard_s"] > 0
         assert rows["A'2"]["share"] < 0.05  # (saturated during the stimulation only: not its fault)
 
-    @step("step ①: the contact over the threshold is suggested, NOT ticked; the person ticks it; the table's button ticks another; confirming needs the name (the box flashes); then they are removed in every record; a record's own exception")
+    @step("step ①: its own list (correlation only); confirmed with nothing ticked, nothing is removed")
     def _():
-        ui.click("step_s_assess")
-        assert sp.selected == "s_assess" and ui.has("cand_B'3") and ui.prop("cand_B'3", "checked") is False and "B'3" not in sp.proposed
-        assert any("没有替你勾上" in i["text"] for i in sp.cards[0]["issues"]), sp.cards[0]["issues"]
+        ui.click("step_s_corr")
+        assert sp.selected == "s_corr" and "B'3" not in sp.session.suggested("corr")  # (saturated 8 s: a bad stretch for ②, not a contact that fits none of its neighbours)
+        assert sp.session.corr_assessment() is not None and all(r["name"] != "B'3" for r in sp.session.contact_candidates("corr"))
+
+    @step("step ②: the contact over the threshold is suggested, NOT ticked; the person ticks it; the table's button ticks another; confirming needs the name (the box flashes); then they are removed in every record; a record's own exception")
+    def _():
+        ui.click("step_s_bad")
+        assert sp.selected == "s_bad" and ui.has("cand_B'3") and ui.prop("cand_B'3", "checked") is False and "B'3" not in sp.proposed
+        assert any("没有替你勾上" in i["text"] for i in sp.cards[1]["issues"]), sp.cards[1]["issues"]
         assert next(r for r in seeg.contacts if r["name"] == "B'3")["suggested"]
         ui.click("cand_B'3")
         assert "B'3" in sp.proposed and ui.prop("cand_B'3", "checked") is True
@@ -497,20 +503,20 @@ def main(argv: list[str]) -> int:
         assert ui.item("globalOperator").property("activeFocus") is True, "the name field did not take the focus"
         ui.type("Dr Test")
         assert sp.operatorName == "Dr Test" and seeg.operatorName == "Dr Test"
-        ui.click("step_s_assess")
+        ui.click("step_s_bad")
         ui.click("confirmStepButton")
         assert sp.session.removed_in(ids[0]) == ["B'3", "B'4"] and sp.session.removed_in(ids[1]) == ["B'3", "B'4"], sp.message
         assert next(r for r in seeg.contacts if r["name"] == "B'3")["removed"]
-        ui.click("step_s_assess")
+        ui.click("step_s_bad")
         seeg.setFocus("B'4")
         pump(app, 100)
         assert ui.visible_on_screen(ui.item("exceptionsRow"))
         ui.click(f"exKeep_{ids[1]}")  # the second record keeps B'4
         assert any(e["record"] == ids[1] and e["contact"] == "B'4" and e["action"] == "keep" for e in sp.exceptions)
-        assert sp.cards[0]["confirmed"] is False  # (changed since the confirmation: to be confirmed again)
+        assert sp.cards[1]["confirmed"] is False  # (changed since the confirmation: to be confirmed again)
         ui.click("confirmStepButton")
         assert sp.session.removed_in(ids[1]) == ["B'3"] and sp.session.removed_in(ids[0]) == ["B'3", "B'4"]
-        ui.click("step_s_assess")
+        ui.click("step_s_bad")
         ui.click(f"exKeep_{ids[1]}")
         ui.click(ui.find("contactCheck_B'4"))
         ui.click("restoreButton")
@@ -518,50 +524,51 @@ def main(argv: list[str]) -> int:
         assert sp.session.removed_in(ids[0]) == ["B'3"] and sp.session.removed_in(ids[1]) == ["B'3"], sp.message
         ui.shot("03b_step1_contacts")
 
-    @step("step ②: the stimulation's reach and handling, and the four methods for short stretches, from lists that say what is causal; the default for stretches is 'marked, out of the reference'")
+    @step("step ②: the stimulation's reach and the three handlings (mask / zero / interpolation, each keeping the mask; the lists say what is decided afterwards); mask is the default")
     def _():
-        ui.click("step_s_stretch")
-        card = next(c for c in sp.cards if c["name"] == "s_stretch")
-        labels_ = next(p for p in card["key"] if p["key"] == "stim.handling")["choiceLabels"]
-        assert any("（因果）" in t for t in labels_) and any("（非因果）" in t for t in labels_) and any("范围事后定" in t for t in labels_), labels_
+        ui.click("step_s_bad")
+        card = next(c for c in sp.cards if c["name"] == "s_bad")
+        p = next(p for p in card["key"] if p["key"] == "stim.handling")
+        assert p["choices"] == ["exclude", "zero", "neighbours"] and p["value"] == "exclude" and p["choiceLabels"][0].startswith("掩码"), p
+        assert all("范围事后定" in t for t in p["choiceLabels"]), p["choiceLabels"]
         ui.choose("param_stim.handling", "置零")
         assert sp.session.cfg["stim"]["handling"] == "zero", sp.session.cfg["stim"]
         ui.choose("param_stim.scope", "同轴")
         assert sp.session.cfg["stim"]["scope"] == "near2"
-        ui.choose("param_stim.handling", "只标出")
+        ui.choose("param_stim.handling", "掩码")
         ui.choose("param_stim.scope", "被刺激")
-        assert sp.session.cfg["stim"] == dict(sp.session.cfg["stim"], handling="keep", scope="marked")
-        card = next(c for c in sp.cards if c["name"] == "s_stretch")
+        assert sp.session.cfg["stim"] == dict(sp.session.cfg["stim"], handling="exclude", scope="marked")
+        card = next(c for c in sp.cards if c["name"] == "s_bad")
         p = next(p for p in card["key"] if p["key"] == "stretch.handling")
-        assert p["choices"] == ["exclude", "neighbours", "zero", "keep"] and p["value"] == "exclude" and p["choiceLabels"][0].startswith("标出·不进参考"), p
-        ui.choose("param_stretch.handling", "同轴邻点")
+        assert p["choices"] == ["exclude", "zero", "neighbours"] and p["value"] == "exclude", p
+        ui.choose("param_stretch.handling", "插值")
         assert sp.session.cfg["stretch"]["handling"] == "neighbours"
-        ui.choose("param_stretch.handling", "标出·不进参考")
+        ui.choose("param_stretch.handling", "掩码")
         assert sp.session.cfg["stretch"]["handling"] == "exclude" and ui.visible_on_screen(ui.item("checkMarks"))
 
     @step("a preview: the viewer shows the step against the one before it; the steps not reached yet are locked in the viewer")
     def _():
-        ui.click("step_s_stretch")
+        ui.click("step_s_bad")
         ui.click("previewButton")
         sp_idle()
-        assert sp.workActive and set(sp.lockedStages) == {"S3", "S4"}, sp.lockedStages  # (③ ④ come after ②; ⑤ ⑥ are results: never locked)
-        assert set(backend.lockedStages) == {"S3", "S4"} and backend.paneKeys == ["S1", "S2"], (backend.lockedStages, backend.paneKeys)
-        ui.click("step_s_lp")
+        assert sp.workActive and set(sp.lockedStages) == {"S3"}, sp.lockedStages  # (③ comes after ②; ④'s S5 / S6 are results: never locked)
+        assert set(backend.lockedStages) == {"S3"} and backend.paneKeys == ["S1", "S2"], (backend.lockedStages, backend.paneKeys)
+        ui.click("step_s_filter")
         ui.click("previewButton")
         sp_idle()
-        assert backend.paneKeys == ["S3", "S4"] and not backend.lockedStages, (backend.paneKeys, backend.lockedStages)
-        w = backend.vm.sources["S4"].window(30.0, 32.0)
-        assert w.shape[1] == 1000 and np.isfinite(w[backend.vm.sources["S4"].names.index("A'1")]).all()
+        assert backend.paneKeys == ["S2", "S3"] and not backend.lockedStages, (backend.paneKeys, backend.lockedStages)
+        w = backend.vm.sources["S3"].window(30.0, 32.0)
+        assert w.shape[1] == 1000 and np.isfinite(w[backend.vm.sources["S3"].names.index("A'1")]).all()
 
-    @step("run up to a step (④): every record's stage is stored; the viewer draws it over the whole timeline at once")
+    @step("run up to a step (③): every record's stage is stored; the viewer draws it over the whole timeline at once")
     def _():
-        ui.click("step_s_lp")
+        ui.click("step_s_filter")
         assert ui.prop("runStepButton", "text") == "运行到此步"
         ui.click("runStepButton")
         sp_idle()
-        c = next(c for c in sp.cards if c["name"] == "s_lp")
+        c = next(c for c in sp.cards if c["name"] == "s_filter")
         assert c["ranState"] == "ran" and "2/2" in c["ranText"], c["ranText"]
-        src = backend.vm.sources["S4"]
+        src = backend.vm.sources["S3"]
         assert src.pyramid_for(0.0, backend.vm.duration)
         lo, hi = src.envelope(0.0, backend.vm.duration, 300)
         assert np.isfinite(lo).any()
@@ -574,7 +581,7 @@ def main(argv: list[str]) -> int:
         ui.click("preset_retro")
         assert sp.preset == "retro" and sp.session.cfg["filter"]["main_filter"] == "fir" and sp.session.cfg["hfo"]["filter"] == "fir", sp.session.cfg["filter"]
         assert "非因果" in ui.prop("seegStateText", "text") and "“非因果”这套" in ui.prop("seegStateText", "text")
-        c = next(c for c in sp.cards if c["name"] == "s_lp")
+        c = next(c for c in sp.cards if c["name"] == "s_filter")
         assert c["ranState"] == "stale"  # (the stored stage is for the other filter)
         ui.click("seegParamsButton")
         pump(app, 150)
@@ -583,20 +590,20 @@ def main(argv: list[str]) -> int:
 
     @step("a value outside the step's rules is refused on the step's own row with the reason")
     def _():
-        ui.click("step_s_lp")
+        ui.click("step_s_filter")
         ui.click("param_filter.lowpass_hz")
         QTest.keyClick(ui.view, "a", Qt.KeyboardModifier.ControlModifier)
         ui.type("300")
         ui.key(Qt.Key.Key_Return)
-        c = next(c for c in sp.cards if c["name"] == "s_lp")
+        c = next(c for c in sp.cards if c["name"] == "s_filter")
         assert any(i["level"] == "error" and "一半" in i["text"] for i in c["issues"]), c["issues"]
         ui.click("param_filter.lowpass_hz")
         QTest.keyClick(ui.view, "a", Qt.KeyboardModifier.ControlModifier)
         ui.type("120")
         ui.key(Qt.Key.Key_Return)
-        assert sp.session.cfg["filter"]["lowpass_hz"] == 120.0 and not any(i["level"] == "error" for i in next(c for c in sp.cards if c["name"] == "s_lp")["issues"])
+        assert sp.session.cfg["filter"]["lowpass_hz"] == 120.0 and not any(i["level"] == "error" for i in next(c for c in sp.cards if c["name"] == "s_filter")["issues"])
 
-    @step("step ⑤: the reference from the list; tick two contacts, 'add this pair' goes into the patient's table; reset")
+    @step("step ④: the reference from the list; tick two contacts, 'add this pair' goes into the patient's table; reset")
     def _():
         ui.click("step_s_ref")
         assert ui.visible_on_screen(ui.item("pairButton"))
@@ -612,16 +619,16 @@ def main(argv: list[str]) -> int:
         ui.click("resetMontage")
         assert sp.session.cfg["reference"]["pairs"] is None and "A'1-A'3" not in seeg.montageRows
 
-    @step("step ⑥: the HFO band is switched on from its box in the step strip; the fast ripple band chosen")
+    @step("step ③: the HFO band is switched on with its box on the filter step (every filter in one step); the fast ripple band chosen")
     def _():
-        assert not next(c for c in sp.cards if c["name"] == "s_hfo")["enabled"]
-        ui.click("include_s_hfo")
+        ui.click("step_s_filter")
+        assert not sp.session.cfg["hfo"]["enabled"]
+        ui.click("part_hfo.enabled")
         assert sp.session.cfg["hfo"]["enabled"] is True
-        ui.click("step_s_hfo")
         ui.choose("param_hfo.preset", "快涟波")
         assert sp.session.cfg["hfo"]["preset"] == "fast_ripple"
 
-    @step("the whole run from the header: every record with the confirmed removal and the stretches out of the reference; the viewer has ⑤ and ⑥")
+    @step("the whole run from the header: every record with the confirmed removal and the stretches out of the reference; the viewer has ④'s main band and HFO band")
     def _():
         ui.click("seegRunAll")
         sp_idle(300)
@@ -632,22 +639,22 @@ def main(argv: list[str]) -> int:
         pump(app, 200)
         assert wait(app, lambda: not parts["timeline"].busy, 120)
         keys = [x["key"] for x in backend.steps]
-        assert keys == ["S0", "S1", "S2", "S3", "S4", "S5", "S6"], keys
-        assert ui.prop("stageA_S5", "text") == "S5 ⑤参考" and ui.prop("stageA_S6", "text") == "S6 ⑥HFO"
+        assert keys == ["S0", "S1", "S2", "S3", "S5", "S6"], keys
+        assert ui.prop("stageA_S5", "text") == "S5 ④参考" and ui.prop("stageA_S6", "text") == "S6 ④HFO"
         ui.click("stageA_S6")
         assert backend.paneKeys[0] == "S6"
         ui.click("stageA_S0")
         ui.shot("04_after_run")
         return seeg.resultSummary
 
-    @step("step ⑦: switched on from its box, run from its page: every current result audited (the results stay fresh), the card says what it found")
+    @step("step ⑤: switched on from its box, run from its page: every current result audited (the results stay fresh), the card says what it found")
     def _():
         ui.item("pages").setProperty("currentIndex", 1)
         pump(app, 100)
         ui.click("include_s_audit")
         assert sp.session.cfg["audit"]["enabled"] is True and sp.state == "fresh"
         ui.click("step_s_audit")
-        assert ui.prop("cardTitle", "text") == "⑦ 残余复检"
+        assert ui.prop("cardTitle", "text") == "⑤ 残余复检"
         ui.click("runStepButton")
         sp_idle(300)
         c = next(c for c in sp.cards if c["name"] == "s_audit")
@@ -661,7 +668,7 @@ def main(argv: list[str]) -> int:
     def _():
         ui.item("pages").setProperty("currentIndex", 1)
         pump(app, 100)
-        ui.click("step_s_stretch")
+        ui.click("step_s_bad")
         ui.click("checkMarks")
         pump(app, 300)
         assert ui.prop("pages", "currentIndex") == 2
@@ -737,7 +744,7 @@ def main(argv: list[str]) -> int:
     def _():
         ui.item("pages").setProperty("currentIndex", 1)
         pump(app, 100)
-        ui.click("step_s_assess")
+        ui.click("step_s_corr")
         assert wait(app, lambda: any(r["name"] == "B'3" for r in seeg.overviewLayout.get("rows", [])), 5)
         b3 = next(r for r in seeg.overviewLayout["rows"] if r["name"] == "B'3")
         assert b3["suggested"] and b3["removed"], b3  # (B'3: suggested, ticked and confirmed earlier)

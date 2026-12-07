@@ -51,16 +51,18 @@ def test_a_window_on_demand_agrees_with_the_streamed_stage_after_its_warm_up(tmp
 def test_run_up_to_a_step_stores_its_stage_and_a_change_makes_it_stale(work):  # noqa: F811
     g = SeegGroupSession(work, work / "records_seeg", "p1", "tester", jobs=1)
     g.ensure_working()
-    assert g.stage_state("s_hp") == "none" and g.stage_state("s_lp") == "none"
-    info = g.run_step("s_lp")
-    assert info["failed"] == [] and g.stage_state("s_lp") == "ran" and g.stage_counts("s_lp") == dict(ran=2, total=2)
-    f = stage_file(g, "P1", "s_lp")
+    assert g.stage_state("s_filter") == "none"
+    info = g.run_step("s_filter")
+    assert info["failed"] == [] and g.stage_state("s_filter") == "ran" and g.stage_counts("s_filter") == dict(ran=2, total=2)
+    f = stage_file(g, "P1", "s_filter")
     with np.load(f) as z:
-        assert int(z["samples"]) == 120 * 500  # (120 s at the output rate, 500 Hz)
+        assert int(z["samples"]) == 120 * 500  # (the main band before the reference: 120 s at the output rate, 500 Hz)
     g.set_value("filter.lowpass_hz", 100)
-    assert stage_state(g, "P1", "s_lp") == "stale" and g.stage_state("s_lp") == "stale" and stage_file(g, "P1", "s_lp") is None
-    run_stage(g, "P1", "s_hp")
-    assert stage_state(g, "P1", "s_hp") == "ran"
+    assert stage_state(g, "P1", "s_filter") == "stale" and g.stage_state("s_filter") == "stale" and stage_file(g, "P1", "s_filter") is None
+    run_stage(g, "P1", "s_filter")
+    assert stage_state(g, "P1", "s_filter") == "ran"
+    g.set_value("reference.kind", "average")  # (step ④, after ③: its stored stage stays)
+    assert stage_state(g, "P1", "s_filter") == "ran"
 
 
 def test_the_working_state_has_a_stage_per_step_and_the_masks_of_the_steps(work):  # noqa: F811
@@ -68,7 +70,7 @@ def test_the_working_state_has_a_stage_per_step_and_the_masks_of_the_steps(work)
     g.ensure_working()
     st = build_working_state(g)
     vm = st["vm"]
-    assert list(vm.sources) == ["S0", "S1", "S2", "S3", "S4", "S5"] and st["records"] == ["P1", "P2"]  # (S6 only with a current HFO result)
+    assert list(vm.sources) == ["S0", "S1", "S2", "S3", "S5"] and st["records"] == ["P1", "P2"]  # (S4 / S6: the HFO band, only when it is on and with a current result)
     reasons = {(m["channel"], m["reason"]) for m in vm.masks_raw}
     assert not any(r in ("removed", "proposed") for _, r in reasons)  # (a suggestion is not ticked: nothing struck out)
     g.toggle_candidate("A'3")
@@ -76,11 +78,11 @@ def test_the_working_state_has_a_stage_per_step_and_the_masks_of_the_steps(work)
     assert ("A'3", "proposed") in reasons and not any(r == "removed" for _, r in reasons)  # ticked for removal, not confirmed yet
     assert any(c == "B'2" and "saturation" in r for c, r in reasons)
     g.set_exception("P2", "A'3", "keep")
-    g.confirm_step("s_assess", "tester")
+    g.confirm_step("s_bad", "tester")
     st = build_working_state(g)
     vm = st["vm"]
     assert any(m["channel"] == "A'3" and m["reason"] == "removed" for m in vm.masks_raw)
-    s6 = vm.sources["S4"]  # (④ low-pass: the chain's own S6)
+    s6 = vm.sources["S3"]  # (③ the main band before the reference: the chain's own S6)
     assert "A'3" in s6.names  # (P2 keeps it: the timeline has the row, empty in P1)
     seg1 = st["timeline"].segment("P1")
     w = s6.window(seg1.offset + 30.0, seg1.offset + 32.0)
@@ -90,11 +92,11 @@ def test_the_working_state_has_a_stage_per_step_and_the_masks_of_the_steps(work)
     assert np.isfinite(w2[s6.names.index("A'3")]).all()
     g.run()
     st = build_working_state(g)
-    assert st["vm"].sources["S5"].label.startswith("⑤") and "预览" not in st["vm"].sources["S5"].label  # (now the stored result)
+    assert st["vm"].sources["S5"].label.startswith("④") and "预览" not in st["vm"].sources["S5"].label  # (now the stored result)
     lo, hi = st["vm"].sources["S5"].envelope(0.0, st["vm"].duration, 400)
     assert np.isfinite(lo).any()
-    g.run_step("s_lp")
-    big = build_working_state(g)["vm"].sources["S4"]
+    g.run_step("s_filter")
+    big = build_working_state(g)["vm"].sources["S3"]
     lo, hi = big.envelope(0.0, big.duration, 300)  # a long span: from the stored pyramid at once
     assert big.pyramid_for(0.0, big.duration) and np.isfinite(lo).any()
     assert ch.changes_raw("zero") and not ch.changes_raw("exclude") and sc.defaults()["stretch"]["handling"] == "exclude"
@@ -131,5 +133,5 @@ def test_the_final_steps_preview_has_a_whole_record_envelope_made_once_for_what_
     assert fresh.pyr is None and load_preview(preview_file(g, "P1", preview_sig(g, "P1"))) is None
     g.set_value("filter.lowpass_hz", 120)
     g.toggle_candidate("A'3")
-    g.confirm_step("s_assess", "tester")
+    g.confirm_step("s_bad", "tester")
     assert preview_sig(g, "P1") != sig  # (a contact removed)

@@ -18,15 +18,21 @@ class SeegPrepBackend(PrepBackend):
         super().__init__(group, operator, cs=SEEG)
         self.changed.connect(self.seegChanged)
 
-    # ------------------------------------------------------------------ step ①: the list, the records' exceptions
+    # ------------------------------------------------------------------ steps ① and ②: the lists, the records' exceptions
+    LISTS = {"contacts.remove_corr": "corr", "contacts.remove_bad": "bad"}
+
+    def _which(self) -> str:
+        """The list a click from the contact table or the picture panel goes to: the step on screen (① or ②; any other step: ②'s)."""
+        return "corr" if self._selected == "s_corr" else "bad"
+
     @pyqtSlot(str, str)
     def toggleChannel(self, key, name):
-        """A click on a row of step ①'s list (ticked = removed for the timeline)."""
+        """A click on a row of step ① or ②'s list (ticked = removed for the timeline)."""
         if self._running:
             return
-        if key == "contacts.remove" and hasattr(self.session, "toggle_candidate"):
+        if key in self.LISTS and hasattr(self.session, "toggle_candidate"):
             try:
-                self.session.toggle_candidate(name)
+                self.session.toggle_candidate(name, self.LISTS[key])
                 self._message = ""
             except ValueError as e:
                 self._message = str(e)
@@ -37,11 +43,13 @@ class SeegPrepBackend(PrepBackend):
 
     @pyqtSlot(str, bool)
     def setProposed(self, name, on):
-        """Put a contact on step ①'s list or take it off (the contact table's and the picture panel's buttons): in force when step ① is confirmed."""
+        """Put a contact on the list of the step on screen (① or ②) or take it off (the contact table's and the picture panel's buttons): in force when that step is
+        confirmed."""
         if self._running or not hasattr(self.session, "proposed_removed"):
             return
-        if (name in self.session.proposed_removed()) != bool(on):
-            self.toggleChannel("contacts.remove", name)
+        which = self._which()
+        if (name in self.session.proposed_removed(which)) != bool(on):
+            self.toggleChannel(f"contacts.remove_{which}", name)
 
     @pyqtProperty("QStringList", notify=seegChanged)
     def proposed(self):
@@ -78,7 +86,7 @@ class SeegPrepBackend(PrepBackend):
     @pyqtSlot(str, result=bool)
     def confirmStep(self, name):
         ok = super().confirmStep(name)
-        if ok and name == "s_assess":
+        if ok and name in ("s_corr", "s_bad"):
             self.contactsChanged.emit()  # (the removals are in force now: every record's own decisions follow)
         return ok
 

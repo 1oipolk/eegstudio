@@ -95,11 +95,11 @@ def test_the_timeline_lists_only_what_is_bad_for_a_large_share(timeline):
     assert asx.timeline(items, strict)["candidates"] == ["A'3", "B'2"]
     # the person's choices: the candidates are suggestions only (nothing removed until ticked), the ticks, a record's own exceptions
     assert asx.removed_contacts(tl, cfg) == []
-    cfg["contacts"].update(remove=["A'3", "H'4"], exceptions={"R2": dict(keep=["A'3"], remove=["B'5"])})
+    cfg["contacts"].update(remove_bad=["A'3", "H'4"], exceptions={"R2": dict(keep=["A'3"], remove=["B'5"])})
     removed = asx.removed_contacts(tl, cfg)
     assert removed == ["A'3", "H'4"]
     assert asx.removed_in("R1", removed, cfg, NAMES) == ["A'3", "H'4"] and asx.removed_in("R2", removed, cfg, NAMES) == ["H'4", "B'5"]
-    cfg["contacts"]["remove"] = ["H'4"]
+    cfg["contacts"]["remove_bad"] = ["H'4"]
     assert asx.removed_contacts(tl, cfg) == ["H'4"]
     marks = asx.stretch_marks(items[0], ["A'3"])
     assert not any(m["channel"] == "A'3" for m in marks) and any(m["channel"] == "B'2" and "saturation" in m["reason"].split(";") for m in marks)

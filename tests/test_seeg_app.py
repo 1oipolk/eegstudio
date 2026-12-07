@@ -99,12 +99,12 @@ def test_removing_a_contact_and_processing_lets_go_of_the_old_result_and_shows_t
     del vm  # (this test's own hold on the old state: the application's viewer lets go by itself)
     import gc
     gc.collect()
-    sp.runStep("s_assess")
+    sp.runStep("s_bad")
     assert wait(lambda: not sp.running, 120) and sp.session.assessment() is not None, sp.message
     seeg.toggleSelect("A'1")
-    seeg.removeSelected()  # (ticked on step ①'s list: in force when the step is confirmed)
-    assert "A'1" in sp.proposed and sp.session.removed_in("R1") == []
-    assert sp.confirmStep("s_assess") and sp.session.removed_in("R1") == ["A'1"]
+    seeg.removeSelected()  # (ticked on the list of the step on screen, ②: in force when the step is confirmed)
+    assert "A'1" in sp.proposed and sp.session.proposed_removed("bad") == ["A'1"] and sp.session.removed_in("R1") == []
+    assert sp.confirmStep("s_bad") and sp.session.removed_in("R1") == ["A'1"]
     sp.run()
     assert wait(lambda: not sp.running, 120) and sp.state == "fresh" and "失败" not in sp.message, sp.message
     assert wait(lambda: not parts["timeline"].busy)
