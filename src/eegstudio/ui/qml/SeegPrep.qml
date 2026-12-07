@@ -5,10 +5,10 @@ import QtQuick.Dialogs
 
 // ② the sEEG branch's preprocessing over the patient's timeline, one step per page (the same workbench as the EEG branch's, bound to ``seegPrep``):
 //   ① quality assessment over the timeline + the contacts removed (suggestions are not ticked; in force when confirmed)  ② bad stretches (stimulation + short stretches)
-//   ③ high-pass + notch  ④ low-pass + decimation  ⑤ reference  ⑥ HFO band  ⑦ audit
+//   ③ every filter (main band, HFO band, their decimation)  ④ reference
 //   left:  the steps and the selected step's parameters, preview / run up to it / confirm it
 //   right: what the step needs to be judged: the time-frequency picture of a contact, the spectrogram wall and the contact table (①), the marks in the viewer (②),
-//          the reference editor (⑤), the causality of the parameters (③④⑥⑦)
+//          the reference editor (④), the causality of the parameters (③)
 Rectangle {
     id: page
     color: "#f4f7f9"
@@ -154,7 +154,7 @@ Rectangle {
                         CB { objectName: "checkMarks"; text: "到查看器里逐段看 →"; onClicked: seeg.checkMarks() }
                         Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#6b7a89"
                             text: "在查看器右边的“标出”标签里逐段看：可以“不是坏段”撤掉一段，也可以框选后“标出这段”；你的修改记在各自的记录里，这一步和后面步骤的确认会因此失效，要重新确认。" } } }
-                // 2 (⑤): the reference, edited by clicking contacts
+                // 2 (④): the reference, edited by clicking contacts
                 ColumnLayout { spacing: 6
                     Item { Layout.preferredHeight: 6 }
                     Lbl { Layout.leftMargin: 12; font.bold: true; text: "参考：" + seeg.params.montageLabel + "；结果 " + seeg.montageRows.length + " 行" }

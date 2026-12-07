@@ -6,7 +6,7 @@ to the records (read only: nothing is written beside the records themselves), th
 Opens the record and looks at contacts' pictures; step ①: the assessments over the patient's timeline from the step's button (the aids of every record, in worker
 processes; ``--aids``: aids computed before, e.g. by ``seeg_assess_real.py``, are linked instead); ①'s suggestions (correlation, negative gain) ticked and
 confirmed, then ②'s (bad-stretch shares); step ②: the stretches in the viewer; a preview of ③; ``--stages``: ③ run for every record; ``--process``: the
-whole run with the audit (⑤) switched on. Prints the time of every step.
+whole run. Prints the time of every step.
 (Not part of the test suite: it needs the data.)
 """
 import json
@@ -213,22 +213,17 @@ def main(argv):
             return f"{time.time() - t:.0f} s; {c['ranText']}"
 
     if "--process" in argv:
-        @T("the whole run from the header with the audit (⑤) on: every record; the results, the audit's marks (time)")
+        @T("the whole run from the header: every record; the results (time)")
         def _():
             ui.item("pages").setProperty("currentIndex", 1)
             u.pump(app, 100)
-            ui.click("include_s_audit")
-            assert sp.session.cfg["audit"]["enabled"]
             t = time.time()
             ui.click("seegRunAll")
             sp_idle(7200)
             assert sp.state == "fresh" and "失败" not in sp.message, sp.message
             info = seeg.session.result_info()
-            au = {i: sp.session.audit(i) for i in sp.session.ids}
-            assert all(a is not None for a in au.values()), au
             ui.shot("r06_after_run")
-            return (f"{time.time() - t:.0f} s; handling {info['handling']}; left out {info['left_out']}; audit marked "
-                    + ", ".join(f"{i} {a['marked_s']:.0f} s / {len(a['marks'])} marks" for i, a in au.items()))
+            return f"{time.time() - t:.0f} s; handling {info['handling']}; left out {info['left_out']}"
 
     seeg.wait_idle(10000)
     view.close()

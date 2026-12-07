@@ -103,7 +103,7 @@ def test_the_working_state_has_a_stage_per_step_and_the_masks_of_the_steps(work)
 
 
 def test_the_final_steps_preview_has_a_whole_record_envelope_made_once_for_what_it_is_made_of(work):  # noqa: F811
-    """The final step (⑤) before a run is computed on demand; its whole-record envelope is made in the background (``stages.make_preview``), stored under the
+    """The final step (④) before a run is computed on demand; its whole-record envelope is made in the background (``stages.make_preview``), stored under the
     parameters, removed contacts, handled stretches and data it is made of, and attached: long views come from it at once, short ones fall back to it."""
     from eegstudio.seeg.stages import PREVIEW_BLOCK, load_preview, make_preview, preview_file, preview_sig
     g = SeegGroupSession(work, work / "records_seeg", "p1", "tester", jobs=1)

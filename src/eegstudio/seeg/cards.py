@@ -1,13 +1,12 @@
 """The steps of the sEEG branch's preprocessing page, declared as data (Qt-free), one card per page of the step workbench (the same page as the EEG branch's:
 ``ui/prep_backend.py`` + ``qml/StepWorkbench.qml``). The table is ``seeg/config.py``'s.
 
-Five steps since 2026-12-07 (``prep/PLAN_SEEG.md``, the third round): ① the correlation: the neighbour correlation and the negative gain against the shaft's median,
+Four steps since 2026-12-07 (``prep/PLAN_SEEG.md``, the third round; the residual audit of the final signal was dropped the same day): ① the correlation: the neighbour correlation and the negative gain against the shaft's median,
 over the whole patient timeline; the contacts over the thresholds are only SUGGESTED, the person ticks the ones removed; ② the bad stretches and bad contacts: saturation
 / flat, short bursts, several features out together, the stimulation; a table of each contact's bad-time share, suggestions over the thresholds, contacts removed by hand
 or (a switch) by the threshold; every stretch handled as mask / zero / interpolation, each keeping its mask; ③ every filter: the main band (high-pass, notch, low-pass
 and its decimation) and the HFO band (band-pass and its decimation); ④ the reference, after all filters (measured: docs/p31_seeg_order.md; the reference with masked
-stretches does not commute with the filters, and at the raw rate it spreads more artefact); ⑤ an audit of the final signal. The removals of ① and ② are in force once
-their step is confirmed.
+stretches does not commute with the filters, and at the raw rate it spreads more artefact). The removals of ① and ② are in force once their step is confirmed.
 """
 from __future__ import annotations
 
@@ -97,11 +96,8 @@ CARDS: tuple[Card, ...] = (
         _p("reference.kind", "参考方式", "choice", choices=("bipolar", "average", "laplacian", "monopolar"),
            help="双极：同轴相邻相减；平均：减去全部（或同轴）好触点的平均；Laplacian：减同轴两邻点的平均（轴的两端和被剔除触点旁边的没有行）；单极：原样。配对和分组可以在右边点触点修改"),
         _p("reference.scope", "平均的范围", "choice", choices=("shaft", "global"), when=("reference.kind", "average")),
-    ), "在全部滤波之后，对主频带和 HFO 各做一次同样的参考；剔除的触点不进任何参考；掩码和置零的段在那段时间不进平均（量过：放在原始采样率上做，伪迹扩散更多）",
+    ), "在全部滤波之后，对主频带和 HFO 各做一次同样的参考；剔除的触点不进任何参考；掩码、置零和插值的段在那段时间都不进平均（量过：放在原始采样率上做，伪迹扩散更多）",
         ("reference.pairs", "reference.groups")),
-    Card("s_audit", "⑤ 残余复检", "S5", (("audit.enabled", "残余复检"),), (
-        _p("audit.z_limit", "离群阈值", "float", 3, 40, 0.5, ""),
-    ), "对最终信号再查一遍（只标出，不改信号）：某一秒里一行既远高于同一时刻的其他行、又远高于它自己的常态；前面已标出的段不再列；默认关"),
 )
 
 
@@ -109,7 +105,7 @@ class SeegCards(TableCards):
     name = "seeg"
     cards = CARDS
     first = "s_corr"
-    final = "s_audit"
+    final = "s_ref"
     never_locked = frozenset({"S5", "S6"})
 
     def defaults(self):

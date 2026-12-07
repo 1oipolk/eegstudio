@@ -1,10 +1,10 @@
 """The sEEG branch's parameter table (Qt-free): one table per patient, in sections that follow the steps of the page (``seeg/cards.py``), and its translation to the
 processing chain's ``ProcessParams`` (``seeg/process.py``) and back (an older record's ``params.json`` becomes the patient's table the first time).
 
-Sections (the five steps since 2026-12-07): ``correlation`` (① the neighbour correlation and the negative gain), ``quality`` (② the bad stretches: saturation / flat,
+Sections (the four steps since 2026-12-07): ``correlation`` (① the neighbour correlation and the negative gain), ``quality`` (② the bad stretches: saturation / flat,
 short bursts, several features out together), ``stim`` (② the stimulation: windows, reach, handling), ``stretch`` (② the short bad stretches' handling),
 ``contacts`` (the contacts removed for the whole timeline: ``remove_corr`` ticked in ①, ``remove_bad`` in ②; the thresholds of ②'s suggestions; the records'
-exceptions), ``filter`` and ``hfo`` (③ every filter: main band and HFO band, each with its decimation), ``reference`` (④), ``audit`` (⑤).
+exceptions), ``filter`` and ``hfo`` (③ every filter: main band and HFO band, each with its decimation), ``reference`` (④). (An older table's ``audit`` section is dropped: the step is gone.)
 
 The handling of a marked stretch is one of three (2026-12-07): ``exclude`` 掩码 (the default: the signal kept, out of the average reference, masked), ``zero`` 置零,
 ``neighbours`` 插值 (from the shaft's neighbours); every one keeps the mask. Older tables are brought to these by ``migrate`` (keep -> exclude, hold -> zero, linear
@@ -29,7 +29,6 @@ DEFAULTS: dict = {
     "filter": dict(highpass_enabled=True, highpass_hz=0.5, notch_enabled=False, notch_hz=50, notch_harmonics=False, main_filter="iir", lowpass_hz=120.0, out_fs=500),
     "reference": dict(kind="bipolar", scope="shaft", pairs=None, groups=None),
     "hfo": dict(enabled=False, preset="ripple", lo=80.0, hi=240.0, out_fs=1000, filter="fir_causal"),
-    "audit": dict(enabled=False, z_limit=12.0),
 }
 HANDLINGS = ("exclude", "zero", "neighbours")  # 掩码 / 置零 / 插值: the three a stretch can be given (each keeps the mask)
 HANDLING_MIGRATION = {"keep": "exclude", "hold": "zero", "linear": "neighbours", "bridge": "neighbours"}

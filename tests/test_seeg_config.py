@@ -66,7 +66,7 @@ def test_the_presets():
 def test_the_cards_cover_the_table_and_are_edited_through_it():
     keys = {k for c in SEEG.cards for k in SEEG.card_keys(c)}
     table = {f"{s}.{k}" for s, v in sc.defaults().items() for k in v}
-    assert keys <= table and [c.name for c in SEEG.cards] == ["s_corr", "s_bad", "s_filter", "s_ref", "s_audit"] and not {c.name for c in SEEG.cards} & {c.name for c in cd.CARDS}
+    assert keys <= table and [c.name for c in SEEG.cards] == ["s_corr", "s_bad", "s_filter", "s_ref"] and not {c.name for c in SEEG.cards} & {c.name for c in cd.CARDS}
     assert table - keys == set()  # every value of the table belongs to a step (its confirmation depends on it)
     cfg = sc.defaults()
     with pytest.raises(ValueError):
@@ -83,7 +83,7 @@ def test_the_cards_cover_the_table_and_are_edited_through_it():
     assert cfg["reference"]["kind"] == "monopolar" and not SEEG.is_enabled(cfg, "s_ref")
     SEEG.set_switch(cfg, "s_ref", True)
     assert cfg["reference"]["kind"] == "bipolar"
-    assert not SEEG.is_enabled(cfg, "s_audit") and SEEG.is_enabled(cfg, "s_corr") and SEEG.is_enabled(cfg, "s_filter") and not cfg["hfo"]["enabled"]
+    assert "audit" not in cfg and SEEG.is_enabled(cfg, "s_corr") and SEEG.is_enabled(cfg, "s_filter") and not cfg["hfo"]["enabled"]
     assert [p["key"] for p in SEEG.card_values(cfg, "s_ref")] == ["reference.kind"]  # (the scope only for the average)
     cfg["reference"]["kind"] = "average"
     assert [p["key"] for p in SEEG.card_values(cfg, "s_ref")] == ["reference.kind", "reference.scope"]
@@ -99,7 +99,7 @@ def test_a_steps_signature_holds_only_while_it_and_the_steps_before_it_do_not_ch
     later = copy.deepcopy(cfg)
     later["filter"]["lowpass_hz"] = 100.0  # (step ③)
     assert all(SEEG.signature(later, n) == sig[n] for n in ("s_corr", "s_bad"))
-    assert all(SEEG.signature(later, n) != sig[n] for n in ("s_filter", "s_ref", "s_audit"))
+    assert all(SEEG.signature(later, n) != sig[n] for n in ("s_filter", "s_ref"))
     pairs = copy.deepcopy(cfg)
     pairs["reference"]["pairs"] = [["A'1", "A'2"]]  # (clicked, not a parameter row: still part of the reference step)
     assert SEEG.signature(pairs, "s_ref") != sig["s_ref"] and SEEG.signature(pairs, "s_filter") == sig["s_filter"]

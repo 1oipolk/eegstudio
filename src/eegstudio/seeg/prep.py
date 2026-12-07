@@ -37,7 +37,7 @@ from .quality import Quality
 from .record import SeegRecord, list_records
 from .session import SeegSession
 
-ASSESS_CARDS = ("s_corr", "s_bad", "s_filter", "s_ref", "s_audit")  # the steps that need the assessments
+ASSESS_CARDS = ("s_corr", "s_bad", "s_filter", "s_ref")  # the steps that need the assessments
 STEPS_OF = {"corr": "s_corr", "bad": "s_bad"}  # the two steps that remove contacts
 DECISION_FILE = {"corr": "contacts_decision_corr.json", "bad": "contacts_decision.json"}
 LIST_KEY = {"corr": "remove_corr", "bad": "remove_bad"}
@@ -237,13 +237,6 @@ class SeegGroupSession:
                 auto = self.cfg["correlation"]["auto"] if which == "corr" else self.cfg["contacts"]["auto_bad"]
                 out.append(Issue("info", card, f"评估建议剔除 {len(sugg)} 个触点（超过阈值，{'已按阈值自动勾上' if auto else '没有替你勾上'}）"
                                  + (f"；还没勾的：{'、'.join(left[:8])}{' 等' if len(left) > 8 else ''}" if left else "")))
-        if self.cfg["audit"]["enabled"]:
-            got = [a for a in (self.audit(rid) for rid in self.ids) if a is not None]
-            if got:
-                n, secs, near = sum(len(a["marks"]) for a in got), sum(a["marked_s"] for a in got), sum(a.get("near_stim_s", 0) for a in got)
-                out.append(Issue("info", "s_audit", f"残余复检（{len(got)}/{len(self.ids)} 个记录）：" + ("没有找到前面没标出的问题" if not n else
-                                 f"前面没有标出的 {n} 段、共 {secs:.0f} 行·秒，标为“残余复检”（疑似），在查看器里看")
-                                 + (f"；其中 {near:.0f} 行·秒在电刺激窗口附近：刺激影响到了标出范围以外的触点，可以在 ② 把影响范围扩到同轴 ±2" if near > 0.2 * max(secs, 1) else "")))
         return out
 
     # ------------------------------------------------------------------ step ①: aids of every record, the assessment over the timeline
@@ -561,11 +554,6 @@ class SeegGroupSession:
             return "ran" if self.assessment() is not None else ("stale" if (self.dir / "assessment.json").exists() else "none")
         if card == "s_filter":
             return self._stage_files_state(card)
-        if card == "s_audit":
-            if not self.cfg["audit"]["enabled"]:
-                return "none"
-            done = [self.audit(rid) is not None for rid in self.ids]
-            return "ran" if done and all(done) else "none" if not any(done) else "stale"
         if card == "s_ref":
             st = self.counts()
             return "ran" if st["fresh"] == st["total"] and st["total"] else "none" if st["none"] == st["total"] else "stale"
@@ -578,8 +566,6 @@ class SeegGroupSession:
 
     def stage_counts(self, card: str) -> dict:
         st = self.stage_state(card)
-        if card == "s_audit":
-            return dict(ran=sum(1 for rid in self.ids if self.audit(rid) is not None), total=len(self.ids))
         if card == "s_ref":
             c = self.counts()
             return dict(ran=c["fresh"], total=c["total"])
@@ -603,7 +589,7 @@ class SeegGroupSession:
                     raise
                 except Exception as e:  # one record must not stop the others
                     failed.append(f"{rid}：{type(e).__name__}: {e}")
-        elif card in ("s_ref", "s_audit"):
+        elif card == "s_ref":
             return self.run(progress, cancelled)
         return dict(seconds=time.time() - t, failed=failed)
 
@@ -634,33 +620,7 @@ class SeegGroupSession:
                 if type(e).__name__ == "Cancelled":
                     raise Cancelled() from e
                 failed.append(f"{rid}：{type(e).__name__}: {e}")
-        if self.cfg["audit"]["enabled"]:  # step ⑦: an audit of every current result (marks only)
-            from .audit import audit_result
-            for rid in self.ids:
-                s = self.sessions[rid]
-                if s.result_state() == "fresh" and self.audit(rid) is None:
-                    try:
-                        from .audit import known_spans, row_contacts
-                        info = s.result_info()
-                        ms = s.marks()
-                        known = known_spans(ms, row_contacts(info["rows"], s.record.shafts, set(info.get("left_out", ()))))
-                        stim = sorted({(float(m["start"]), float(m["end"])) for m in ms if m.get("reason") == "stim"})
-                        audit_result(s.result_dir, float(self.cfg["audit"]["z_limit"]), key=self._audit_key(rid), known=known, stim=stim)
-                    except Exception as e:  # (an audit must not lose the run)
-                        failed.append(f"{rid} 残余复检：{type(e).__name__}: {e}")
         return dict(seconds=time.time() - t, causal=causality(sc.to_params(self.cfg))["causal"], failed=failed, done=len(todo) - len(failed))
-
-    def _audit_key(self, rid: str) -> str:
-        """The result's key, the threshold and the marks in force (what is marked is not listed again)."""
-        s = self.sessions[rid]
-        ms = sorted((str(m.get("channel")), round(float(m["start"]), 3), round(float(m["end"]), 3)) for m in s.marks())
-        return f"{s.result_key()}|{float(self.cfg['audit']['z_limit']):g}|{hashlib.sha1(json.dumps(ms).encode()).hexdigest()[:12]}"
-
-    def audit(self, rid: str) -> dict | None:
-        """Step ⑦'s marks of this record's current result (None: not made for it)."""
-        from .audit import stored
-        s = self.sessions[rid]
-        return stored(s.result_dir, self._audit_key(rid)) if s.result_state() == "fresh" else None
 
     # ------------------------------------------------------------------ manual checks (none yet for the sEEG branch)
     def items(self) -> list[dict]:

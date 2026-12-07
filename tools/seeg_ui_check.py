@@ -314,7 +314,7 @@ def main(argv: list[str]) -> int:
     @step("the step page: five steps in their order, step ① selected first; the panel on the right follows the selected step")
     def _():
         names = [c["name"] for c in sp.cards]
-        assert names == ["s_corr", "s_bad", "s_filter", "s_ref", "s_audit"], names
+        assert names == ["s_corr", "s_bad", "s_filter", "s_ref"], names  # (the residual audit: dropped 2026-12-07)
         assert sp.selected == "s_corr" and ui.visible_on_screen(ui.item("seegWorkbench")) and ui.prop("cardTitle", "text") == "① 相关性与坏触点"
         for n in names:
             assert ui.has("step_" + n), n
@@ -668,23 +668,6 @@ def main(argv: list[str]) -> int:
         ui.click("stageA_S0")
         ui.shot("04_after_run")
         return seeg.resultSummary
-
-    @step("step ⑤: switched on from its box, run from its page: every current result audited (the results stay fresh), the card says what it found")
-    def _():
-        ui.item("pages").setProperty("currentIndex", 1)
-        pump(app, 100)
-        ui.click("include_s_audit")
-        assert sp.session.cfg["audit"]["enabled"] is True and sp.state == "fresh"
-        ui.click("step_s_audit")
-        assert ui.prop("cardTitle", "text") == "⑤ 残余复检"
-        ui.click("runStepButton")
-        sp_idle(300)
-        c = next(c for c in sp.cards if c["name"] == "s_audit")
-        assert c["ranState"] == "ran" and "2/2" in c["ranText"] and sp.state == "fresh", (c["ranState"], c["ranText"], sp.message)
-        assert any("残余复检" in i["text"] for i in c["issues"]), c["issues"]
-        ui.click("include_s_audit")
-        assert sp.session.cfg["audit"]["enabled"] is False
-        return next(i["text"] for i in c["issues"] if "残余复检" in i["text"])
 
     @step("'to the waveform' from step ②: the window goes to the viewer, the marks tab is open and lists the stretches")
     def _():
