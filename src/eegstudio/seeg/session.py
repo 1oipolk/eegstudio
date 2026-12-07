@@ -29,7 +29,8 @@ from .quality import QUALITY_VERSION, Quality, compute_quality
 from .record import SeegRecord
 
 
-AIDS_DEFAULTS = dict(fine_s=1.0)  # compute_quality's own defaults
+AIDS_DEFAULTS = dict(fine_s=1.0, rail_count=marks.RAIL_COUNT, rail_gap_s=marks.RAIL_GAP_S, rail_min_samples=marks.RAIL_MIN_SAMPLES,
+                     flat_min_s=marks.FLAT_MIN_S)  # compute_quality's own defaults
 
 
 def _now() -> str:

@@ -122,8 +122,7 @@ class SeegGroupSession:
     def _wire(self) -> None:
         """Every record's session follows the table: its parameters, the aids' options, the marks of the timeline's steps, the stretches' handling."""
         p = sc.to_params(self.cfg)
-        q = self.cfg["quality"]
-        options = dict(fine_s=float(q["fine_s"]))
+        options = self.aids_options()
         for rid, s in self.sessions.items():
             if not p.problems(s.record.fs):
                 if s.params.to_json() != p.to_json():
@@ -134,6 +133,13 @@ class SeegGroupSession:
             s.handling_options = dict(pad_s=float(self.cfg["stretch"]["ref_pad_s"]), merge_gap_s=float(self.cfg["stretch"]["merge_gap_s"]))
             s.operator = self.operator
             s.group = self
+
+    def aids_options(self) -> dict:
+        """What the aids are computed with (their key): the short windows and the saturation / flat limits of the table (these were not passed before: changing
+        them did nothing)."""
+        q = self.cfg["quality"]
+        return dict(fine_s=float(q["fine_s"]), rail_count=int(q["rail_count"]), rail_gap_s=float(q["rail_gap_s"]), rail_min_samples=int(q["rail_min_samples"]),
+                    flat_min_s=float(q["flat_min_s"]))
 
     def _changed_table(self) -> None:
         self._save_cfg()
@@ -241,7 +247,7 @@ class SeegGroupSession:
         if todo and not allow_qc:
             return False
         if todo:
-            options = dict(fine_s=float(self.cfg["quality"]["fine_s"]))
+            options = self.aids_options()
             if progress:
                 progress(0.0, f"计算 {len(todo)} 个记录的质量辅助")
             if self.jobs > 1 and len(todo) > 1:

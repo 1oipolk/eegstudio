@@ -6,6 +6,9 @@ along). One streaming pass over the record, in segments of ``seg_s`` seconds; fo
 * ``std`` (uV), ``rail`` (fraction of samples at the ADC rail, |count| >= 32600), ``flat`` (fraction in runs of >= 1 s of identical samples);
 * ``line50`` (50 Hz peak over its neighbouring frequencies), ``slope`` (log-log slope of the spectrum, 20-200 Hz), ``hf`` (250-500 Hz level, dB);
 * ``nbcorr`` (correlation, 1-80 Hz, with the best-matching neighbour on its shaft: a contact that fits neither neighbour stands out);
+* ``shgain``, ``shcorr`` (1-80 Hz): the least-squares gain and the correlation of the contact against the median of its shaft's contacts (the shaft's common signal; the
+  median hardly moves for one contact, so the contact is not left out of it). A contact wired the wrong way round has a gain near -1 and a correlation near -1
+  (the negative gain of step 1); shafts of fewer than three contacts have none;
 * the spectrogram: PSD in ``fbins`` log-spaced bins 0.5-500 Hz (dB re 1 uV^2/Hz), float16, ``(contacts, segments, bins)``.
 
 Segments that overlap an electrical stimulation (``stim.json`` of the record, with a margin) are **left out of every summary**: the stimulation saturates the amplifier of
@@ -33,13 +36,15 @@ from . import marks as mk
 from .record import SeegRecord
 from .shafts import parse_contact
 
-FEATURES = ("std", "rail", "flat", "line50", "slope", "hf", "nbcorr")
+FEATURES = ("std", "rail", "flat", "line50", "slope", "hf", "nbcorr", "shgain", "shcorr")
 Z_LIMIT = 6.0
 PERSISTENT = 0.5  # fraction of segments
 RAIL_COUNT = mk.RAIL_COUNT
 HARD = dict(rail=0.001, flat=0.05)  # fraction of the record at the rail / in flat runs: a hard fault
 FLOOR = dict(std=lambda m: 0.1 * abs(m), line50=lambda m: 0.1, slope=lambda m: 0.1, hf=lambda m: 1.0, nbcorr=lambda m: 0.01)
-QUALITY_VERSION = 4  # 2: segments of a stimulation are left out of the summaries; 3: + marks.npz (saturation and flat runs to the sample, for S1); 4: + short windows
+QUALITY_VERSION = 5  # 2: segments of a stimulation are left out of the summaries; 3: + marks.npz (saturation and flat runs to the sample, for S1); 4: + short windows;
+#   5: + the gain / correlation against the shaft's median (negative gain), the saturation / flat limits from the parameter table
+SHAFT_STEP = 8  # the band-passed segment (1-80 Hz) is taken every 8th sample for the shaft's median (250 Hz at 2000 Hz: far above 80 Hz, nothing folds)
 FINE = ("fine_std", "fine_jump", "fine_nbcorr")  # per contact and short window (``fine_s``, 1 s by default): std (uV), largest step between samples (uV), best neighbour correlation
 STIM_MARGIN = mk.STIM_MARGIN
 STIM_OPEN = mk.STIM_OPEN
@@ -91,8 +96,39 @@ def _fine_corr(z: np.ndarray, nbrs: list[list[int]], nf: int) -> np.ndarray:
     return out
 
 
+def _shafts(names: list[str]) -> list[list[int]]:
+    """Rows of each shaft with at least three contacts (a median of two is their mean: not a common signal)."""
+    by: dict[str, list[int]] = {}
+    for i, n in enumerate(names):
+        p = parse_contact(n)
+        if p:
+            by.setdefault(p[0], []).append(i)
+    return [v for v in by.values() if len(v) >= 3]
+
+
+def _shaft_gain(y: np.ndarray, shafts: list[list[int]], step: int = SHAFT_STEP) -> tuple[np.ndarray, np.ndarray]:
+    """(gain, correlation) of every row against its shaft's median (``y``: the band-passed segment); NaN for rows of no such shaft or without signal."""
+    g = np.full(y.shape[0], np.nan, np.float32)
+    r = np.full(y.shape[0], np.nan, np.float32)
+    for rows in shafts:
+        v = y[rows, ::step]
+        v = v - v.mean(axis=1, keepdims=True)
+        m = np.median(v, axis=0)
+        m = m - m.mean()
+        mm = float(m @ m)
+        if mm <= 1e-12:
+            continue
+        cov = v @ m
+        vv = (v * v).sum(axis=1)
+        g[rows] = cov / mm
+        with np.errstate(invalid="ignore", divide="ignore"):
+            r[rows] = np.where(vv > 1e-12, cov / np.sqrt(vv * mm), np.nan)
+    return g, r
+
+
 def compute_quality(record: SeegRecord, out_dir: str | Path, *, seg_s: float = 10.0, fbins: int = 48, fine_s: float = 1.0, progress=None, cancelled=lambda: False,
-                    key: str = "") -> dict:
+                    key: str = "", rail_count: int = mk.RAIL_COUNT, rail_gap_s: float = mk.RAIL_GAP_S, rail_min_samples: int = mk.RAIL_MIN_SAMPLES,
+                    flat_min_s: float = mk.FLAT_MIN_S) -> dict:
     """Writes ``features.npz``, ``marks.npz``, ``spectro.npy`` and ``quality.json`` (with ``key``: what the result depends on) into ``out_dir`` (replaced as a whole: the old folder
     is renamed aside first, so a reader that still has it open (Windows) makes this fail with a reason and leaves the old result whole); returns quality.json's content."""
     t0 = time.time()
@@ -104,6 +140,7 @@ def compute_quality(record: SeegRecord, out_dir: str | Path, *, seg_s: float = 1
     if nseg < 1:
         raise ValueError(f"the record is shorter than one {seg_s:g} s segment")
     nbrs = _neighbours(contacts)
+    shafts = _shafts(contacts)
     edges = bin_edges(fs, fbins)
     out_dir = Path(out_dir)
     part = out_dir.with_name(out_dir.name + ".partial")
@@ -137,11 +174,11 @@ def compute_quality(record: SeegRecord, out_dir: str | Path, *, seg_s: float = 1
             xs = x[:, :wf * nf].reshape(nc, nf, wf)
             fine["fine_std"][:, k * nf:(k + 1) * nf] = np.minimum(xs.std(axis=2), 6e4)
             fine["fine_jump"][:, k * nf:(k + 1) * nf] = np.minimum(np.abs(np.diff(xs, axis=2)).max(axis=2), 6e4)
-            rr, ra, rb = mk.rail_runs(counts)
-            fr, fa, fb = mk.flat_runs(counts, fs)
+            rr, ra, rb = mk.rail_runs(counts, int(rail_count))
+            fr, fa, fb = mk.flat_runs(counts, fs, float(flat_min_s))
             found["rail"].append((rr, ra + a, rb + a))
             found["flat"].append((fr, fa + a, fb + a))
-            feats["rail"][:, k] = (np.abs(counts.astype(np.int32)) >= RAIL_COUNT).mean(axis=1)
+            feats["rail"][:, k] = (np.abs(counts.astype(np.int32)) >= int(rail_count)).mean(axis=1)
             feats["flat"][:, k] = _flat_fraction(counts, fs, (fr, fa, fb))
             f, p = signal.welch(x, fs=fs, nperseg=nper, axis=1)
             with np.errstate(invalid="ignore", divide="ignore"):  # (a flat contact has no power at all: its ratio is not a number)
@@ -156,6 +193,7 @@ def compute_quality(record: SeegRecord, out_dir: str | Path, *, seg_s: float = 1
                 if ns:
                     feats["nbcorr"][i, k] = max(float((z[i] * z[j]).mean()) for j in ns)
             fine["fine_nbcorr"][:, k * nf:(k + 1) * nf] = _fine_corr(y, nbrs, nf)
+            feats["shgain"][:, k], feats["shcorr"][:, k] = _shaft_gain(y, shafts)
             db = np.empty((nc, fbins))
             for j in range(fbins):
                 m = bidx == j
@@ -171,7 +209,7 @@ def compute_quality(record: SeegRecord, out_dir: str | Path, *, seg_s: float = 1
     del spec
     skip = stim_segments(record, nseg, seg_s)
     np.savez(part / "features.npz", skip=skip, fine_s=np.float64(seg_s / nf), seg_s=np.float64(seg_s), **feats, **fine)
-    _save_marks(part / "marks.npz", found, fs)
+    _save_marks(part / "marks.npz", found, fs, float(rail_gap_s), int(rail_min_samples))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)  # (all-NaN slices: contacts without any usable segment)
         res = _summarise(record, contacts, {k: np.where(skip[None, :], np.nan, v) for k, v in feats.items()}, nseg, seg_s, edges, fbins)
@@ -194,10 +232,10 @@ def compute_quality(record: SeegRecord, out_dir: str | Path, *, seg_s: float = 1
     return res
 
 
-def _save_marks(path: Path, found: dict, fs: float) -> None:
-    """Saturation and flat runs of the whole record (merged across segment borders; saturation runs closer than RAIL_GAP_S are one, and need RAIL_MIN_SAMPLES samples)."""
+def _save_marks(path: Path, found: dict, fs: float, rail_gap_s: float = mk.RAIL_GAP_S, rail_min_samples: int = mk.RAIL_MIN_SAMPLES) -> None:
+    """Saturation and flat runs of the whole record (merged across segment borders; saturation runs closer than ``rail_gap_s`` are one, and need ``rail_min_samples``)."""
     cols = {"row": [], "start": [], "end": [], "kind": []}
-    for kind, (name, gap, need) in enumerate((("rail", int(mk.RAIL_GAP_S * fs), mk.RAIL_MIN_SAMPLES), ("flat", 0, 1))):
+    for kind, (name, gap, need) in enumerate((("rail", int(rail_gap_s * fs), rail_min_samples), ("flat", 0, 1))):
         parts = found[name]
         row, a, b = (np.concatenate([p[i] for p in parts]) if parts else np.zeros(0, np.int64) for i in range(3))
         row, a, b, inside = mk.merge_runs(row, a, b, gap)

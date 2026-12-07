@@ -238,6 +238,125 @@ def timeline(items: list[RecordAssessment], cfg: dict) -> dict:
     return dict(contacts=rows, candidates=cands, records=[it.id for it in items], assessed_s=round(sum(it.assessed_s for it in items), 1))
 
 
+# ---------------------------------------------------------------------------------------------- step 1: the correlation (neighbours, negative gain)
+NEG_GAIN = -0.5  # a segment counts as inverted when the gain against the shaft's median is below this ...
+NEG_CORR = -0.5  # ... AND the correlation below this (the correlation keeps one spike from making a gain of -18 out of little evidence: P26)
+NEG_MIN_SEGMENTS = 20  # a contact needs this many usable segments over the patient's timeline before it can be suggested for a negative gain
+NEG_SHARE = 0.8  # ... and this share of them inverted (both from the proposal of docs/p26_bad_channel_study.md; measured on the sEEG records before they are fixed)
+
+
+@dataclass
+class CorrAssessment:
+    """Step 1 of one record: per contact, of the segments outside stimulation and events of the whole recording, how many were usable and how many were low in the
+    neighbour correlation / inverted against the shaft (``low`` / ``neg``: segment numbers, for the evidence strip)."""
+    id: str
+    duration: float
+    seg_s: float
+    contacts: list[str]
+    usable: dict[str, int] = field(default_factory=dict)  # contact -> segments with a neighbour correlation
+    low: dict[str, list[int]] = field(default_factory=dict)  # contact -> segments where it fits neither neighbour (a neighbour that is itself fine)
+    neg_usable: dict[str, int] = field(default_factory=dict)  # contact -> segments with a gain against its shaft
+    neg: dict[str, list[int]] = field(default_factory=dict)  # contact -> inverted segments
+    gain: dict[str, float] = field(default_factory=dict)  # contact -> median gain against its shaft (usable segments)
+    corr: dict[str, float] = field(default_factory=dict)  # contact -> median correlation with its shaft
+
+    def to_json(self) -> dict:
+        return dict(id=self.id, duration=self.duration, seg_s=self.seg_s, contacts=self.contacts, usable=self.usable, low=self.low, neg_usable=self.neg_usable,
+                    neg=self.neg, gain=self.gain, corr=self.corr)
+
+    @classmethod
+    def from_json(cls, d: dict) -> "CorrAssessment":
+        return cls(d["id"], d["duration"], d["seg_s"], d["contacts"], d["usable"], d["low"], d["neg_usable"], d["neg"], d["gain"], d["corr"])
+
+
+def assess_correlation(record: SeegRecord, quality: Quality, cfg: dict) -> CorrAssessment:
+    """Step 1: the neighbour correlation (a robust outlier below the other contacts, counted only where a neighbour is itself fine: no hard fault, not an outlier
+    itself) and the negative gain against the shaft's median. Stimulation and events of the whole recording are left out, as in step 2. Nothing here depends on step
+    2's thresholds."""
+    q = cfg["quality"]
+    contacts = quality.contacts
+    seg_s = float(quality.info.get("seg_s", 10.0))
+    nseg = int(quality.info["segments"])
+    cuts = stim_cuts(record, cfg)
+    hard: dict[str, list] = {c: [] for c in contacts}
+    found = quality.marks()
+    if found is not None:
+        for r, a, b in zip(found["row"], found["start"], found["end"]):
+            hard[contacts[int(r)]].append((float(a), float(b)))
+    common = common_events({c: [(a, b) for a, b, _ in _cut([(a, b, "x") for a, b in v], cuts)] for c, v in hard.items()}, len(contacts))
+    cuts = mk.union(cuts + common)
+    out = np.zeros(nseg, bool)
+    for a, b in cuts:
+        out[max(int(a // seg_s), 0):min(int(b // seg_s) + 1, nseg)] = True
+    hard_seg = np.zeros((len(contacts), nseg), bool)
+    for i, c in enumerate(contacts):
+        for a, b in hard[c]:
+            hard_seg[i, max(int(a // seg_s), 0):min(int(b // seg_s) + 1, nseg)] = True
+    feats = quality.features
+    lim = float(q["z_limit"])
+    res = CorrAssessment(record.id, record.duration, seg_s, list(contacts))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        nb = np.where(out[None, :], np.nan, feats["nbcorr"])
+        z = _rz("nbcorr", nb)
+        outlier = (-z > lim) & np.isfinite(z)
+        fits = np.zeros_like(outlier)
+        for i, ns in enumerate(_neighbours(contacts)):
+            for j in ns:
+                fits[i] |= ~hard_seg[j] & ~outlier[j] & np.isfinite(z[j])
+        low = outlier & fits
+        g = feats.get("shgain")
+        r = feats.get("shcorr")
+        for i, c in enumerate(contacts):
+            ok = np.isfinite(z[i])
+            res.usable[c] = int(ok.sum())
+            res.low[c] = [int(k) for k in np.flatnonzero(low[i])]
+            if g is not None and r is not None:
+                gv = np.where(out, np.nan, g[i].astype(np.float64))
+                rv = np.where(out, np.nan, r[i].astype(np.float64))
+                okg = np.isfinite(gv) & np.isfinite(rv)
+                res.neg_usable[c] = int(okg.sum())
+                res.neg[c] = [int(k) for k in np.flatnonzero(okg & (gv < NEG_GAIN) & (rv < NEG_CORR))]
+                if okg.any():
+                    res.gain[c] = round(float(np.median(gv[okg])), 3)
+                    res.corr[c] = round(float(np.median(rv[okg])), 3)
+    return res
+
+
+def timeline_correlation(items: list[CorrAssessment], cfg: dict) -> dict:
+    """Step 1 over the patient's records: {contacts: [{name, corr_share, neg_share, neg_usable, gain, corr, records, per_record, candidate, why}], candidates}."""
+    c = cfg["contacts"]
+    share_max = float(c.get("corr_share_max", c["bad_share_max"]))
+    neg_min = int(c.get("neg_min_segments", NEG_MIN_SEGMENTS))
+    neg_share = float(c.get("neg_share", NEG_SHARE))
+    names: list[str] = []
+    for it in items:
+        names += [n for n in it.contacts if n not in names]
+    rows = []
+    for n in names:
+        have = [it for it in items if n in it.contacts]
+        usable = sum(it.usable.get(n, 0) for it in have)
+        low = sum(len(it.low.get(n, [])) for it in have)
+        nu = sum(it.neg_usable.get(n, 0) for it in have)
+        ng = sum(len(it.neg.get(n, [])) for it in have)
+        cs = low / usable if usable else 0.0
+        ns = ng / nu if nu else 0.0
+        gains = [it.gain[n] for it in have if n in it.gain]
+        corrs = [it.corr[n] for it in have if n in it.corr]
+        why = []
+        if cs > share_max:
+            why.append(f"与邻点不相关 {cs * 100:.0f} %")
+        if nu >= neg_min and ns >= neg_share:
+            why.append(f"反相（负增益）{ns * 100:.0f} %")
+        rows.append(dict(name=n, corr_share=round(cs, 4), neg_share=round(ns, 4), neg_usable=nu, usable=usable, records=len(have),
+                         gain=round(float(np.median(gains)), 3) if gains else None, corr=round(float(np.median(corrs)), 3) if corrs else None,
+                         per_record={it.id: dict(corr=round(len(it.low.get(n, [])) / it.usable[n], 4) if it.usable.get(n) else 0.0,
+                                                 neg=round(len(it.neg.get(n, [])) / it.neg_usable[n], 4) if it.neg_usable.get(n) else 0.0) for it in have},
+                         candidate=bool(why), why="，".join(why)))
+    cands = [r["name"] for r in sorted((r for r in rows if r["candidate"]), key=lambda r: -max(r["corr_share"], r["neg_share"]))]
+    return dict(contacts=rows, candidates=cands, records=[it.id for it in items])
+
+
 def removed_contacts(tl: dict | None, cfg: dict) -> list[str]:
     """The contacts removed for the whole timeline: those the person ticked (``contacts.remove``). The candidates over the thresholds are suggestions only: they are
     never ticked for the person (2026-12-04: "the automatic judgement is an aid, the person's judgement matters most")."""

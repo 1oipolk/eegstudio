@@ -69,15 +69,15 @@ def runs(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return r1, c1, c2  # (np.nonzero lists in row-major order: the k-th start and the k-th stop belong together)
 
 
-def rail_runs(counts: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    return runs(np.abs(counts.astype(np.int32)) >= RAIL_COUNT)
+def rail_runs(counts: np.ndarray, rail_count: int = RAIL_COUNT) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    return runs(np.abs(counts.astype(np.int32)) >= rail_count)
 
 
-def flat_runs(counts: np.ndarray, fs: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Runs of >= FLAT_MIN_S of identical consecutive samples (the run covers the first sample of the identical stretch up to the last)."""
+def flat_runs(counts: np.ndarray, fs: float, min_s: float = FLAT_MIN_S) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Runs of >= ``min_s`` of identical consecutive samples (the run covers the first sample of the identical stretch up to the last)."""
     same = counts[:, 1:] == counts[:, :-1]
     r, a, b = runs(same)
-    keep = (b - a) >= int(FLAT_MIN_S * fs)
+    keep = (b - a) >= int(min_s * fs)
     return r[keep], a[keep], b[keep] + 1
 
 
