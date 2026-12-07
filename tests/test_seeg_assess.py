@@ -1,5 +1,6 @@
-"""Step ② of the sEEG branch: the quality of every contact over the whole patient timeline. Synthetic records built to hold each case: a contact bad all along, an
-intermittent saturation, short bursts, a seizure-like stretch (a whole shaft 8x louder, still correlated: NOT bad), a stimulation (NOT a fault)."""
+"""Steps ① and ② of the sEEG branch over the whole patient timeline. Synthetic records built to hold each case: a contact that fits no neighbour all along (step ①'s,
+not a bad stretch of step ②), an intermittent saturation, short bursts, a seizure-like stretch (a whole shaft 8x louder, still correlated: NOT bad), a stimulation
+(NOT a fault)."""
 import numpy as np
 import pytest
 
@@ -65,7 +66,9 @@ def test_each_case_is_found_where_it_is_and_nothing_else(timeline):
     cfg = sc.defaults()
     (r1, q1), (r2, q2) = timeline
     a1, a2 = asx.assess_record(r1, q1, cfg), asx.assess_record(r2, q2, cfg)
-    assert a1.bad_s("A'3") > 0.9 * a1.assessed_s and a2.bad_s("A'3") > 0.9 * a2.assessed_s  # bad all along (soft: it fits neither neighbour)
+    assert a1.bad_s("A'3") < 0.05 * SEC and a2.bad_s("A'3") < 0.05 * SEC  # (it fits neither neighbour all along: step ①'s question, not a bad stretch of ②)
+    ctl = asx.timeline_correlation([asx.assess_correlation(r1, q1, cfg), asx.assess_correlation(r2, q2, cfg)], cfg)
+    assert ctl["candidates"] == ["A'3"], ctl["candidates"]
     sat = spans_of(a1, "B'2", 0, SEC, "saturation")
     assert sat and abs(sat[0][0] - 40.0) < 0.01 and abs(sat[0][1] - 60.0) < 0.01  # to the sample
     assert a1.hard_s("B'2") == pytest.approx(20.0, abs=0.05)
@@ -87,12 +90,16 @@ def test_the_timeline_lists_only_what_is_bad_for_a_large_share(timeline):
     items = [asx.assess_record(r, q, cfg) for r, q in timeline]
     tl = asx.timeline(items, cfg)
     rows = {r["name"]: r for r in tl["contacts"]}
-    assert tl["candidates"] == ["A'3"] and rows["A'3"]["share"] > 0.9 and rows["A'3"]["records"] == 2 and "坏时间" in rows["A'3"]["why"]
-    assert not rows["B'2"]["candidate"] and rows["B'2"]["hard_share"] == pytest.approx(20.0 / (2 * SEC - 11.0), rel=0.01)  # intermittent: its stretches go to step ②
-    assert rows["B'2"]["reasons"]["saturation"] == pytest.approx(20.0, abs=0.05) and set(rows["A'3"]["per_record"]) == {"R1", "R2"}
+    assert tl["candidates"] == [] and not rows["A'3"]["candidate"]  # (A'3: step ①'s)
+    assert not rows["B'2"]["candidate"] and rows["B'2"]["hard_share"] == pytest.approx(20.0 / (2 * SEC - 11.0), rel=0.01)  # intermittent: its stretches are masked
+    assert rows["B'2"]["reasons"]["saturation"] == pytest.approx(20.0, abs=0.05) and set(rows["B'2"]["per_record"]) == {"R1", "R2"}
     strict = sc.defaults()
     strict["contacts"]["hard_share_max"] = 0.01  # a stricter limit on hard faults takes B'2 in
-    assert asx.timeline(items, strict)["candidates"] == ["A'3", "B'2"]
+    st = asx.timeline(items, strict)
+    assert st["candidates"] == ["B'2"] and "硬故障" in next(r for r in st["contacts"] if r["name"] == "B'2")["why"]
+    loose = sc.defaults()
+    loose["contacts"]["bad_share_max"] = 0.03  # and a lower share limit too (its 20 s of 589)
+    assert "坏时间" in next(r for r in asx.timeline(items, loose)["contacts"] if r["name"] == "B'2")["why"]
     # the person's choices: the candidates are suggestions only (nothing removed until ticked), the ticks, a record's own exceptions
     assert asx.removed_contacts(tl, cfg) == []
     cfg["contacts"].update(remove_bad=["A'3", "H'4"], exceptions={"R2": dict(keep=["A'3"], remove=["B'5"])})
@@ -124,15 +131,16 @@ def test_thresholds_change_the_answer_at_once_and_the_key_follows_them(timeline)
 
 
 def test_a_good_end_contact_next_to_a_bad_one_is_not_blamed_for_it(tmp_path):
-    """A'1 has one neighbour only (A'2). When A'2 is bad all along, A'1 fits no neighbour: that is A'2's fault; A'1 must not be listed."""
+    """A'1 has one neighbour only (A'2). When A'2 fits no neighbour all along, A'1 fits no neighbour either: that is A'2's fault; step ① lists A'2 only, step ② neither."""
     d = write_seeg_record(tmp_path / "rec", "E1", fs=FS, seconds=120, signal_uv=signal(7, bad_all="A'2")[:, :int(120 * FS)], names=NAMES, seed=7)
     rec = SeegRecord(d)
     compute_quality(rec, tmp_path / "q")
     cfg = sc.defaults()
-    it = asx.assess_record(rec, Quality(tmp_path / "q"), cfg)
-    tl = asx.timeline([it], cfg)
-    assert tl["candidates"] == ["A'2"], {r["name"]: r["share"] for r in tl["contacts"] if r["share"] > 0}
-    assert it.bad_s("A'1") < 0.05 * 120
+    q = Quality(tmp_path / "q")
+    ctl = asx.timeline_correlation([asx.assess_correlation(rec, q, cfg)], cfg)
+    assert ctl["candidates"] == ["A'2"], {r["name"]: r["corr_share"] for r in ctl["contacts"] if r["corr_share"] > 0}
+    it = asx.assess_record(rec, q, cfg)
+    assert asx.timeline([it], cfg)["candidates"] == [] and it.bad_s("A'1") < 0.05 * 120
 
 
 def test_a_moment_when_most_contacts_fail_at_once_is_an_event_of_the_recording_not_of_the_contacts(tmp_path):

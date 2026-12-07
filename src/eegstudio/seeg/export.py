@@ -3,8 +3,10 @@
 Per record, per signal set (``main`` band, ``hfo`` band when it was processed and stored):
 
 * **EDF+** ``<id>.edf`` (main) / ``<id>_hfo.edf``: uV, 16 bit with each row's own range, rows named as in the viewer (``A'1-A'2`` pairs or contacts); annotations are the
-  person's final events (``SEIZURE``, with the contacts when they were named), the doctor's marks and the stimulations (``stim A'1-A'2 1.0 mA``). The masks and flags go to
-  ``<id>_masks.tsv`` (removed contacts, rail / flat segments found by the aids, stimulation; for pair rows a pair is masked wherever either contact is), the stimulations
+  person's final events (``SEIZURE``, with the contacts when they were named), the doctor's marks and the stimulations (``stim A'1-A'2 1.0 mA``). The masks go to
+  ``<id>_masks.tsv`` (``mask_items``): every stretch as it was HANDLED (its extent with the reference padding and the merging, the contacts the stimulation's reach
+  took in, the stretches an interpolation could only zero), with its reasons and treatment; marks that were not handled (older results: "kept"); the removed contacts
+  (whole record, treatment ``removed``). A pair row is masked wherever either contact is, a Laplacian row wherever the contact or one of its two neighbours is; the stimulations
   to ``<id>_stim.tsv``. EDF labels must be unique and at most 16 characters: otherwise the export refuses (no silent renaming).
 * **NPZ** ``<id>.npz``: ``main`` (and ``hfo``) float32 arrays, ``channels``, ``fs_main`` (``fs_hfo``), the labels as JSON text, the masks as arrays.
 For all records: ``labels.csv`` (one row per label, with the modality column) and ``export.json`` (what was exported, parameters, gains, removed contacts, review state --
@@ -24,7 +26,7 @@ from ..export import STATUS_CODES, ExportCancelled, _annotations, _clock, record
 from ..io_edf import write_edf
 from .labels import make_store as make_seeg_store
 from ..labels.modality import norm as norm_modality
-from .montage import pair_masks
+from .montage import laplacian_neighbours, pair_masks
 from .record import SeegRecord
 from .session import SeegSession
 
@@ -113,10 +115,8 @@ def export_records(entries: list[tuple[SeegRecord, SeegSession]], out_dir: str |
         if not sets:
             skipped.append(dict(id=rec.id, reason="要导出的信号集不在结果里（没有开启 HFO？）"))
             continue
-        all_masks = ses.marks() if masks else []
-        paired = info["params"]["montage"]["kind"] == "bipolar"
-        ms = pair_masks(all_masks, out_names) if paired else [m for m in all_masks if m["channel"] in out_names]
         hd = info.get("handling") or {}
+        ms = mask_items(rec, ses, info, out_names) if masks else []
         store = make_store(rec, ses.labels_dir)
         lab = record_labels(rec, store, ses.dir / "detections", doctor, False, branch="seeg")
         try:
@@ -138,7 +138,7 @@ def export_records(entries: list[tuple[SeegRecord, SeegSession]], out_dir: str |
                     w = csv.writer(f, delimiter="\t")
                     w.writerow(["channel", "onset_s", "duration_s", "status", "reason", "treatment"])
                     for m in ms:
-                        w.writerow([m["channel"], f"{m['start']:.3f}", f"{m['end'] - m['start']:.3f}", m.get("status", ""), m.get("reason", ""), _treatment(m, hd)])
+                        w.writerow([m["channel"], f"{m['start']:.3f}", f"{m['end'] - m['start']:.3f}", m.get("status", ""), m.get("reason", ""), m["treatment"]])
                 files.append(f"{rec.id}_masks.tsv")
         else:
             idx = {n: i for i, n in enumerate(out_names)}
@@ -187,6 +187,47 @@ def export_records(entries: list[tuple[SeegRecord, SeegSession]], out_dir: str |
     if progress:
         progress(1.0, "完成")
     return summary
+
+
+HANDLED_TEXT = {"exclude": "kept, out of reference", "zero": "zero, out of reference", "neighbours": "interpolated, out of reference", "hold": "hold", "linear": "linear"}
+
+
+def mask_items(record: SeegRecord, ses: SeegSession, info: dict, rows: list[str]) -> list[dict]:
+    """The mask table of a result's rows (see the module's description): ``{channel, start, end, status, reason, treatment[, derived_from]}`` in seconds."""
+    fs = record.fs
+    marks_now = ses.marks()
+    by: dict[str, list[dict]] = {}
+    for m in marks_now:
+        by.setdefault(m["channel"], []).append(m)
+    order = ["stim", "saturation", "flat", "common", "burst", "soft", "nbcorr", "manual"]
+    items: list[dict] = []
+    handled: dict[str, list[tuple[float, float]]] = {}
+    for c, ivs in ses.intervals().items():
+        for a_, b_, method in ivs:
+            a, b = a_ / fs, b_ / fs
+            over = [m for m in by.get(c, ()) if m["end"] > a and m["start"] < b]
+            rs = {r for m in over for r in str(m.get("reason", "")).split(";") if r} or {"stim"}  # (no mark of its own: the stimulation's reach took it in)
+            items.append(dict(channel=c, start=round(a, 6), end=round(b, 6), status="invalid", reason=";".join(sorted(rs, key=lambda r: order.index(r) if r in order else 99)),
+                              treatment=HANDLED_TEXT.get(method, method)))
+            handled.setdefault(c, []).append((a, b))
+    for m in marks_now:  # (marks not handled: a kind left as it was, in an older result)
+        if not any(b > m["start"] and a < m["end"] for a, b in handled.get(m["channel"], ())):
+            items.append(dict(m, treatment=_treatment(m, info.get("handling") or {})))
+    kind = info["params"]["montage"]["kind"]
+    if kind == "bipolar":
+        out = pair_masks(items, rows)
+    elif kind == "laplacian":
+        around = laplacian_neighbours(record.shafts, set(info.get("left_out", ())))
+        users: dict[str, list[str]] = {}
+        for r in rows:
+            for c in (r, *around.get(r, ())):
+                users.setdefault(c, []).append(r)
+        out = [dict(m, channel=r) if r == m["channel"] else dict(m, channel=r, derived_from=m["channel"]) for m in items for r in users.get(m["channel"], ())]
+    else:
+        out = [m for m in items if m["channel"] in rows]
+    out.sort(key=lambda m: (m["start"], m["channel"]))
+    out += [dict(channel=c, start=0.0, end=round(record.duration, 6), status="invalid", reason="removed", treatment="removed") for c in sorted(info.get("left_out", ()))]
+    return out
 
 
 def _treatment(m: dict, handling: dict) -> str:

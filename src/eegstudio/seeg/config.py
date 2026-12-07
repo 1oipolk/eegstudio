@@ -21,7 +21,7 @@ from .process import HFO_PRESETS, PRESETS, ProcessParams
 DEFAULTS: dict = {
     "correlation": dict(z_limit=6.0, share_max=0.5, neg_min_segments=20, neg_share=0.8, auto=False),
     "stim": dict(margin_before_s=marks.STIM_MARGIN[0], margin_after_s=marks.STIM_MARGIN[1], open_s=marks.STIM_OPEN, scope="marked", handling="exclude"),
-    "quality": dict(z_limit=6.0, min_soft=2, nbcorr_alone=True, fine_s=1.0, jump_z=8.0, rail_count=marks.RAIL_COUNT, rail_gap_s=marks.RAIL_GAP_S,
+    "quality": dict(z_limit=6.0, min_soft=2, fine_s=1.0, jump_z=8.0, rail_count=marks.RAIL_COUNT, rail_gap_s=marks.RAIL_GAP_S,
                     rail_min_samples=marks.RAIL_MIN_SAMPLES, flat_min_s=marks.FLAT_MIN_S),
     # remove_corr / remove_bad: ticked by the person in ① / ② (or by the threshold when its switch is on: auto_bad, correlation.auto)
     "contacts": dict(bad_share_max=0.5, hard_share_max=0.05, auto_bad=False, remove_corr=[], remove_bad=[], exceptions={}),

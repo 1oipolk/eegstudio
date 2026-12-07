@@ -139,7 +139,9 @@ class SeegGroupSession:
                     s.save_params()
             s.aids_options = dict(options)
             s.marks_provider = self._marks_for
-            s.handling_options = dict(pad_s=float(self.cfg["stretch"]["ref_pad_s"]), merge_gap_s=float(self.cfg["stretch"]["merge_gap_s"]))
+            st = self.cfg["stim"]
+            s.handling_options = dict(pad_s=float(self.cfg["stretch"]["ref_pad_s"]), merge_gap_s=float(self.cfg["stretch"]["merge_gap_s"]),
+                                      margins=(float(st["margin_before_s"]), float(st["margin_after_s"])), open_s=float(st["open_s"]))
             s.operator = self.operator
             s.group = self
 

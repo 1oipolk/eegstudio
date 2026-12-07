@@ -83,6 +83,36 @@ class SeegPrepBackend(PrepBackend):
         self._changed()
         self.contactsChanged.emit()
 
+    @pyqtProperty("QVariantMap", notify=seegChanged)
+    def badStats(self):
+        """Step ②'s statistics over the patient's timeline (from the stored assessment; nothing is computed here): {rows: [{name, share, hardShare, reasons, perRecord:
+        [{id, share}], candidate, ticked, byCorr}], text}. Rows: every contact with bad time, or ticked; the highest share first."""
+        try:
+            if self._running or not hasattr(self.session, "assessment"):
+                return dict(rows=[], text="")
+            a = self.session.assessment()
+            if a is None:
+                return dict(rows=[], text="还没有运行这一步的评估")
+            from ..seeg.assess import REASON_TEXT
+            ticked, by_corr = set(self.session.proposed_removed("bad")), set(self.session.proposed_removed("corr"))
+            c = self.session.cfg["contacts"]
+            rows = []
+            for r in a["timeline"]["contacts"]:
+                if r["share"] <= 0 and r["name"] not in ticked:
+                    continue
+                reasons = sorted(((k, v) for k, v in r.get("reasons", {}).items() if not k.startswith("_")), key=lambda kv: -kv[1])
+                rows.append(dict(name=r["name"], share=round(100 * r["share"], 1), hardShare=round(100 * r["hard_share"], 1),
+                                 reasons="、".join(f"{REASON_TEXT.get(k, k)} {v:.0f} s" for k, v in reasons[:3]),
+                                 perRecord=[dict(id=k, share=round(100 * v, 1)) for k, v in r.get("per_record", {}).items()],
+                                 candidate=bool(r["candidate"]), ticked=r["name"] in ticked, byCorr=r["name"] in by_corr))
+            rows.sort(key=lambda x: -x["share"])
+            n_c = sum(x["candidate"] for x in rows)
+            text = (f"{len(rows)} 个触点有坏段；{n_c} 个超过阈值（坏时间 > {100 * c['bad_share_max']:.0f} % 或硬故障 > {100 * c['hard_share_max']:.0f} %）"
+                    + ("；阈值自动勾选：开" if c.get("auto_bad") else ""))
+            return dict(rows=rows, text=text)
+        except Exception:  # pragma: no cover - a getter must not raise
+            return dict(rows=[], text="")
+
     @pyqtSlot(str, result=bool)
     def confirmStep(self, name):
         ok = super().confirmStep(name)

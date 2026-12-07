@@ -85,7 +85,7 @@ def blocks(record, p: ProcessParams, removed, intervals: dict, key: str, a0: int
         if key == "S7":
             mont = build(p.montage, record.contacts, record.shafts, set(removed))
             zero_iv = mk.zero_intervals(iv)
-            excl = {c: [(s, e) for s, e, m in v if m == "exclude"] for c, v in iv.items() if any(m == "exclude" for _, _, m in v)}
+            excl = mk.excluded_intervals(iv)
             row_of = {c: i for i, c in enumerate(kept)}
     chunk = max(int(round(chunk_s * fs)), 1)
     first = None

@@ -480,6 +480,28 @@ def main(argv: list[str]) -> int:
         assert sp.selected == "s_corr" and "B'3" not in sp.session.suggested("corr")  # (saturated 8 s: a bad stretch for ②, not a contact that fits none of its neighbours)
         assert sp.session.corr_assessment() is not None and all(r["name"] != "B'3" for r in sp.session.contact_candidates("corr"))
 
+    @step("step ②'s statistics: every contact with bad time, the highest share first; a tick there is the step's list; a click opens the records' shares; the threshold switch ticks the suggestion")
+    def _():
+        ui.click("step_s_bad")
+        assert ui.visible_on_screen(ui.item("badStatsList")), "the statistics are not on screen"
+        st = sp.badStats
+        names = [r["name"] for r in st["rows"]]
+        assert names[0] == "B'3" and "H'2" in names and st["rows"][0]["candidate"] and "1 个超过阈值" in ui.prop("badStatsText", "text"), (names, st["text"])
+        assert ui.prop("badTick_B'3", "checked") is False
+        ui.click("badTick_B'3")
+        assert "B'3" in sp.session.proposed_removed("bad") and ui.prop("cand_B'3", "checked") is True and ui.prop("badTick_B'3", "checked") is True
+        ui.click("badTick_B'3")
+        assert "B'3" not in sp.session.proposed_removed("bad")
+        ui.click("bad_H'2", 0.5, 0.3)
+        pump(app, 50)
+        assert ui.item("badStatsList").property("open") == "H'2" and seeg.focus == "H'2" and ui.item("bad_H'2").height() > 30
+        ui.click("param_contacts.auto_bad")
+        assert sp.session.cfg["contacts"]["auto_bad"] is True and sp.session.proposed_removed("bad") == ["B'3"] and "自动勾选：开" in ui.prop("badStatsText", "text")
+        ui.click("param_contacts.auto_bad")
+        ui.click("badTick_B'3")  # (the switch off leaves the tick: the person takes it back)
+        assert sp.session.cfg["contacts"]["auto_bad"] is False and sp.session.proposed_removed("bad") == []
+        ui.shot("03a_step2_stats")
+
     @step("step ②: the contact over the threshold is suggested, NOT ticked; the person ticks it; the table's button ticks another; confirming needs the name (the box flashes); then they are removed in every record; a record's own exception")
     def _():
         ui.click("step_s_bad")

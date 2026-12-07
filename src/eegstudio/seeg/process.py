@@ -57,7 +57,7 @@ from .montage import Montage, MontageSpec, build
 from .record import SeegRecord
 
 HFO_PRESETS = {"ripple": dict(passband=(80.0, 240.0), stopband=(70.0, 250.0)), "fast_ripple": dict(passband=(250.0, 490.0), stopband=(240.0, 500.0))}
-RESULT_VERSION = 3  # 2: FIR main band, bridged stretches; 3: zero-phase IIR, HFO filter choice, zero / hold / neighbours / linear treatments, Laplacian, causality report
+RESULT_VERSION = 4  # 2: FIR main band, bridged stretches; 3: zero-phase IIR, HFO filter choice, zero / hold / neighbours / linear treatments, Laplacian, causality report; 4: interpolated stretches leave the reference, the mask table
 MAIN_FILTERS = ("iir", "iir_zp", "fir")
 HFO_FILTERS = ("fir", "fir_causal", "iir_zp", "iir")
 FILTER_TEXT = {"iir": "因果 IIR（Butterworth）", "iir_zp": "零相位 IIR（Butterworth 前后各滤一次）", "fir": "线性相位 FIR（延迟事后拿掉）",
@@ -496,7 +496,7 @@ def process_record(record: SeegRecord, params: ProcessParams, left_out: set[str]
         raise ValueError("the reference gives no row (" + "; ".join(mont.dropped[:3]) + ")")
     iv = {c: v for c, v in (intervals or {}).items() if c in kept}
     zero_iv = marks.zero_intervals(iv)
-    excl_iv = {c: [(s, e) for s, e, m in v if m == "exclude"] for c, v in iv.items() if any(m == "exclude" for _, _, m in v)}
+    excl_iv = marks.excluded_intervals(iv)
     post = bool(zero_iv) or bool(excl_iv)  # (a contact that is zeroed or excluded leaves the reference at those moments: the reference is applied in a second pass)
     n = record.samples
     q = int(round(fs / params.out_fs))

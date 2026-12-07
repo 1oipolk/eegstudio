@@ -19,7 +19,9 @@ NAMES = contact_names()
 @pytest.fixture()
 def work(tmp_path):
     w = tmp_path / "work"
-    for rid, seed, start, kw in (("P1", 1, "2026-01-01T10:00:00", dict(bad_all="A'3", rail=("B'2", 40.0, 8.0))), ("P2", 2, "2026-01-01T11:00:00", dict(bad_all="A'3"))):
+    # A'3 at the ADC rail for most of both records: a hard fault, step ②'s candidate (a contact that only fits no neighbour would be step ①'s)
+    a3 = (["A'3"], 5.0, 110.0)
+    for rid, seed, start, kw in (("P1", 1, "2026-01-01T10:00:00", dict(stim_rail=a3, rail=("B'2", 40.0, 8.0))), ("P2", 2, "2026-01-01T11:00:00", dict(stim_rail=a3))):
         write_seeg_record(w / "records_seeg", rid, fs=FS, seconds=120, signal_uv=signal(seed, **kw)[:, :int(120 * FS)], names=NAMES, start_local=start, seed=seed)
     write_seeg_record(w / "records_seeg", "Q1", fs=FS, seconds=60, names=NAMES, seed=3)  # (another patient key below)
     meta = json.loads((w / "records_seeg" / "Q1" / "meta.json").read_text(encoding="utf-8"))

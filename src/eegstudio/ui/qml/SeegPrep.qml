@@ -114,15 +114,43 @@ Rectangle {
                         text: "左边的条＝坏时间占比（红＝评估建议剔除，没有替你勾上；深色边＝你勾了）；所有触点共用色标；红＝坏段，浅红＝统计异常，蓝＝电刺激；点一下看那个触点的那个时刻" }
                     SeegFocus { id: focusPanel; Layout.fillWidth: true; Layout.preferredHeight: Math.max(220, page.height * 0.30) }
                 }
-                // 1 (②): the marks are judged in the viewer, stretch by stretch
+                // 1 (②): the statistics of the bad time per contact over the timeline (tick to remove), then the marks, judged in the viewer stretch by stretch
                 Flickable { contentHeight: mcol.height + 16; clip: true
                     Column { id: mcol; x: 12; y: 10; width: parent.width - 24; spacing: 8
+                        Lbl { font.bold: true; text: "坏段比例统计（这个病人的所有记录）" }
+                        Lbl { objectName: "badStatsText"; font.pixelSize: 11; color: "#6b7a89"; text: seegPrep.badStats.text }
+                        Row { spacing: 0; visible: badList.count > 0
+                            Repeater { model: [{ w: 34, t: "剔除" }, { w: 62, t: "触点" }, { w: 150, t: "坏时间" }, { w: 70, t: "硬故障" }, { w: 280, t: "主要原因" }, { w: 120, t: "" }]
+                                Lbl { width: modelData.w; font.pixelSize: 10; color: "#6b7a89"; text: modelData.t } } }
+                        ListView { id: badList; objectName: "badStatsList"; width: parent.width; height: Math.min(contentHeight, Math.max(160, page.height * 0.38)); clip: true
+                            model: seegPrep.badStats.rows; property string open: ""
+                            ScrollBar.vertical: ScrollBar { }
+                            delegate: Rectangle { objectName: "bad_" + modelData.name; width: badList.width; height: badList.open === modelData.name ? 24 + 18 * Math.ceil(modelData.perRecord.length / 4) : 24
+                                color: modelData.ticked ? "#f8eadb" : modelData.name === seeg.focus ? "#fff1c7" : index % 2 ? "#f7f9fb" : "#eef2f5"
+                                MouseArea { anchors.fill: parent; onClicked: { badList.open = badList.open === modelData.name ? "" : modelData.name; seeg.setFocus(modelData.name) } }
+                                Row { x: 0; y: 1; height: 22
+                                    CheckBox { objectName: "badTick_" + modelData.name; width: 34; height: 22; padding: 0; checked: modelData.ticked || modelData.byCorr; enabled: !modelData.byCorr
+                                        onClicked: seegPrep.toggleChannel("contacts.remove_bad", modelData.name) }
+                                    Text { width: 62; height: 22; verticalAlignment: Text.AlignVCenter; font.pixelSize: 12; font.bold: modelData.candidate; text: modelData.name }
+                                    Item { width: 150; height: 22
+                                        Rectangle { y: 7; width: 90; height: 8; color: "#dde4ea" }
+                                        Rectangle { y: 7; width: 90 * Math.min(1, modelData.share / 100); height: 8; color: modelData.candidate ? "#d0364a" : "#e0a020" }
+                                        Text { x: 96; height: 22; verticalAlignment: Text.AlignVCenter; font.pixelSize: 11; text: modelData.share + " %" } }
+                                    Text { width: 70; height: 22; verticalAlignment: Text.AlignVCenter; font.pixelSize: 11; color: modelData.hardShare > 0 ? "#a06a00" : "#243746"; text: modelData.hardShare + " %" }
+                                    Text { width: 280; height: 22; verticalAlignment: Text.AlignVCenter; font.pixelSize: 10; elide: Text.ElideRight; text: modelData.reasons }
+                                    Text { width: 120; height: 22; verticalAlignment: Text.AlignVCenter; font.pixelSize: 11; color: "#d0364a"
+                                        text: modelData.byCorr ? "第 ① 步已勾" : modelData.ticked ? "勾选剔除（待确认）" : modelData.candidate ? "建议剔除" : "" } }
+                                Flow { visible: badList.open === modelData.name; x: 96; y: 24; width: parent.width - 100; spacing: 12
+                                    Repeater { model: modelData.perRecord
+                                        Text { font.pixelSize: 10; color: "#6b7a89"; text: modelData.id + " " + modelData.share + " %" } } } } }
+                        Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"
+                            text: "点一行看每个记录的占比；勾上的触点在确认这一步时在所有记录里去掉（也可以勾任何一个触点，包括不在表里的：用下面的触点数值表）。电刺激和全部触点同时出问题的时间不计入。" }
                         Lbl { font.bold: true; text: "电刺激段和短时坏段（剔除坏触点之后剩下的触点上）" }
                         Repeater { model: seeg.marksSummary
                             Row { spacing: 6
                                 Lbl { width: 110; font.bold: true; text: modelData.reason }
                                 Lbl { objectName: "marks_" + modelData.key; font.pixelSize: 11; text: modelData.marks + " 段 · " + modelData.contacts + " 个触点 · " + modelData.seconds + " 秒" } } }
-                        Lbl { visible: seeg.marksSummary.length === 0; font.pixelSize: 11; color: "#6b7a89"; text: "这个记录还没有标出的段（坏段要先运行第 ① 步的质量评估）" }
+                        Lbl { visible: seeg.marksSummary.length === 0; font.pixelSize: 11; color: "#6b7a89"; text: "这个记录还没有标出的段（坏段要先运行这一步的评估）" }
                         CB { objectName: "checkMarks"; text: "到查看器里逐段看 →"; onClicked: seeg.checkMarks() }
                         Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#6b7a89"
                             text: "在查看器右边的“标出”标签里逐段看：可以“不是坏段”撤掉一段，也可以框选后“标出这段”；你的修改记在各自的记录里，这一步和后面步骤的确认会因此失效，要重新确认。" } } }

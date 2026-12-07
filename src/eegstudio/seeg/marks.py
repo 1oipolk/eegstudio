@@ -12,15 +12,18 @@
 The numbers of ``saturation`` / ``flat`` are the rules of the quality aids (``seeg.quality``, one streaming pass), the thresholds are an engineering choice (there is no
 sEEG literature for them): the person looks at every mark in the viewer and may dismiss it.
 
-**S2 handling** (``handled_intervals``): per kind of mark the person chooses what is done with those stretches (``HANDLING``):
+**S2 handling** (``handled_intervals``): per kind of mark (stimulation, short bad stretches) the person chooses one of three (2026-12-07); **every one keeps the mask**
+(the export's mask table, ``result.json``, the viewer) and **every one leaves the contact out of an average reference at those moments**:
 
-* ``keep``        nothing changes (the marks go to the export);
-* ``zero``        the output of the stretch is exactly 0 and the contact leaves the reference for that time (an average does not contain it, a bipolar pair / a Laplacian row that
-                  needs it is 0). Before the filters the raw stretch is held at its last good value, so no step and no saturated sample drives them;
-* ``hold``        the raw stretch is replaced by the last good value (sample and hold), before the filters;
-* ``neighbours``  the raw stretch is replaced by the mean of the neighbouring contacts of the shaft (numbers n-1, n+1; those that are themselves marked at that moment are left out; none
-                  left: hold), at the same moments, shifted so that it continues the contact's own level just before the stretch (the contacts have different offsets);
-* ``linear``      the raw stretch is replaced by the straight line between the samples next to it (before the filters).
+* ``exclude``     "mask" (the default): the signal is kept as recorded; only the mask and the reference know about the stretch;
+* ``zero``        the output of the stretch is exactly 0 (a bipolar pair / a Laplacian row that needs it is 0). Before the filters the raw stretch is held at its last good value,
+                  so no step and no saturated sample drives them;
+* ``neighbours``  "interpolation": the raw stretch is replaced by the mean of the neighbouring contacts of the shaft (numbers n-1, n+1), at the same moments, each shifted so
+                  that it continues the contact's own level just before the stretch (the contacts have different offsets). A neighbour that is removed, or treated itself at
+                  that moment (by any method), is not used; where neither is usable the stretch is ``zero`` there (``handled_intervals`` splits it).
+
+Older tables had ``keep`` (nothing changes), ``hold`` (the last good value) and ``linear`` (a straight line between the samples next to the stretch); they are still
+understood for results made with them, but the table migrates them (``config.HANDLING_MIGRATION``).
 
 **Causality** (``CAUSALITY``): ``keep`` is causal. ``zero``, ``hold`` and ``neighbours`` take their values from the past (or from the same moment of other contacts) only, but WHICH
 stretches are treated was decided with hindsight (a flat stretch is known to be flat only after a second, a saturation run is merged over 0.25 s, a stimulation window starts 1 s
@@ -48,13 +51,13 @@ FLAT_MIN_S = 1.0
 STIM_MARGIN = (1.0, 5.0)  # seconds before the start / after the end of a stimulation that belong to it
 STIM_OPEN = 10.0  # a stimulation with only one of its two marks: this long from (to) the mark
 KINDS = ("saturation", "flat")
-HANDLING = ("keep", "exclude", "zero", "hold", "neighbours", "linear")  # exclude: the signal kept, the stretch out of the reference (an average leaves it out there)
+HANDLING = ("keep", "exclude", "zero", "hold", "neighbours", "linear")  # (the table offers exclude / zero / neighbours; the others: older results)
 STIM_HANDLING = BAD_HANDLING = HANDLING
 LEGACY_HANDLING = {"bridge": "linear"}  # (the first version called the straight line a bridge)
 STIM_SCOPE = ("marked", "near2", "all")
 CAUSALITY = {"keep": "causal", "exclude": "range", "zero": "range", "hold": "range", "neighbours": "range", "linear": "noncausal"}
 HANDLING_TEXT = {"keep": "只标出（旧）", "exclude": "掩码", "zero": "置零", "hold": "保持上一个值（旧）", "neighbours": "插值", "linear": "线性插值（旧）"}  # (2026-12-07: the three)
-OUT_OF_REFERENCE = ("zero", "exclude")  # stretches that leave the reference at those moments (zero also zeroes the output)
+OUT_OF_REFERENCE = ("zero", "exclude", "neighbours")  # stretches that leave the reference at those moments (zero also zeroes the output; 2026-12-07: + interpolation)
 HOLD_S = 0.05  # the level before a stretch (neighbours method): the median of this many seconds
 
 
@@ -205,11 +208,12 @@ def _widen(spans: list[tuple[float, float]], pad: float, gap: float) -> list[tup
 
 
 def handled_intervals(record: SeegRecord, marks: list[dict], *, stim: str = "keep", scope: str = "marked", bad: str = "keep", pad_s: float = 0.0,
-                      merge_gap_s: float = 0.0) -> Intervals:
+                      merge_gap_s: float = 0.0, margins: tuple[float, float] = STIM_MARGIN, open_s: float = STIM_OPEN, removed=()) -> Intervals:
     """{contact: [(start sample, stop sample, method), ...]} to be treated under the chosen handling. Empty when everything is ``keep``. Where a stimulation stretch and another
     mark overlap, the stimulation's method is the one used. A stretch handled by ``exclude`` (the signal kept, out of the reference) is ``pad_s`` wider on both sides (the
     filters carry a stretch's disturbance a little into its sides; widening it changes only the reference, never the signal). The short bad stretches of one contact less
-    than ``merge_gap_s`` apart are one stretch."""
+    than ``merge_gap_s`` apart are one stretch. ``margins`` / ``open_s``: the stimulation windows of the table (the reach ``near2`` / ``all`` uses them); ``removed``: the
+    contacts the person removed (none of their stretches; never a neighbour to interpolate from). An interpolated stretch is ``zero`` where no neighbour is usable."""
     stim, bad = LEGACY_HANDLING.get(stim, stim), LEGACY_HANDLING.get(bad, bad)
     if stim not in HANDLING or scope not in STIM_SCOPE or bad not in HANDLING:
         raise ValueError(f"unknown handling {stim!r}/{scope!r}/{bad!r}")
@@ -222,9 +226,11 @@ def handled_intervals(record: SeegRecord, marks: list[dict], *, stim: str = "kee
         elif reasons - {"stim"} and bad != "keep":
             per_bad.setdefault(m["channel"], []).append((m["start"], m["end"]))
     if stim != "keep" and scope != "marked":
-        for w in stim_windows(record):  # (contacts the person removed are not in the chain: their intervals are never used)
+        for w in stim_windows(record, margins, open_s):
             pos = [parse_contact(c) for c in w["contacts"] if parse_contact(c)]
             for c in record.contacts:
+                if c in removed:
+                    continue
                 p = parse_contact(c)
                 near = p is not None and any(p[0] == q[0] and abs(p[1] - q[1]) <= 2 for q in pos)
                 if scope == "all" or near:
@@ -242,8 +248,33 @@ def handled_intervals(record: SeegRecord, marks: list[dict], *, stim: str = "kee
         for a, b in _samples(per_bad.get(c, []), fs, n):
             rows += [(int(x), int(y), bad) for x, y in subtract(a, b, cuts)]
         rows.sort()
-        if rows:
+        if rows and c not in removed:
             out[c] = rows
+    if "neighbours" in (stim, bad):
+        out = _interpolation_fallback(record, out, set(removed))
+    return out
+
+
+def _interpolation_fallback(record: SeegRecord, iv: Intervals, removed: set[str]) -> Intervals:
+    """Each interpolated stretch is ``zero`` where neither neighbour (n-1, n+1 on the shaft) is usable: removed, absent, or treated itself at that moment (as
+    ``treat_chunk`` decides it, so the output there is 0 and the mask says ``zero``)."""
+    from .montage import neighbours_of
+    have = set(record.contacts) - removed
+    out: Intervals = {}
+    for c, rows in iv.items():
+        near = [m for m in neighbours_of(record.shafts, c) if m in have]
+        new = []
+        for s, e, m in rows:
+            if m != "neighbours":
+                new.append((s, e, m))
+                continue
+            usable: list[tuple[float, float]] = []
+            for nb in near:
+                usable += subtract(float(s), float(e), [(float(a), float(b)) for a, b, _ in iv.get(nb, ())])
+            usable = union(usable)
+            pieces = [(int(a), int(b), "neighbours") for a, b in usable] + [(int(a), int(b), "zero") for a, b in subtract(float(s), float(e), usable)]
+            new += [x for x in pieces if x[1] > x[0]]
+        out[c] = sorted(new)
     return out
 
 
@@ -259,8 +290,14 @@ def zero_intervals(intervals: Intervals) -> dict[str, list[tuple[int, int]]]:
 
 
 def out_of_reference(intervals: Intervals) -> dict[str, list[tuple[int, int]]]:
-    """The stretches during which a contact is out of the reference: ``zero`` and ``exclude``."""
+    """The stretches during which a contact is out of the reference: ``zero``, ``exclude`` and ``neighbours``."""
     return {c: [(s, e) for s, e, m in v if m in OUT_OF_REFERENCE] for c, v in intervals.items() if any(m in OUT_OF_REFERENCE for _, _, m in v)}
+
+
+def excluded_intervals(intervals: Intervals) -> dict[str, list[tuple[int, int]]]:
+    """The stretches out of the reference whose output is NOT zeroed (``exclude``, ``neighbours``): passed to the reference as the excluded moments."""
+    keep = ("exclude", "neighbours")
+    return {c: [(s, e) for s, e, m in v if m in keep] for c, v in intervals.items() if any(m in keep for _, _, m in v)}
 
 
 def treat_chunk(record: SeegRecord, x: np.ndarray, a: int, names: list[str], intervals: Intervals, shafts=None) -> int:

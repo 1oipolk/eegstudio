@@ -84,7 +84,8 @@ def test_edf_export_has_both_sets_labels_stimulation_and_masks(tmp_path):
     h = read_edf(out / "R1_hfo.edf")
     assert h.fs[0] == 1000.0 and h.labels == e.labels
     tsv = (out / "R1_masks.tsv").read_text(encoding="utf-8").splitlines()
-    assert tsv[0].split("\t") == ["channel", "onset_s", "duration_s", "status", "reason", "treatment"] and all(l.split("\t")[5] == "kept" for l in tsv[1:])  # nothing was bridged here
+    assert tsv[0].split("\t") == ["channel", "onset_s", "duration_s", "status", "reason", "treatment"] and all(l.split("\t")[5] == "kept" for l in tsv[1:-1])  # nothing was handled here (the session's own default: keep)
+    assert tsv[-1].split("\t") == ["H'4", "0.000", f"{rec.duration:.3f}", "invalid", "removed", "removed"]  # the removed contact, the whole record
     assert any(l.split("\t")[0] == "A'1-A'2" and l.split("\t")[4] == "stim" for l in tsv[1:])  # a pair is flagged wherever either contact is
     assert "H'3-H'4" not in "".join(tsv)  # the removed contact has no pair at all
     assert (out / "R1_stim.tsv").read_text(encoding="utf-8").splitlines()[1].split("\t")[2:5] == ["A'1", "A'2", "1.0"]

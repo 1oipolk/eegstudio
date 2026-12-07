@@ -231,7 +231,8 @@ class SeegSession:
         p = self.params
         if p.stim_handling == "keep" and p.bad_handling == "keep":
             return {}
-        return marks.handled_intervals(self.record, self.marks(), stim=p.stim_handling, scope=p.stim_scope, bad=p.bad_handling, **self.handling_options)
+        return marks.handled_intervals(self.record, self.marks(), stim=p.stim_handling, scope=p.stim_scope, bad=p.bad_handling, removed=frozenset(self._removed),
+                                       **self.handling_options)
 
     # ------------------------------------------------------------------ result
     def result_state(self) -> str:
