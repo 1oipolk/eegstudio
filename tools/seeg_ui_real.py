@@ -16,6 +16,8 @@ import sys
 import time
 from pathlib import Path
 
+import numpy as np
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import seeg_ui_check as u  # noqa: E402  (sets the offscreen platform and the paths)
@@ -117,34 +119,43 @@ def main(argv):
         return (f"{time.time() - t:.0f} s; ① candidates {ctl['candidates']} (top inverted " + ", ".join(f"{r['name']} {r['neg_share'] * 100:.1f} %" for r in neg)
                 + f"); ② candidates {tl['candidates']}; top shares " + ", ".join(f"{r['name']} {r['share'] * 100:.0f} %" for r in top))
 
-    @T("step ①'s overview of the whole timeline: drawn from the aids (time), both drawings; a click in another record opens it at that moment")
+    @T("step ①'s list and picture: a contact over every record from the aids (the time per selection), a shaft stacked; a click in another record opens it at that moment")
     def _():
+        g = sp.session
+        sh = sp.corrList["shafts"][0]  # (the first shaft: on screen without scrolling the list)
+        first = sh["contacts"][0]["name"]
+        ui.click("fold_" + sh["shaft"])
+        assert ui.has("corrRow_" + first)
         t = time.time()
-        seeg.overview_dirty()
-        assert u.wait(app, lambda: len(seeg.overviewLayout.get("rows", [])) > 0, 60), seeg.overviewLayout.get("empty")
-        t_band = time.time() - t
-        lay = seeg.overviewLayout
-        ui.shot("r02b_overview_band")
-        assert ui.visible_on_screen(ui.item("seegRunAll"))  # (14 shafts: the controls must not widen the page)
+        ui.click("corrRow_" + first)
+        assert u.wait(app, lambda: seeg.timelineLayout.get("name") == first, 30), seeg.timelineLayout
+        t_first = time.time() - t  # (the first one maps the records' spectrograms and finds the common colour range)
+        ms = []
+        for c in [x["name"] for x in sh["contacts"][1:9]]:
+            seeg.selectTimeline("contact", c)
+            seeg._put_timeline()  # (drawn at once here, not after the short timer: the time of the drawing itself)
+            ms.append(seeg.timelineLayout["ms"])
+        lay = seeg.timelineLayout
+        ui.shot("r02b_timeline_contact")
         t = time.time()
-        ui.click("ovMode_tf")
-        assert u.wait(app, lambda: seeg.overviewLayout.get("mode") == "tf", 60)
-        t_tf = time.time() - t
-        ui.shot("r02c_overview_tf")
-        ui.click("ovMode_band")
-        assert u.wait(app, lambda: seeg.overviewLayout.get("mode") == "band", 60)
-        lay = seeg.overviewLayout
+        ui.click("shaft_" + sh["shaft"])
+        assert u.wait(app, lambda: seeg.timelineLayout.get("kind") == "shaft", 30)
+        ms_shaft = seeg.timelineLayout["ms"]
+        ui.shot("r02c_timeline_shaft")
+        seeg.selectTimeline("contact", first)
+        assert u.wait(app, lambda: seeg.timelineLayout.get("name") == first, 30)
+        lay = seeg.timelineLayout
         other = next(r for r in lay["records"] if r["id"] != seeg.currentId)
-        row = lay["rows"][len(lay["rows"]) // 2]
-        area = ui.item("overviewArea")
+        area = ui.item("timelineArea")
         t = time.time()
-        ui.click(area, (other["x0"] + 0.3 * (other["x1"] - other["x0"])) / area.width(), (row["y0"] + row["h"] / 2) / area.height())
+        ui.click(area, (other["x0"] + 0.3 * (other["x1"] - other["x0"])) / area.width(), 20 / area.height())
         assert u.wait(app, lambda: not seeg.tfBusy, 120)
         t_click = time.time() - t
-        assert seeg.currentId == other["id"] and parts["shell"].current == other["id"] and seeg.focus == row["name"], (seeg.currentId, seeg.focus)
-        ui.shot("r02d_overview_clicked")
-        return (f"{len(lay['rows'])} rows x {lay['row_h']} px, {lay['width']} px wide, {len(lay['records'])} records; band drawn in {t_band:.2f} s (incl. the delay), "
-                f"small pictures {t_tf:.2f} s; a click in {other['id']}: opened and pictures in {t_click:.1f} s")
+        assert seeg.currentId == other["id"] and parts["shell"].current == other["id"] and seeg.focus == first, (seeg.currentId, seeg.focus)
+        ui.shot("r02d_timeline_clicked")
+        assert max(ms) < 100, ms
+        return (f"{len(lay['records'])} records, {lay['width']} x {lay['height']} px; first selection {t_first:.2f} s; a contact {np.median(ms):.0f} ms "
+                f"(max {max(ms):.0f}); shaft {sh['shaft']} ({sh['n']}) {ms_shaft:.0f} ms; a click in {other['id']}: opened and detail in {t_click:.1f} s")
 
     @T("steps ① and ②: each step's suggestions are listed with share and reason, NOT ticked; the person ticks them; confirming asks for the name, then removes them in every record")
     def _():

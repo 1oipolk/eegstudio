@@ -455,15 +455,14 @@ def attach_seeg(parts: dict, branch: str | None = None) -> Shell:
     shell = Shell(parts, seeg, binding, branch)
     sprep.aboutToRun.connect(shell._before_seeg_run)
 
-    def after_step(*_):  # (a step was run on the page: the aids, the wall, the table, the marks of the open record follow)
-        seeg._put_wall()
+    def after_step(*_):  # (a step was run on the page: the aids, the timeline picture, the table, the marks of the open record follow)
         seeg.rewire()
 
     sprep.workingReady.connect(after_step)
     sprep.resultReady.connect(after_step)
     sprep.contactsChanged.connect(seeg.rewire)
-    sprep.changed.connect(seeg.overview_dirty)  # (the ticks, the thresholds: the overview's bars and overlay follow)
-    seeg.openRequested.connect(lambda rid: shell._open(rid, False, announce=False))  # (a click on the overview in another record)
+    sprep.changed.connect(seeg.timeline_dirty)  # (the ticks, the thresholds, a new assessment: the timeline picture's evidence follows)
+    seeg.openRequested.connect(lambda rid: shell._open(rid, False, announce=False))  # (a click on the timeline picture in another record)
     parts["prep"].operatorChanged.connect(lambda: setattr(sprep, "operatorName", parts["prep"].operatorName))
     from .merged_export_backend import MergedExportBackend
     merged = MergedExportBackend(shell)

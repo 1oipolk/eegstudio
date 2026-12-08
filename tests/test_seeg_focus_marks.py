@@ -49,8 +49,8 @@ def test_focus_switching_and_the_pictures(be):
     be.ensureFocus()
     assert be.focus == NAMES[0] and be.focusInfo["position"] == 1 and be.focusInfo["total"] == 15 and be.focusInfo["shaftPosition"] == 1 and be.focusInfo["shaftSize"] == 6
     assert wait(lambda: not be.tfBusy) and be.tfError == "" and be.tfInfo["contact"] == NAMES[0]
-    ov = be.images.requestImage("tf_over?" + str(be.tfInfo["nonce"]), None)[0]  # the ?revision after the name is only for the QML Image
-    assert ov.width() > 500 and ov.height() >= 96
+    det = be.images.requestImage("tf_detail?" + str(be.tfInfo["nonce"]), None)[0]  # the ?revision after the name is only for the QML Image
+    assert det.width() > 500 and det.height() >= 96 and be.tfInfo["rec"] == be.currentId and "over" not in be.tfInfo  # (the detail only: no pass over the whole record)
     be.setFocus("B'2")
     be.stepFocus(1)
     assert be.focus == "B'3"
@@ -98,7 +98,9 @@ def test_the_detail_window_and_colour_range(be):
     assert wait(lambda: not be.tfBusy) and be.tfColor == "own" and (be.tfInfo["lo"], be.tfInfo["hi"]) != common
     be.setTfColor("nonsense")
     assert be.tfColor == "own"
-    ticks = be.tfInfo["over"]["ticks"]
+    be.setDetailSpan(60)
+    assert wait(lambda: not be.tfBusy)
+    ticks = be.tfInfo["detail"]["ticks"]
     assert ticks and ticks[0]["label"].count(":") >= 1 and all(0.0 <= t["pos"] <= 0.96 for t in ticks)  # clock times, none at the very edge
     assert [t["hz"] for t in be.tfInfo["fticks"]][:3] == [1, 2, 5]
 
@@ -122,7 +124,7 @@ def test_the_picture_needs_neither_the_aids_nor_a_result_and_a_new_record_starts
     be.setFocus("A'2")
     assert wait(lambda: not be.tfBusy) and be.tfInfo["contact"] == "A'2"
     be.open("R2")
-    assert be.focus == "" and be.tfInfo == {} and be.tfOverSource.endswith("?0")
+    assert be.focus == "" and be.tfInfo == {} and be.tfDetailSource.endswith("?0")
     be.ensureFocus()
     assert wait(lambda: not be.tfBusy) and be.tfInfo["contact"] == NAMES[0]
 
@@ -159,14 +161,11 @@ def test_marks_summary_handling_text_and_the_new_parameters(be):
     assert be.resultName == "已过期" and "已过期" in be.message
 
 
-def test_wall_click_maps_a_pixel_to_its_contact(be):
-    assert be.wallContactAt(10, 10) == ""  # no aids yet: no wall
-    be.computeQuality()
-    assert wait(lambda: be.busy == "")
-    lay = be.wallLayout
-    assert [r["shaft"] for r in lay["rows"]] == ["A", "B", "H"]
-    assert be.wallContactAt(5, 5) == "A'1" and be.wallContactAt(lay["cw"] * 2 + 3, lay["ch"] + 3) == "B'3" and be.wallContactAt(lay["cw"] * 3 + 1, lay["ch"] * 2 + 1) == "H'4"
-    assert be.wallContactAt(lay["cw"] * 4 + 1, lay["ch"] * 2 + 1) == ""  # beyond the last contact of the shaft
-    assert be.wallContactAt(-1, 5) == "" and be.wallContactAt(5, lay["ch"] * 3 + 1) == ""
-    be.setWallShaft("B")
-    assert [r["shaft"] for r in be.wallLayout["rows"]] == ["B"] and be.wallContactAt(lay["cw"] * 4 + 1, 3) == "B'5"
+def test_without_the_step_page_the_timeline_picture_says_why_and_the_choice_is_kept(be):
+    """(the picture over the patient's records needs the step page's patient; it is drawn there, see test_seeg_overview.py and tools/seeg_ui_check.py)"""
+    be._put_timeline()
+    assert be.timelineLayout["records"] == [] and be.timelineLayout["empty"] and be.timelineInfo(5, 5) == "" and be.timelineClick(5, 5) == ""
+    be.selectTimeline("shaft", "B")
+    assert be.timelineSel == dict(kind="shaft", shaft="B", contact="")
+    be.selectTimeline("contact", "H'2")
+    assert be.timelineSel["kind"] == "contact" and be.focus == "H'2" and be.timelineSel["contact"] == "H'2"

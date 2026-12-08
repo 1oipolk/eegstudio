@@ -62,11 +62,6 @@ def test_spectrogram_images(tmp_path):
     q = ql.Quality(tmp_path / "q")
     im = q.image("H'1")
     assert im.dtype == np.uint8 and im.shape == (48, 12, 3)
-    wall, order = q.wall(cell=(30, 12))
-    assert wall.shape == (12 * 3, 30 * 6, 3) and order == NAMES  # one row of cells per shaft, widest shaft sets the width
-    only, ord2 = q.wall("H", cell=(30, 12))
-    assert ord2 == [n for n in NAMES if n[0] == "H"] and only.shape == (12, 30 * 4, 3)
-    assert q.wall("Z")[1] == []
     # the line is visible in the picture of H'1 as a bright row near 50 Hz that the other contacts do not have
     edges = np.array(json.loads((tmp_path / "q" / "quality.json").read_text(encoding="utf-8"))["spectro_edges"])
     j = int(np.searchsorted(edges, 50.0) - 1)

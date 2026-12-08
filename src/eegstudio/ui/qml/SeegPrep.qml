@@ -4,15 +4,15 @@ import QtQuick.Layouts
 import QtQuick.Dialogs
 
 // ② the sEEG branch's preprocessing over the patient's timeline, one step per page (the same workbench as the EEG branch's, bound to ``seegPrep``):
-//   ① quality assessment over the timeline + the contacts removed (suggestions are not ticked; in force when confirmed)  ② bad stretches (stimulation + short stretches)
+//   ① the correlation over the timeline + the contacts removed (suggestions are not ticked; in force when confirmed)  ② bad stretches and bad contacts
 //   ③ every filter (main band, HFO band, their decimation)  ④ reference
 //   left:  the steps and the selected step's parameters, preview / run up to it / confirm it
-//   right: what the step needs to be judged: the time-frequency picture of a contact, the spectrogram wall and the contact table (①), the marks in the viewer (②),
+//   right: what the step needs to be judged: the list of shafts / contacts and the chosen one's picture over every record (①), the bad-time table and the marks (②),
 //          the reference editor (④), the causality of the parameters (③)
 Rectangle {
     id: page
     color: "#f4f7f9"
-    readonly property var ovLay: seeg.overviewLayout  // (read once per change: the layout has a row per contact, and each read from Python converts all of it again)
+    readonly property var tlLay: seeg.timelineLayout  // (read once per change: each read from Python converts all of it again)
     component CB: Button { font.pixelSize: 12; implicitHeight: 26; implicitWidth: Math.max(implicitContentWidth + leftPadding + rightPadding, 28); topPadding: 2; bottomPadding: 2; leftPadding: 10; rightPadding: 10 }
     component Lbl: Text { font.pixelSize: 12; color: "#243746"; verticalAlignment: Text.AlignVCenter }
     readonly property var kindColor: ({ "causal": "#2e9b5b", "range": "#c98a00", "noncausal": "#c4552b", "note": "#8795a3" })
@@ -60,60 +60,99 @@ Rectangle {
             // ---------------------------------------------------------------- what the selected step is judged by
             ColumnLayout { Layout.fillWidth: true; Layout.fillHeight: true; spacing: 0
             StackLayout { objectName: "seegEvidence"; Layout.fillWidth: true; Layout.fillHeight: true; currentIndex: page.pane
-                // 0 (①): the overview of the patient's whole timeline (every contact a row), the time-frequency pictures of the contact in focus, a record's own
-                //        exceptions, and (folded) the table of the open record's numbers
-                ColumnLayout { spacing: 0
-                    RowLayout { objectName: "overviewBar"; Layout.fillWidth: true; Layout.leftMargin: 6; Layout.rightMargin: 6; Layout.topMargin: 4; spacing: 4
-                        Lbl { font.bold: true; text: "全时间线总览（" + seegPrep.recordIds.length + " 个记录）" }
-                        CB { objectName: "ovMode_band"; text: "能量带"; checkable: true; checked: seeg.overviewOptions.mode === "band"; onClicked: seeg.setOverviewOption("mode", "band") }
-                        CB { objectName: "ovMode_tf"; text: "迷你时频"; checkable: true; checked: seeg.overviewOptions.mode === "tf"; onClicked: seeg.setOverviewOption("mode", "tf") }
-                        ComboBox { objectName: "ovBand"; visible: seeg.overviewOptions.mode === "band"; implicitWidth: 130; implicitHeight: 24; font.pixelSize: 11
-                            model: seeg.overviewOptions.bands ? seeg.overviewOptions.bands.map(b => b.label) : []
-                            currentIndex: seeg.overviewOptions.bands ? Math.max(0, seeg.overviewOptions.bands.findIndex(b => b.key === seeg.overviewOptions.band)) : 0
-                            onActivated: (k) => seeg.setOverviewOption("band", seeg.overviewOptions.bands[k].key) }
-                        Lbl { font.pixelSize: 11; text: "行高" }
-                        Repeater { model: [{ k: "fit", t: "一屏" }, { k: "6", t: "中" }, { k: "12", t: "大" }]
-                            CB { objectName: "ovRows_" + modelData.k; text: modelData.t; checkable: true; checked: seeg.overviewOptions.rows === modelData.k; leftPadding: 6; rightPadding: 6
-                                onClicked: seeg.setOverviewOption("rows", modelData.k) } }
-                        CheckBox { objectName: "ovOverlay"; text: "叠加坏段/电刺激"; font.pixelSize: 11; checked: seeg.overviewOptions.overlay === true; onClicked: seeg.setOverviewOption("overlay", checked ? "on" : "off") }
-                        Item { Layout.fillWidth: true }
-                        // (a drop-down, not a button per shaft: 13-14 shafts would make the page wider than the window)
-                        ComboBox { objectName: "ovShaft"; implicitWidth: 110; implicitHeight: 24; font.pixelSize: 11; model: ["全部电极轴"].concat(seeg.shafts.map(x => "电极轴 " + x))
-                            currentIndex: seeg.overviewOptions.shaft === "" ? 0 : Math.max(0, seeg.shafts.indexOf(seeg.overviewOptions.shaft) + 1)
-                            onActivated: (k) => seeg.setOverviewOption("shaft", k === 0 ? "" : seeg.shafts[k - 1]) } }
-                    // the record boundaries and names above the picture
-                    Item { Layout.fillWidth: true; Layout.preferredHeight: 16
-                        Repeater { model: page.ovLay.records ? page.ovLay.records : []
-                            Text { x: 6 + modelData.x0; width: modelData.x1 - modelData.x0; y: 2; elide: Text.ElideRight; font.pixelSize: 10; color: modelData.id === seeg.currentId ? "#243746" : "#6b7a89"
-                                font.bold: modelData.id === seeg.currentId; text: modelData.label } } }
-                    Rectangle { id: ovBox; objectName: "overviewBox"; Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredHeight: page.height * 0.42; Layout.leftMargin: 6; Layout.rightMargin: 6
-                        color: "#e6ebf0"; border.color: "#c9d3db"; clip: true
-                        onWidthChanged: seeg.setOverviewSize(width - 14, height - 4)
-                        onHeightChanged: seeg.setOverviewSize(width - 14, height - 4)
-                        Component.onCompleted: seeg.setOverviewSize(width - 14, height - 4)
-                        Flickable { id: ovFlick; anchors.fill: parent; contentWidth: ovImage.implicitWidth; contentHeight: ovImage.implicitHeight; clip: true
-                            ScrollBar.vertical: ScrollBar { }
-                            Item { width: ovImage.implicitWidth; height: ovImage.implicitHeight
-                                Image { id: ovImage; objectName: "overviewImage"; source: page.ovLay.rows && page.ovLay.rows.length > 0 ? seeg.overviewSource : ""; cache: false; fillMode: Image.Pad }
-                                // the shafts' names at their first row (and every contact's name when the rows are tall enough)
-                                Repeater { model: page.ovLay.row_h >= 11 ? page.ovLay.rows : page.ovLay.shafts ? page.ovLay.shafts : []
-                                    Rectangle { x: 1; y: modelData.y0; width: ovName.implicitWidth + 4; height: Math.min(12, Math.max(9, page.ovLay.row_h)); color: "#b3ffffff"; radius: 2
-                                        Text { id: ovName; x: 2; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 9; color: "#243746"; text: modelData.name } } }
-                                // the contact in focus
-                                Rectangle { objectName: "overviewFocus"; color: "transparent"; border.color: "#ffcc33"; border.width: 1; x: 0; width: ovImage.implicitWidth; height: Math.max(2, page.ovLay.row_h)
-                                    property var row: page.ovLay.rows ? page.ovLay.rows.find(r => r.name === seeg.focus) : undefined
-                                    visible: row !== undefined; y: row !== undefined ? row.y0 : 0 }
-                                MouseArea { objectName: "overviewArea"; anchors.fill: parent; hoverEnabled: true
-                                    onPositionChanged: (m) => ovHover.text = seeg.overviewInfo(m.x, m.y)
-                                    onExited: ovHover.text = ""
-                                    onClicked: (m) => { if (seeg.overviewClick(m.x, m.y) !== "") focusPanel.forceActiveFocus() } } } }
-                        Text { visible: !(page.ovLay.rows && page.ovLay.rows.length > 0); anchors.centerIn: parent; width: parent.width - 40; wrapMode: Text.WordWrap; horizontalAlignment: Text.AlignHCenter
-                            font.pixelSize: 12; color: "#6b7a89"; text: page.ovLay.empty ? page.ovLay.empty : "" } }
-                    Text { id: ovHover; objectName: "overviewHover"; Layout.fillWidth: true; Layout.leftMargin: 8; Layout.preferredHeight: 16; font.pixelSize: 11; color: "#243746"; elide: Text.ElideRight; text: "" }
-                    Text { Layout.fillWidth: true; Layout.leftMargin: 8; Layout.preferredHeight: 14; font.pixelSize: 10; color: "#6b7a89"; elide: Text.ElideRight
-                        text: "左边的条＝坏时间占比（红＝评估建议剔除，没有替你勾上；深色边＝你勾了）；所有触点共用色标；红＝坏段，浅红＝统计异常，蓝＝电刺激；点一下看那个触点的那个时刻" }
-                    SeegFocus { id: focusPanel; Layout.fillWidth: true; Layout.preferredHeight: Math.max(220, page.height * 0.30) }
-                }
+                // 0 (①): left, the list of shafts and their contacts (folded per shaft; no drawings); right, the chosen contact's (or shaft's) coarse time-frequency
+                //        picture over every record with step ①'s evidence under it, then the contact in focus in detail (in the open record)
+                RowLayout { spacing: 0
+                    Rectangle { objectName: "corrListPane"; Layout.preferredWidth: 272; Layout.fillHeight: true; color: "#f7f9fb"; border.color: "#d3dbe2"
+                        ColumnLayout { anchors.fill: parent; anchors.margins: 4; spacing: 2
+                            Lbl { font.bold: true; text: "电极轴 / 触点" }
+                            Text { objectName: "corrListText"; Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#6b7a89"; text: seegPrep.corrList.text }
+                            Row { spacing: 0
+                                Repeater { model: [{ w: 30, t: "剔除" }, { w: 62, t: "触点" }, { w: 54, t: "不相关" }, { w: 50, t: "反相" }, { w: 60, t: "" }]
+                                    Lbl { width: modelData.w; font.pixelSize: 10; color: "#6b7a89"; text: modelData.t } } }
+                            ListView { id: corrView; objectName: "corrList"; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; model: seegPrep.corrList.shafts
+                                property var open: []
+                                function toggle(name) { var o = open.slice(); var i = o.indexOf(name); if (i >= 0) o.splice(i, 1); else o.push(name); open = o }
+                                ScrollBar.vertical: ScrollBar { }
+                                delegate: Column { id: shCol; width: corrView.width
+                                    readonly property var sh: modelData
+                                    readonly property bool isOpen: corrView.open.indexOf(sh.shaft) >= 0
+                                    Rectangle { objectName: "shaft_" + shCol.sh.shaft; width: shCol.width; height: 24
+                                        color: seeg.timelineSel.kind === "shaft" && seeg.timelineSel.shaft === shCol.sh.shaft ? "#fff1c7" : "#e3e9ef"
+                                        MouseArea { anchors.fill: parent; onClicked: seeg.selectTimeline("shaft", shCol.sh.shaft) }
+                                        Row { x: 2; height: parent.height; spacing: 4
+                                            Text { objectName: "fold_" + shCol.sh.shaft; width: 22; height: parent.height; verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignHCenter
+                                                font.pixelSize: 12; text: shCol.isOpen ? "▾" : "▸"
+                                                MouseArea { anchors.fill: parent; onClicked: corrView.toggle(shCol.sh.shaft) } }
+                                            Text { height: parent.height; verticalAlignment: Text.AlignVCenter; font.pixelSize: 12; font.bold: true; text: "电极轴 " + shCol.sh.shaft }
+                                            Text { height: parent.height; verticalAlignment: Text.AlignVCenter; font.pixelSize: 10; color: shCol.sh.candidates ? "#d0364a" : "#6b7a89"
+                                                text: shCol.sh.n + " 个" + (shCol.sh.candidates ? " · 建议 " + shCol.sh.candidates : "") + (shCol.sh.ticked ? " · 勾了 " + shCol.sh.ticked : "") } } }
+                                    Repeater { model: shCol.isOpen ? shCol.sh.contacts : []
+                                        Rectangle { objectName: "corrRow_" + modelData.name; width: shCol.width; height: 22
+                                            color: seeg.timelineSel.kind === "contact" && seeg.focus === modelData.name ? "#fff1c7" : modelData.ticked ? "#f8eadb" : index % 2 ? "#f7f9fb" : "#eef2f5"
+                                            MouseArea { anchors.fill: parent; onClicked: seeg.selectTimeline("contact", modelData.name) }
+                                            Row { height: parent.height
+                                                CheckBox { objectName: "corrTick_" + modelData.name; width: 30; height: 22; padding: 0; checked: modelData.ticked || modelData.byBad; enabled: !modelData.byBad
+                                                    onClicked: seegPrep.toggleChannel("contacts.remove_corr", modelData.name) }
+                                                Text { width: 62; height: 22; verticalAlignment: Text.AlignVCenter; font.pixelSize: 12; font.bold: modelData.candidate; font.strikeout: modelData.removed; text: modelData.name }
+                                                Text { width: 54; height: 22; verticalAlignment: Text.AlignVCenter; font.pixelSize: 11; color: modelData.candidate && modelData.corr > 0 ? "#d0364a" : "#243746"; text: modelData.corr + " %" }
+                                                Text { width: 50; height: 22; verticalAlignment: Text.AlignVCenter; font.pixelSize: 11; color: modelData.neg > 0 ? "#7a3c9e" : "#243746"; text: modelData.neg + " %" }
+                                                Text { width: 60; height: 22; verticalAlignment: Text.AlignVCenter; font.pixelSize: 10; color: "#d0364a"
+                                                    text: modelData.byBad ? "② 已勾" : modelData.ticked ? "勾选剔除" : modelData.candidate ? "建议剔除" : "" } } } } } } } }
+                    ColumnLayout { Layout.fillWidth: true; Layout.fillHeight: true; spacing: 0
+                        RowLayout { Layout.fillWidth: true; Layout.leftMargin: 6; Layout.rightMargin: 6; Layout.topMargin: 4; spacing: 6
+                            Lbl { objectName: "timelineTitle"; font.bold: true
+                                text: (page.tlLay.kind === "shaft" ? "电极轴 " + seeg.timelineSel.shaft : page.tlLay.kind === "contact" ? page.tlLay.name : "") + " · 所有记录的粗时频图（" + seegPrep.recordIds.length + " 个记录）" }
+                            Item { Layout.fillWidth: true }
+                            Text { font.pixelSize: 10; color: "#6b7a89"
+                                text: page.tlLay.lo !== undefined ? "色标 " + page.tlLay.lo + " … " + page.tlLay.hi + " dB（" + (page.tlLay.colour === "own" ? "本触点" : "所有触点统一") + "）" : "" } }
+                        // the records' names over their spans
+                        Item { Layout.fillWidth: true; Layout.preferredHeight: 15
+                            Repeater { model: page.tlLay.records ? page.tlLay.records : []
+                                Text { x: tlBox.x + modelData.x0; width: modelData.x1 - modelData.x0; elide: Text.ElideRight; font.pixelSize: 10; font.bold: modelData.id === seeg.currentId
+                                    color: modelData.id === seeg.currentId ? "#243746" : "#6b7a89"; text: modelData.label } } }
+                        Item { id: tlArea; Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 120
+                            Rectangle { id: tlBox; objectName: "timelineBox"; x: 46; y: 0; width: parent.width - 52; height: parent.height - 16; color: "#e6ebf0"; border.color: "#c9d3db"; clip: true
+                                onWidthChanged: seeg.setTimelineSize(width, height)
+                                onHeightChanged: seeg.setTimelineSize(width, height)
+                                Component.onCompleted: seeg.setTimelineSize(width, height)
+                                Flickable { anchors.fill: parent; contentWidth: tlImage.implicitWidth; contentHeight: tlImage.implicitHeight; clip: true
+                                    ScrollBar.vertical: ScrollBar { }
+                                    Item { width: tlImage.implicitWidth; height: tlImage.implicitHeight
+                                        Image { id: tlImage; objectName: "timelineImage"; source: page.tlLay.records && page.tlLay.records.length > 0 ? seeg.timelineSource : ""; cache: false
+                                            fillMode: Image.Pad; smooth: false }
+                                        Repeater { model: page.tlLay.kind === "shaft" ? page.tlLay.rows : []  // (a shaft: the contacts' names on their strips)
+                                            Rectangle { x: 1; y: modelData.y0 + 1; width: tlName.implicitWidth + 4; height: 12; color: "#b3ffffff"; radius: 2
+                                                Text { id: tlName; x: 2; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 9; font.strikeout: modelData.removed
+                                                    color: modelData.removed ? "#d0364a" : "#243746"; text: modelData.name } } }
+                                        // the detail window (in the open record)
+                                        Rectangle { objectName: "detailWindow"
+                                            readonly property var rec: page.tlLay.records ? page.tlLay.records.find(r => r.id === seeg.currentId) : undefined
+                                            readonly property var det: seeg.tfInfo.detail
+                                            visible: rec !== undefined && det !== undefined && seeg.tfInfo.rec === seeg.currentId
+                                            x: visible ? rec.x0 + det.t0 / rec.duration * (rec.x1 - rec.x0) : 0
+                                            width: visible ? Math.max(2, (det.t1 - det.t0) / rec.duration * (rec.x1 - rec.x0)) : 0
+                                            y: 0; height: page.tlLay.kind === "contact" ? page.tlLay.tf_h : tlImage.implicitHeight; color: "#33ffffff"; border.color: "white"; border.width: 1 }
+                                        MouseArea { objectName: "timelineArea"; anchors.fill: parent; hoverEnabled: true
+                                            onPositionChanged: (m) => tlHover.text = seeg.timelineInfo(m.x, m.y)
+                                            onExited: tlHover.text = ""
+                                            onClicked: (m) => { if (seeg.timelineClick(m.x, m.y) !== "") focusPanel.forceActiveFocus() } } } }
+                                Text { visible: !(page.tlLay.records && page.tlLay.records.length > 0); anchors.centerIn: parent; width: parent.width - 40; wrapMode: Text.WordWrap
+                                    horizontalAlignment: Text.AlignHCenter; font.pixelSize: 12; color: "#6b7a89"; text: page.tlLay.empty ? page.tlLay.empty : "" } }
+                            // one contact: the frequency axis and the lanes' names on the left
+                            Repeater { model: page.tlLay.kind === "contact" ? page.tlLay.fticks : []
+                                Text { x: 0; width: 42; horizontalAlignment: Text.AlignRight; y: tlBox.y + modelData.y - 6; font.pixelSize: 9; color: "#41546a"; text: modelData.label } }
+                            Repeater { model: page.tlLay.kind === "contact" ? page.tlLay.lanes : []
+                                Text { x: 0; width: 42; horizontalAlignment: Text.AlignRight; y: tlBox.y + modelData.y - 1; font.pixelSize: 9; color: "#41546a"; text: modelData.label } }
+                            // each record's clock times under its span
+                            Repeater { model: page.tlLay.records ? page.tlLay.records : []
+                                Item { readonly property var ticks: modelData.ticks
+                                    Repeater { model: parent.ticks
+                                        Text { x: tlBox.x + modelData.x; y: tlBox.y + tlBox.height + 1; font.pixelSize: 9; color: "#41546a"; text: modelData.label } } } } }
+                        Text { id: tlHover; objectName: "timelineHover"; Layout.fillWidth: true; Layout.leftMargin: 8; Layout.preferredHeight: 15; font.pixelSize: 11; color: "#243746"; elide: Text.ElideRight; text: "" }
+                        Text { Layout.fillWidth: true; Layout.leftMargin: 8; Layout.preferredHeight: 14; font.pixelSize: 10; color: "#6b7a89"; elide: Text.ElideRight
+                            text: "相关：灰＝与邻点的相关（越亮越高），红＝离群段；增益：灰＝对同轴中位数的增益，紫＝反相段；浅蓝＝电刺激窗口（不算）；点一下＝在下面细看那个记录的那个时刻" }
+                        SeegFocus { id: focusPanel; Layout.fillWidth: true; Layout.preferredHeight: Math.max(200, page.height * 0.28) } } }
                 // 1 (②): the statistics of the bad time per contact over the timeline (tick to remove), then the marks, judged in the viewer stretch by stretch
                 Flickable { contentHeight: mcol.height + 16; clip: true
                     Column { id: mcol; x: 12; y: 10; width: parent.width - 24; spacing: 8

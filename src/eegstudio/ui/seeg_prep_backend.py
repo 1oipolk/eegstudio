@@ -84,6 +84,37 @@ class SeegPrepBackend(PrepBackend):
         self.contactsChanged.emit()
 
     @pyqtProperty("QVariantMap", notify=seegChanged)
+    def corrList(self):
+        """Step ①'s list, by shaft (no drawings: the picture is drawn for the one chosen): {shafts: [{shaft, n, candidates, ticked, worst, contacts: [{name, corr,
+        neg, candidate, why, ticked, byBad, removed}]}], text}. Shares in %, from the stored assessment (nothing is computed here)."""
+        try:
+            if self._running or not hasattr(self.session, "corr_assessment"):
+                return dict(shafts=[], text="")
+            from ..seeg.shafts import parse_contact
+            a = self.session.corr_assessment()
+            rows = {r["name"]: r for r in a["timeline"]["contacts"]} if a is not None else {}
+            ticked, by_bad = set(self.session.proposed_removed("corr")), set(self.session.proposed_removed("bad"))
+            removed = set()
+            for rid in self.session.ids:
+                removed |= set(self.session.removed_in(rid))
+            shafts: dict[str, list] = {}
+            for n in self.session.channel_names():
+                r = rows.get(n, {})
+                shafts.setdefault((parse_contact(n) or (n, 0))[0], []).append(dict(
+                    name=n, corr=round(100 * r.get("corr_share", 0.0), 1), neg=round(100 * r.get("neg_share", 0.0), 1), candidate=bool(r.get("candidate")),
+                    why=r.get("why", ""), ticked=n in ticked, byBad=n in by_bad, removed=n in removed))
+            out = [dict(shaft=k, n=len(v), candidates=sum(c["candidate"] for c in v), ticked=sum(c["ticked"] for c in v),
+                        worst=max((max(c["corr"], c["neg"]) for c in v), default=0.0), contacts=v) for k, v in shafts.items()]
+            n_c = sum(s["candidates"] for s in out)
+            c = self.session.cfg["correlation"]
+            text = ("还没有运行这一步的评估" if a is None else
+                    f"{len(out)} 个电极轴；{n_c} 个触点超过阈值（与邻点不相关 > {100 * c['share_max']:.0f} % 或反相 ≥ {100 * c['neg_share']:.0f} %）"
+                    + ("；阈值自动勾选：开" if c.get("auto") else ""))
+            return dict(shafts=out, text=text)
+        except Exception:  # pragma: no cover - a getter must not raise
+            return dict(shafts=[], text="")
+
+    @pyqtProperty("QVariantMap", notify=seegChanged)
     def badStats(self):
         """Step ②'s statistics over the patient's timeline (from the stored assessment; nothing is computed here): {rows: [{name, share, hardShare, reasons, perRecord:
         [{id, share}], candidate, ticked, byCorr}], text}. Rows: every contact with bad time, or ticked; the highest share first."""

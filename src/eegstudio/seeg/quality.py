@@ -340,27 +340,3 @@ class Quality:
         db = np.asarray(self.spectro[self.contacts.index(contact)], np.float32).T[::-1]
         lo, hi = (vmin, vmax) if vmin is not None and vmax is not None else robust_range(db)
         return colormap(np.clip((db - lo) / max(hi - lo, 1e-6), 0, 1))
-
-    def wall(self, shaft: str | None = None, cell: tuple[int, int] = (160, 48), vmin: float | None = None, vmax: float | None = None) -> tuple[np.ndarray, list[str]]:
-        """A mosaic of the contacts' spectrograms (one cell each, ``cell`` = (width, height) in pixels), shaft by shaft, one row of cells per shaft.
-        Returns (RGB uint8 image, contact names in cell order). The colour range is common to all cells (robust over the whole record)."""
-        from ..viewer_core.analysis import colormap, robust_range
-        names = [c for c in self.contacts if shaft is None or self.rows[c]["shaft"] == shaft]
-        if not names:
-            return np.zeros((1, 1, 3), np.uint8), []
-        lo, hi = (vmin, vmax) if vmin is not None and vmax is not None else robust_range(np.asarray(self.spectro[:, ::max(1, self.spectro.shape[1] // 200), :], np.float32))
-        by_shaft: dict[str, list[str]] = {}
-        for n in names:
-            by_shaft.setdefault(self.rows[n]["shaft"], []).append(n)
-        width = max(len(v) for v in by_shaft.values())
-        cw, ch = cell
-        img = np.zeros((ch * len(by_shaft), cw * width, 3), np.uint8)
-        order: list[str] = []
-        for r, (sh, members) in enumerate(by_shaft.items()):
-            for c, n in enumerate(members):
-                db = np.asarray(self.spectro[self.contacts.index(n)], np.float32).T[::-1]  # (bins, segments)
-                ys = np.linspace(0, db.shape[0] - 1, ch).astype(int)
-                xs = np.linspace(0, db.shape[1] - 1, cw).astype(int)
-                img[r * ch:(r + 1) * ch, c * cw:(c + 1) * cw] = colormap(np.clip((db[np.ix_(ys, xs)] - lo) / max(hi - lo, 1e-6), 0, 1))
-                order.append(n)
-        return img, order

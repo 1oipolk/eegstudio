@@ -290,16 +290,16 @@ def main(argv: list[str]) -> int:
         assert seeg.focus != "" and ui.prop("focusName", "text") == seeg.focus
         assert wait(app, lambda: not seeg.tfBusy), "the picture did not come"
         assert seeg.tfError == "", seeg.tfError
-        assert ui.prop("tfOverview", "implicitWidth") > 100 and ui.prop("tfDetail", "implicitWidth") > 100  # (the pictures came through the image provider: their natural size is known)
+        assert ui.prop("tfDetail", "implicitWidth") > 100 and not ui.has("tfOverview")  # (the picture came through the image provider; the whole record is step ①'s picture now)
         return f"focus {seeg.focus}"
 
     @step("the pictures are not blank and show the contact (a different contact looks different)")
     def _():
         ui.shot("01_prep_first_contact")
-        a = qimage_array(seeg.images.images["tf_over"])
+        a = qimage_array(seeg.images.images["tf_detail"])
         seeg.setFocus("H'4")
         assert wait(app, lambda: not seeg.tfBusy)
-        b = qimage_array(seeg.images.images["tf_over"])
+        b = qimage_array(seeg.images.images["tf_detail"])
         assert a.std() > 5 and b.std() > 5, (a.std(), b.std())
         assert a.shape == b.shape and np.abs(a.astype(int) - b.astype(int)).mean() > 2, "two different contacts gave the same picture"
         return f"info {seeg.tfInfo['contact']} colour range {seeg.tfInfo['lo']}..{seeg.tfInfo['hi']}"
@@ -373,11 +373,11 @@ def main(argv: list[str]) -> int:
         assert wait(app, lambda: not seeg.tfBusy)
         assert seeg.tfInfo["contact"] == want and ui.prop("focusName", "text") == want
 
-    @step("clicking the overview moves the detail window there; the span chips and the arrows change it")
+    @step("the detail window: moved to a moment, the span chips and the arrows change it")
     def _():
         seeg.setDetailSpan(30)
         assert wait(app, lambda: not seeg.tfBusy)
-        ui.click("tfOverviewArea", 0.75, 0.5)
+        seeg.setDetailCentre(0.75)  # (what a click on step ①'s picture does: tested below, once the aids are there)
         assert wait(app, lambda: not seeg.tfBusy)
         d = seeg.tfInfo["detail"]
         dur = seeg.record.duration
@@ -404,64 +404,70 @@ def main(argv: list[str]) -> int:
         com = (seeg.tfInfo["lo"], seeg.tfInfo["hi"])
         assert seeg.tfColor == "common" and own != com, (own, com)
 
-    @step("step ①: the assessment runs from the step's button over every record of the patient; the overview of the whole timeline appears (a row per contact, the records side by side)")
+    @step("step ①: the assessments run from the step's button over every record; the list of shafts (folded) with their counts; unfolding a shaft lists its contacts with the two shares; a click on a contact draws its picture over both records, at once")
     def _():
+        assert ui.prop("timelineHover", "text") == "" and "运行这一步之后" in seeg.timelineLayout.get("empty", "")  # (no aids yet)
         ui.click("runStepButton")
         sp_idle()
-        assert sp.session.assessment() is not None and sp.cards[0]["ranState"] == "ran", sp.message
+        assert sp.session.assessment() is not None and sp.session.corr_assessment() is not None and sp.cards[0]["ranState"] == "ran", sp.message
         assert seeg.qualityName == "最新", seeg.qualityName
-        assert wait(app, lambda: len(seeg.overviewLayout.get("rows", [])) == len(sp.session.channel_names()), 10), seeg.overviewLayout.get("empty")
-        assert ui.visible_on_screen(ui.item("seegRunAll"))  # (the overview's controls do not widen the page)
-        lay = seeg.overviewLayout
+        assert [x["shaft"] for x in sp.corrList["shafts"]] == ["A", "B", "H"] and "3 个电极轴" in ui.prop("corrListText", "text"), sp.corrList["text"]
+        assert ui.has("shaft_B") and not ui.has("corrRow_B'2")  # (folded)
+        ui.click("fold_B")
+        assert ui.visible_on_screen(ui.item("corrRow_B'2")) and ui.has("corrTick_B'5")
+        ui.click("corrRow_B'2")
+        assert seeg.focus == "B'2" and seeg.timelineSel["kind"] == "contact"
+        assert wait(app, lambda: seeg.timelineLayout.get("name") == "B'2", 5), seeg.timelineLayout
+        lay = seeg.timelineLayout
         assert [r["id"] for r in lay["records"]] == ids and lay["records"][1]["x0"] > lay["records"][0]["x1"]  # (the records side by side, a gap between)
-        box = ui.item("overviewBox")
-        assert lay["height"] <= box.height() and abs(lay["width"] - (box.width() - 14)) <= 1, (lay["height"], box.height(), lay["width"], box.width())  # ("一屏": every row fits)
-        assert wait(app, lambda: ui.prop("overviewImage", "implicitWidth") == lay["width"], 10)
-        assert [x["name"] for x in lay["shafts"]] == ["A", "B", "H"]
-        ui.shot("03_step1_overview")
-        tl = sp.session.assessment()["timeline"]
-        return f"rows {len(lay['rows'])} x {lay['row_h']} px, {lay['width']} px wide; suggested {tl['candidates']}"
+        box = ui.item("timelineBox")
+        assert lay["width"] == int(box.width()) and lay["height"] <= box.height(), (lay["width"], box.width(), lay["height"], box.height())
+        assert wait(app, lambda: ui.prop("timelineImage", "implicitWidth") == lay["width"], 5)
+        assert [ln["key"] for ln in lay["lanes"]] == ["corr", "gain"] and lay["records"][0]["ticks"][0]["label"] == "10:00"
+        assert lay["ms"] < 250, lay["ms"]  # (from the aids: no pass over the signal)
+        assert ui.visible_on_screen(ui.item("seegRunAll"))
+        ui.shot("03_step1_timeline")
+        return f"B'2 over {len(ids)} records in {lay['ms']} ms; {lay['width']} x {lay['height']} px"
 
-    @step("the overview: a click on a row in the second record opens that record, puts the contact in focus and moves the detail picture to that moment; hovering tells what is under the mouse")
+    @step("step ①'s picture: a click in the second record opens it, the contact stays in focus, the detail window goes there (and is drawn on the picture); hovering names the record, the time, the lane")
     def _():
-        lay = seeg.overviewLayout
-        row = next(r for r in lay["rows"] if r["name"] == "H'2")
+        lay = seeg.timelineLayout
         rec = lay["records"][1]
-        area = ui.item("overviewArea")
-        fx = (rec["x0"] + 0.5 * (rec["x1"] - rec["x0"])) / area.width()
-        fy = (row["y0"] + row["h"] / 2) / area.height()
-        ui.click(area, fx, fy)
+        area = ui.item("timelineArea")
+        ui.click(area, (rec["x0"] + 0.5 * (rec["x1"] - rec["x0"])) / area.width(), 20 / area.height())
         assert wait(app, lambda: not seeg.tfBusy)
-        assert seeg.currentId == ids[1] and shell.current == ids[1] and seeg.focus == "H'2", (seeg.currentId, shell.current, seeg.focus)
+        assert seeg.currentId == ids[1] and shell.current == ids[1] and seeg.focus == "B'2", (seeg.currentId, shell.current, seeg.focus)
         d = seeg.tfInfo["detail"]
         assert abs((d["t0"] + d["t1"]) / 2 - 60.0) < 15.0, d  # (the middle of the 120 s record, the window clamped to the record)
-        assert seeg.overviewInfo(rec["x0"] + 3, row["y0"] + 1).startswith("H'2 · 坏时间") and ids[1] in seeg.overviewInfo(rec["x0"] + 3, row["y0"] + 1)
-        assert ui.item("overviewFocus").isVisible() and ui.prop("overviewFocus", "y") == row["y0"]
-        first_row = lay["rows"][0]
-        ui.click(area, (lay["records"][0]["x0"] + 5) / area.width(), (first_row["y0"] + first_row["h"] / 2) / area.height())
+        pump(app, 50)
+        assert ui.item("detailWindow").isVisible() and ui.prop("detailWindow", "x") >= rec["x0"]
+        lay = seeg.timelineLayout
+        corr = next(ln for ln in lay["lanes"] if ln["key"] == "corr")
+        assert ids[1] in seeg.timelineInfo(rec["x0"] + 3, 10) and "相关" in seeg.timelineInfo(rec["x0"] + 3, corr["y"] + 2)
+        r0 = lay["records"][0]
+        ui.click(area, (r0["x0"] + 5) / area.width(), 20 / area.height())
         assert wait(app, lambda: not seeg.tfBusy)
-        assert seeg.currentId == ids[0] and shell.current == ids[0] and seeg.focus == first_row["name"]
+        assert seeg.currentId == ids[0] and shell.current == ids[0] and seeg.focus == "B'2"
 
-    @step("the overview's drawings: the small time-frequency pictures, another band, taller rows with every name, one shaft; the overlay can be switched off")
+    @step("step ①'s list: a shaft draws its contacts stacked; the own colour range; a tick in the list is step ①'s list (and is taken back)")
     def _():
-        ui.click("ovMode_tf")
-        assert wait(app, lambda: seeg.overviewLayout.get("mode") == "tf", 5) and seeg.overviewLayout["row_h"] == 9
-        ui.shot("03a_overview_tf")
-        ui.click("ovMode_band")
-        ui.choose("ovBand", "80–250")
-        assert wait(app, lambda: seeg.overviewLayout.get("band") == "80-250", 5)
-        ui.click("ovRows_12")
-        assert wait(app, lambda: seeg.overviewLayout.get("row_h") == 12, 5)
-        assert ui.has("ovName") or True
-        ui.choose("ovShaft", "电极轴 B")
-        assert wait(app, lambda: {r["shaft"] for r in seeg.overviewLayout["rows"]} == {"B"}, 5)
-        ui.click("ovOverlay")
-        assert wait(app, lambda: seeg.overviewOptions["overlay"] is False, 5)
-        ui.click("ovOverlay")
-        ui.choose("ovShaft", "全部电极轴")
-        ui.click("ovRows_fit")
-        ui.choose("ovBand", "1–80")
-        assert wait(app, lambda: seeg.overviewLayout.get("band") == "1-80" and seeg.overviewOptions["shaft"] == "" and seeg.overviewOptions["rows"] == "fit", 5)
+        ui.click("shaft_B")
+        assert wait(app, lambda: seeg.timelineLayout.get("kind") == "shaft", 5)
+        lay = seeg.timelineLayout
+        assert [r["name"] for r in lay["rows"]] == ["B'1", "B'2", "B'3", "B'4", "B'5"] and lay["height"] == 5 * lay["strip_h"]
+        assert "电极轴 B" in ui.prop("timelineTitle", "text")
+        ui.shot("03a_step1_shaft")
+        common = (lay["lo"], lay["hi"])
+        ui.click("tfOwn")
+        assert wait(app, lambda: seeg.timelineLayout.get("colour") == "own", 5) and (seeg.timelineLayout["lo"], seeg.timelineLayout["hi"]) != common
+        ui.click("tfCommon")
+        assert wait(app, lambda: seeg.timelineLayout.get("colour") == "common", 5)
+        ui.click("corrTick_B'1")
+        assert sp.session.proposed_removed("corr") == ["B'1"] and ui.prop("corrTick_B'1", "checked") is True
+        ui.click("corrTick_B'1")
+        assert sp.session.proposed_removed("corr") == []
+        ui.click("corrRow_B'2")
+        assert wait(app, lambda: seeg.timelineLayout.get("kind") == "contact", 5)
 
     @step("step ① found what is in the records: the saturation and the flat stretch, the stimulation (not a fault); the contact saturated for more than the limit is suggested")
     def _():
@@ -745,14 +751,14 @@ def main(argv: list[str]) -> int:
         assert len(backend.badGroups) >= before + 1 or any("人工标出" in g["reason"] or "人工标坏" in g["reason"] for g in backend.badGroups)
         assert any(o["add"] for o in backend.overridesList)
 
-    @step("the overview's share bars follow the ticks: a ticked contact's row carries the dark frame; a suggestion stays unticked until the person ticks it")
+    @step("step ①'s list follows step ②'s decisions: B'3, removed in ②, is shown as such and cannot be ticked again in ①")
     def _():
         ui.item("pages").setProperty("currentIndex", 1)
         pump(app, 100)
         ui.click("step_s_corr")
-        assert wait(app, lambda: any(r["name"] == "B'3" for r in seeg.overviewLayout.get("rows", [])), 5)
-        b3 = next(r for r in seeg.overviewLayout["rows"] if r["name"] == "B'3")
-        assert b3["suggested"] and b3["removed"], b3  # (B'3: suggested, ticked and confirmed earlier)
+        b3 = next(c for sh in sp.corrList["shafts"] for c in sh["contacts"] if c["name"] == "B'3")
+        assert b3["byBad"] and b3["removed"], b3
+        assert ui.has("corrTick_B'3") and ui.prop("corrTick_B'3", "enabled") is False and ui.prop("corrTick_B'3", "checked") is True
 
     @step("the records page: a click on a row opens that record (the table of the application's window shows it in the viewer)")
     def _():

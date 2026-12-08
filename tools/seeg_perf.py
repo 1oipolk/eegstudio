@@ -329,6 +329,27 @@ def main(argv):
                 ts.append((time.perf_counter() - t0) * 1000)
                 settle()
             record("prep", "draw the overview (GUI thread)", ts)
+        if hasattr(seeg, "_put_timeline"):  # (2026-12-08: step ①'s picture of one contact / one shaft over every record)
+            names = [c["name"] for c in seeg.contacts[:12]]
+            seeg.selectTimeline("contact", names[0])
+            seeg._put_timeline()  # (the first: maps the spectrograms, finds the colour range)
+            ts = []
+            for n in names[1:]:
+                t0 = time.perf_counter()
+                seeg.selectTimeline("contact", n)
+                seeg._put_timeline()
+                ts.append((time.perf_counter() - t0) * 1000)
+                settle()
+            record("prep", "step 1: choose a contact, its picture over every record (GUI thread)", ts)
+            sh = seeg.shafts[0] if seeg.shafts else ""
+            ts = []
+            for _ in range(3):
+                t0 = time.perf_counter()
+                seeg.selectTimeline("shaft", sh)
+                seeg._put_timeline()
+                ts.append((time.perf_counter() - t0) * 1000)
+                settle()
+            record("prep", "step 1: choose a shaft, its contacts stacked (GUI thread)", ts)
     parts["seeg"].wait_idle(60000) if hasattr(parts["seeg"], "wait_idle") else None
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(dict(record=rid, records={k: dict(hours=round(r.samples / r.fs / 3600, 2), channels=len(r.names)) for k, r in sizes.items()},

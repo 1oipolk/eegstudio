@@ -1,49 +1,57 @@
-"""The overview of a patient's whole timeline for step ① (Qt-free): every contact one row (grouped by shaft), the time of all records side by side along x (a small
-gap between records), drawn from the coarse spectrogram the aids already hold (``spectro.npy``: per contact, per 10 s segment, 48 log-spaced bins 0.5-500 Hz), so it
-costs no pass over the signal (real dev set: ~0.02 s for 2.7 h of 198 contacts).
+"""Step ①'s picture of the patient's whole timeline (Qt-free, 2026-12-08): for the contact (or the shaft) chosen in step ①'s list, the coarse time-frequency
+picture over ALL records and ALL their time, the records side by side along x (a small gap between them, each with its own clock), drawn from the coarse
+spectrogram the aids already hold (``spectro.npy``: per contact, per 10 s segment, 48 log-spaced bins 0.5-500 Hz): no pass over the signal, one selection in a
+few milliseconds.
 
-Two drawings (2026-12-04, the user asked for both, switchable):
+* **a contact**: its picture (the bins that hold something, low frequencies at the bottom) and, under it, two lanes of step ①'s evidence per 10 s segment:
+  ``corr`` (the neighbour correlation: grey from dark = 0 to light = 1; red where step ① counts the segment as an outlier) and ``gain`` (the gain against the
+  shaft's median: grey from dark = 0 to light = 1.5; purple below 0; bright purple where the segment is inverted). Light blue: segments step ① leaves out (the
+  stimulation windows with their margins).
+* **a shaft**: one strip per contact (the picture pressed into the strip's height), with a thin lane of its flagged segments (red: outlier, purple: inverted) at the
+  bottom of each strip; contacts the person removed are greyed.
 
-* ``band``: one thin strip per contact, colour = the power of a band (dB, averaged over its bins); all contacts on one screen;
-* ``tf``: a small time-frequency picture per contact (the 48 bins pressed into ``TF_ROWS`` rows, low frequencies at the bottom).
-
-Colours are common to all contacts (the range of the band, or of each frequency row, over all contacts and times: 2nd-98th percentile), so a contact that is flat,
-noisy or of another spectral shape stands out against the others. Over the strips: the bad stretches of step ① (red: dark for hard faults, light for statistical
-ones) and the stimulation windows (blue), when ``overlay``. Contacts the person struck out (confirmed) are greyed. The left margin holds a bar per contact: its bad-time
-share over the timeline (red when the assessment suggests removing it), with a dark frame when the person ticked it.
+Colours: ``common`` = one range for every contact of the patient (2nd-98th percentile over all records, all contacts, sampled), so a contact of another spectral
+shape stands out; ``own`` = this contact's (the shaft's) own range.
 """
 from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 
 import numpy as np
 
 from ..viewer_core.analysis import colormap
 from .quality import Quality, bin_edges
 
-BANDS = {"1-80": (1.0, 80.0, "1–80 Hz"), "1-8": (1.0, 8.0, "1–8 Hz（δθ）"), "8-30": (8.0, 30.0, "8–30 Hz（αβ）"), "30-80": (30.0, 80.0, "30–80 Hz（γ）"),
-         "80-250": (80.0, 250.0, "80–250 Hz"), "250-500": (250.0, 500.0, "250–500 Hz")}
-TF_ROWS = 8  # frequency rows of a contact's small picture
-GAP = 4  # pixels between two records
-LEFT = 44  # pixels of the share bars at the left
-COLORS = dict(invalid=(208, 54, 74), soft=(245, 154, 165), stim=(61, 139, 255))
+GAP = 6  # pixels between two records
+LANE = 11  # pixels of one evidence lane
+LANE_GAP = 3
+STRIP_LANE = 3  # pixels of a shaft strip's evidence lane
+COLORS = dict(low=(208, 54, 74), neg=(150, 60, 190), neg_soft=(196, 160, 222), cut=(170, 200, 240), gap=(236, 239, 242), removed=200)
+TICK_PX = 70  # the least room between two labelled times
 
 
 @dataclass
 class Part:
-    """One record of the timeline: its spectrogram (contacts of the record, segments, bins), the record's contacts, its length."""
+    """One record of the timeline: its coarse spectrogram (contacts of the record, segments, bins), the per-segment evidence of step ①, its clock."""
     rid: str
+    start_local: str
     duration: float
     seg_s: float
     contacts: list[str]
-    spec: np.ndarray
+    spec: np.ndarray  # (contacts, segments, bins), float16, memory-mapped
     edges: np.ndarray
-    reduced: dict = field(default_factory=dict)  # (mode, band) -> (contacts of the record, segments[, rows]) float32
+    nbcorr: np.ndarray | None = None  # (contacts, segments)
+    shgain: np.ndarray | None = None
+    cut: np.ndarray | None = None  # (segments,) bool: left out by step ① (stimulation windows, events of the whole recording are not known here)
+    have: np.ndarray | None = None  # (bins,) bool: bins that hold something (the lowest log bins are narrower than the spectrum's resolution: NaN)
+    row_of: dict = field(default_factory=dict)
 
 
 def parts_of(group) -> list[Part]:
     """The records of the patient that have their aids (in timeline order)."""
+    from .assess import stim_cuts
     out = []
     for rid in group.ids:
         s = group.sessions[rid]
@@ -51,27 +59,48 @@ def parts_of(group) -> list[Part]:
             continue
         q = Quality(s.quality_dir)
         info = q.info
-        out.append(Part(rid, s.record.duration, float(info.get("seg_s", 10.0)), list(q.contacts), q.spectro, bin_edges(s.record.fs, q.spectro.shape[2])))
+        seg_s = float(info.get("seg_s", 10.0))
+        spec = q.spectro
+        f = q.features
+        nseg = spec.shape[1]
+        cut = np.zeros(nseg, bool)
+        for a, b in stim_cuts(s.record, group.cfg):
+            cut[max(int(a // seg_s), 0):min(int(b // seg_s) + 1, nseg)] = True
+        have = np.isfinite(np.asarray(spec[:, ::max(1, nseg // 50)], np.float32)).any(axis=(0, 1))
+        p = Part(rid, s.record.start_local, s.record.duration, seg_s, list(q.contacts), spec, bin_edges(s.record.fs, spec.shape[2]),
+                 f.get("nbcorr"), f.get("shgain"), cut, have)
+        p.row_of = {c: i for i, c in enumerate(p.contacts)}
+        out.append(p)
     return out
 
 
-def _reduce(part: Part, mode: str, band: str) -> np.ndarray:
-    key = (mode, band if mode == "band" else "")
-    if key not in part.reduced:
-        centre = np.sqrt(part.edges[:-1] * part.edges[1:])
-        arr = np.asarray(part.spec, np.float32)
-        have = np.isfinite(arr).any(axis=(0, 1))  # (the lowest log bins are narrower than the spectrum's resolution: empty, NaN)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
-            if mode == "band":
-                lo, hi, _ = BANDS[band]
-                sel = np.flatnonzero((centre >= lo) & (centre < hi) & have)
-                sel = sel if len(sel) else np.array([int(np.argmin(np.where(have, np.abs(centre - (lo + hi) / 2), np.inf)))])
-                part.reduced[key] = np.nanmean(arr[:, :, sel], axis=2)
-            else:
-                groups = np.array_split(np.flatnonzero(have), TF_ROWS)  # (the bins that hold something, pressed into the rows)
-                part.reduced[key] = np.stack([np.nanmean(arr[:, :, g], axis=2) if len(g) else np.full(arr.shape[:2], np.nan, np.float32) for g in groups], axis=2)
-    return part.reduced[key]
+def bins_used(parts: list[Part]) -> tuple[np.ndarray, np.ndarray]:
+    """The bins drawn (those that hold something in some record) and their edges (for the frequency axis)."""
+    have = np.zeros(parts[0].spec.shape[2], bool)
+    for p in parts:
+        have |= p.have
+    k = np.flatnonzero(have)
+    if not len(k):
+        k = np.arange(parts[0].spec.shape[2])
+    k = np.arange(k[0], k[-1] + 1)
+    return k, parts[0].edges[k[0]:k[-1] + 2]
+
+
+def colour_range(parts: list[Part], contacts: list[str] | None = None, sample: int = 7) -> tuple[float, float]:
+    """2nd-98th percentile (dB) over the records' segments (every ``sample``-th), of every contact or of ``contacts``."""
+    k, _ = bins_used(parts)
+    vals = []
+    for p in parts:
+        rows = [p.row_of[c] for c in contacts if c in p.row_of] if contacts is not None else slice(None)
+        if isinstance(rows, list) and not rows:
+            continue
+        v = np.asarray(p.spec[rows, ::sample][..., k], np.float32)
+        vals.append(v[np.isfinite(v)])
+    v = np.concatenate(vals) if vals else np.zeros(0)
+    if v.size == 0:
+        return -10.0, 40.0
+    lo, hi = np.percentile(v, [2, 98])
+    return float(lo), float(max(hi, lo + 1.0))
 
 
 def _columns(n_seg: int, width: int) -> tuple[np.ndarray, np.ndarray]:
@@ -82,116 +111,198 @@ def _columns(n_seg: int, width: int) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _resample(v: np.ndarray, width: int) -> np.ndarray:
-    """(rows, segments[, k]) -> (rows, width[, k]): the mean of the segments of each column."""
+    """(rows, segments[, k]) -> (rows, width[, k]): the mean of the finite segments of each column (NaN where none is)."""
     a, b = _columns(v.shape[1], width)
-    c = np.concatenate([np.zeros_like(v[:, :1]), np.nancumsum(v, axis=1)], axis=1)
-    return (np.take(c, b, axis=1) - np.take(c, a, axis=1)) / (b - a).reshape((1, -1) + (1,) * (v.ndim - 2))
+    fin = np.isfinite(v)
+    c = np.concatenate([np.zeros_like(v[:, :1]), np.cumsum(np.where(fin, v, 0), axis=1)], axis=1)
+    n = np.concatenate([np.zeros(fin[:, :1].shape), np.cumsum(fin, axis=1)], axis=1)
+    s, m = np.take(c, b, axis=1) - np.take(c, a, axis=1), np.take(n, b, axis=1) - np.take(n, a, axis=1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(m > 0, s / np.maximum(m, 1), np.nan)
+
+
+def _any(mask: np.ndarray, width: int) -> np.ndarray:
+    """(segments,) bool -> (width,) bool: a column is on when any of its segments is."""
+    a, b = _columns(len(mask), width)
+    c = np.concatenate([[0], np.cumsum(mask)])
+    return (c[b] - c[a]) > 0
 
 
 def layout_x(parts: list[Part], width: int) -> list[tuple[int, int]]:
-    """Pixel span [x0, x1) of each record in the drawing area (after the left margin), proportional to its length."""
-    w = max(width - LEFT - GAP * (len(parts) - 1), len(parts) * 3)
+    """Pixel span [x0, x1) of each record, proportional to its length (the last one ends at ``width``)."""
+    w = max(width - GAP * (len(parts) - 1), len(parts) * 3)
     total = sum(p.duration for p in parts) or 1.0
-    out, done, x = [], 0.0, LEFT
-    for k, p in enumerate(parts):  # (cumulative rounding: the last record ends at ``width`` exactly)
+    out, done, x = [], 0.0, 0
+    for k, p in enumerate(parts):
         done += p.duration
-        end = LEFT + k * GAP + int(round(w * done / total))
-        end = max(end, x + 3)
+        end = max(k * GAP + int(round(w * done / total)), x + 3)
         out.append((x, end))
         x = end + GAP
     return out
 
 
-def _coverage(marks: list[dict], duration: float, width: int, cls: tuple) -> np.ndarray:
-    """Fraction of each column covered by marks of the given drawing classes."""
-    out = np.zeros(width, np.float32)
-    for m in marks:
-        if (m.get("draw") or m.get("status")) not in cls or m.get("reason") in ("removed", "proposed"):
-            continue
-        a, b = m["start"] / duration * width, m["end"] / duration * width
-        i0, i1 = int(np.floor(a)), int(np.ceil(b))
-        out[max(i0, 0):min(i1, width)] = np.maximum(out[max(i0, 0):min(i1, width)], 1.0)
+def time_ticks(start_local: str, duration: float, x0: int, x1: int) -> list[dict]:
+    """The clock times labelled under a record's span: {x, label}, at least ``TICK_PX`` apart (none fit: the record's start only)."""
+    try:
+        start = datetime.fromisoformat(start_local) if start_local else None
+    except ValueError:
+        start = None
+    w = max(x1 - x0, 1)
+    px_per_s = w / max(duration, 1e-9)
+    step = next((s for s in (60, 300, 600, 1800, 3600, 7200, 14400) if s * px_per_s >= TICK_PX), None)
+    times = [0.0]  # (the record's start is always labelled)
+    if step is not None:
+        of_day = (start.hour * 3600 + start.minute * 60 + start.second + start.microsecond / 1e6) if start is not None else 0.0
+        t = (-of_day) % step  # (the first round clock time: 10:30, 11:00, ...)
+        while t < duration:
+            if t * px_per_s >= 0.6 * TICK_PX and (duration - t) * px_per_s >= 0.3 * TICK_PX:
+                times.append(t)
+            t += step
+    out = []
+    for t in times:
+        if start is not None:
+            label = (start + timedelta(seconds=t)).strftime("%H:%M")
+        else:
+            label = f"{t / 60:.0f} min"
+        out.append(dict(x=int(round(x0 + t / max(duration, 1e-9) * w)), label=label))
     return out
 
 
-def render(parts: list[Part], names: list[str], shafts: dict[str, str], *, mode: str = "band", band: str = "1-80", width: int = 1000, row_h: int = 3,
-           marks: dict[str, list[dict]] | None = None, shares: dict[str, float] | None = None, suggested=(), ticked=(), removed=(), overlay: bool = True) -> tuple[np.ndarray, dict]:
-    """The overview image (RGB uint8) and its layout: ``rows`` (name, shaft, y0, h, share, suggested, ticked, removed), ``records`` (id, x0, x1), ``width``,
-    ``height``, ``row_h`` (the height of a contact's row, its gap included), ``left``, ``mode``, ``band``."""
-    shares, marks = shares or {}, marks or {}
-    suggested, ticked, removed = set(suggested), set(ticked), set(removed)
-    rh = max(int(row_h), TF_ROWS + 1 if mode == "tf" else 1)
-    gap = 1 if (mode == "tf" or rh >= 4) else 0
-    xs = layout_x(parts, width) if parts else []
-    W = max(width, xs[-1][1] if xs else LEFT + 1)
-    H = max(rh * len(names), 1)
-    img = np.full((H, W, 3), 236, np.uint8)
-    # the common colour range: over every contact and time (per frequency row in the small pictures)
-    vals = [_reduce(p, mode, band) for p in parts]
-    if vals:
-        flat = np.concatenate([v.reshape(-1, v.shape[2]) if v.ndim == 3 else v.reshape(-1, 1) for v in vals], axis=0)
-        with warnings.catch_warnings():  # (a frequency row above the record's Nyquist holds nothing)
+def _tf_rows(p: Part, i: int, k: np.ndarray, width: int, rows: int) -> np.ndarray:
+    """The contact's (bins, width) picture values pressed into ``rows`` rows (high frequencies on top)."""
+    v = np.asarray(p.spec[i][:, k], np.float32)  # (segments, bins)
+    cols = _resample(v[None], width)[0]  # (width, bins)
+    if rows != len(k):
+        groups = np.array_split(np.arange(len(k)), rows)
+        with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
-            lo = np.nan_to_num(np.nanpercentile(flat, 2, axis=0), nan=0.0)
-            hi = np.nan_to_num(np.nanpercentile(flat, 98, axis=0), nan=1.0)
-    h = rh - gap
-    for (x0, x1), p, v in zip(xs, parts, vals):  # (all the contacts of a record at once: the same numbers per pixel as one row after the other, 198 rows without a Python loop each)
+            cols = np.stack([np.nanmean(cols[:, g], axis=1) for g in groups], axis=1)
+    return cols.T[::-1]  # (rows, width)
+
+
+def render_contact(parts: list[Part], contact: str, *, width: int, tf_h: int = 120, lo: float, hi: float, corr=None) -> tuple[np.ndarray, dict]:
+    """The contact's picture over every record, with its two evidence lanes. ``corr``: step ①'s items ({record id: CorrAssessment}) for the flagged segments."""
+    xs = layout_x(parts, width)
+    k, edges = bins_used(parts)
+    rows = min(len(k), tf_h)
+    y_corr = tf_h + 3
+    y_gain = y_corr + LANE + LANE_GAP
+    H = y_gain + LANE
+    img = np.empty((H, width, 3), np.uint8)
+    img[:] = COLORS["gap"]
+    for (x0, x1), p in zip(xs, parts):
         w = x1 - x0
-        cols = _resample(v, w)
-        z = np.clip((cols - lo) / np.maximum(hi - lo, 1e-6), 0, 1)
-        idx = {c: i for i, c in enumerate(p.contacts)}
-        present = [r for r, n in enumerate(names) if n in idx]  # (a contact this record lacks: left empty)
-        if not present or h <= 0:
+        i = p.row_of.get(contact)
+        if i is None or w <= 0:
             continue
-        src = [idx[names[r]] for r in present]
-        if mode == "tf":
-            pic = colormap(np.transpose(z[src], (0, 2, 1))[:, ::-1])  # (contacts, rows, columns, 3): high frequencies on top
-            pic = np.repeat(pic, max(1, h // TF_ROWS), axis=1)[:, :h]
-            if pic.shape[1] < h:
-                pic = np.concatenate([pic, np.repeat(pic[:, -1:], h - pic.shape[1], axis=1)], axis=1)
-        else:
-            pic = np.repeat(colormap(z[src])[:, None], h, axis=1)
-        pic = pic.astype(np.float32)
-        gone = np.array([names[r] in removed for r in present])
-        if gone.any():
-            g = pic[gone].mean(axis=3, keepdims=True)
-            pic[gone] = 0.25 * pic[gone] + 0.75 * (0.55 * g + 0.45 * 200)
-        if overlay:
-            by_ch: dict[str, list[dict]] = {}
-            for m in marks.get(p.rid, []):
-                by_ch.setdefault(m["channel"], []).append(m)
-            band_h = h if mode == "band" else max(2, h // 4)  # (the small pictures keep their frequencies visible: a bar along the top)
-            top = pic[:, :band_h]
-            for cls, (col, a) in ((("stim",), (COLORS["stim"], 0.6)), (("soft",), (COLORS["soft"], 0.65)), (("invalid",), (COLORS["invalid"], 0.75))):
-                on = np.stack([_coverage(by_ch.get(names[r], []), p.duration, w, cls) for r in present]) > 0
-                if on.any():
-                    sel = np.broadcast_to(on[:, None, :], top.shape[:3])
-                    top[sel] = (1 - a) * top[sel] + a * np.array(col, np.float32)
-        out = np.clip(pic, 0, 255).astype(np.uint8)
-        for k, r in enumerate(present):
-            img[r * rh:r * rh + h, x0:x1] = out[k]
-    # the share bars at the left: red when suggested, grey otherwise; a dark frame when ticked
-    for r, n in enumerate(names):
-        y0, h = r * rh, rh - gap
-        s = float(np.clip(shares.get(n, 0.0), 0, 1))
-        img[y0:y0 + h, 2:LEFT - 4] = (250, 250, 250)
-        img[y0:y0 + h, 2:2 + max(1, int(round(s * (LEFT - 6))))] = (208, 54, 74) if n in suggested else (150, 160, 170)
-        if n in ticked or n in removed:
-            img[y0:y0 + h, LEFT - 4:LEFT - 1] = (36, 55, 70)
-    rows = [dict(name=n, shaft=shafts.get(n, ""), y0=r * rh, h=rh - gap, share=round(float(shares.get(n, 0.0)), 4), suggested=n in suggested, ticked=n in ticked,
-                 removed=n in removed) for r, n in enumerate(names)]
-    recs = [dict(id=p.rid, x0=x0, x1=x1, duration=p.duration) for (x0, x1), p in zip(xs, parts)]
-    return img, dict(rows=rows, records=recs, width=W, height=H, row_h=rh, left=LEFT, mode=mode, band=band)
+        z = np.clip((_tf_rows(p, i, k, w, rows) - lo) / max(hi - lo, 1e-6), 0, 1)
+        pic = colormap(z)
+        pic = np.repeat(pic, int(np.ceil(tf_h / rows)), axis=0)[:tf_h] if rows < tf_h else pic
+        img[:tf_h, x0:x1] = pic
+        cut = _any(p.cut, w) if p.cut is not None else np.zeros(w, bool)
+        it = (corr or {}).get(p.rid)
+        nseg = p.spec.shape[1]
+        if p.nbcorr is not None:
+            v = _resample(np.asarray(p.nbcorr[i:i + 1], np.float32), w)[0]
+            g = (np.clip(np.nan_to_num(v, nan=0.0), 0, 1) * 170 + 60).astype(np.uint8)
+            lane = np.repeat(g[:, None], 3, axis=1)
+            if it is not None:
+                lane[_any(_flags(it.low.get(contact, []), nseg), w)] = COLORS["low"]
+            lane[cut] = COLORS["cut"]
+            img[y_corr:y_corr + LANE, x0:x1] = lane[None]
+        if p.shgain is not None:
+            v = _resample(np.asarray(p.shgain[i:i + 1], np.float32), w)[0]
+            g = (np.clip(np.nan_to_num(v, nan=0.0) / 1.5, 0, 1) * 170 + 60).astype(np.uint8)
+            lane = np.repeat(g[:, None], 3, axis=1)
+            lane[np.nan_to_num(v, nan=0.0) < 0] = COLORS["neg_soft"]
+            if it is not None:
+                lane[_any(_flags(it.neg.get(contact, []), nseg), w)] = COLORS["neg"]
+            lane[cut] = COLORS["cut"]
+            img[y_gain:y_gain + LANE, x0:x1] = lane[None]
+    lay = _layout(parts, xs, width, H)
+    lay.update(kind="contact", name=contact, tf_h=tf_h, lanes=[dict(key="corr", y=y_corr, h=LANE, label="相关"), dict(key="gain", y=y_gain, h=LANE, label="增益")],
+               fticks=_fticks(edges, tf_h), lo=round(lo, 1), hi=round(hi, 1))
+    return img, lay
+
+
+def render_shaft(parts: list[Part], contacts: list[str], *, width: int, strip_h: int = 24, lo: float, hi: float, corr=None, removed=()) -> tuple[np.ndarray, dict]:
+    """One strip per contact of the shaft (top to bottom in the shaft's order), each with its flagged segments in a thin lane at its bottom."""
+    xs = layout_x(parts, width)
+    k, edges = bins_used(parts)
+    strip_h = max(int(strip_h), STRIP_LANE + 4)
+    tf_h = strip_h - STRIP_LANE - 1
+    rows = min(len(k), tf_h)
+    H = max(strip_h * len(contacts), 1)
+    img = np.empty((H, width, 3), np.uint8)
+    img[:] = COLORS["gap"]
+    removed = set(removed)
+    for r, c in enumerate(contacts):
+        y0 = r * strip_h
+        for (x0, x1), p in zip(xs, parts):
+            w = x1 - x0
+            i = p.row_of.get(c)
+            if i is None or w <= 0:
+                continue
+            z = np.clip((_tf_rows(p, i, k, w, rows) - lo) / max(hi - lo, 1e-6), 0, 1)
+            pic = colormap(z)
+            pic = np.repeat(pic, int(np.ceil(tf_h / rows)), axis=0)[:tf_h] if rows < tf_h else pic
+            if c in removed:
+                pic = (0.25 * pic + 0.75 * COLORS["removed"]).astype(np.uint8)
+            img[y0:y0 + tf_h, x0:x1] = pic
+            lane = np.full((w, 3), 225, np.uint8)
+            it = (corr or {}).get(p.rid)
+            nseg = p.spec.shape[1]
+            if p.cut is not None:
+                lane[_any(p.cut, w)] = COLORS["cut"]
+            if it is not None:
+                lane[_any(_flags(it.low.get(c, []), nseg), w)] = COLORS["low"]
+                lane[_any(_flags(it.neg.get(c, []), nseg), w)] = COLORS["neg"]
+            img[y0 + tf_h:y0 + tf_h + STRIP_LANE, x0:x1] = lane[None]
+    lay = _layout(parts, xs, width, H)
+    lay.update(kind="shaft", strip_h=strip_h, tf_h=tf_h, rows=[dict(name=c, y0=r * strip_h, h=strip_h, removed=c in removed) for r, c in enumerate(contacts)],
+               lo=round(lo, 1), hi=round(hi, 1))
+    return img, lay
+
+
+def _flags(segs: list[int], nseg: int) -> np.ndarray:
+    m = np.zeros(nseg, bool)
+    s = np.asarray([x for x in segs if 0 <= x < nseg], int)
+    m[s] = True
+    return m
+
+
+def _fticks(edges: np.ndarray, tf_h: int) -> list[dict]:
+    from .tf import freq_ticks
+    return [dict(t, y=round(t["pos"] * tf_h, 1)) for t in freq_ticks(edges)]
+
+
+def _layout(parts: list[Part], xs: list[tuple[int, int]], width: int, height: int) -> dict:
+    recs = []
+    last = -10 ** 6
+    for (x0, x1), p in zip(xs, parts):
+        st = p.start_local
+        ticks = [t for t in time_ticks(st, p.duration, x0, x1)]
+        ticks = [t for k, t in enumerate(ticks) if k > 0 or t["x"] - last >= 0.6 * TICK_PX]  # (a narrow record's start would run into the last label before it)
+        last = ticks[-1]["x"] if ticks else last
+        recs.append(dict(id=p.rid, x0=x0, x1=x1, duration=p.duration, label=p.rid + (" " + st[11:16] if len(st) >= 16 else ""), ticks=ticks))
+    return dict(records=recs, width=width, height=height)
 
 
 def pick(layout: dict, x: float, y: float) -> dict:
-    """What is at (x, y) of the image: the contact, the record and the moment in it (``t`` seconds, ``frac`` of the record); {} outside."""
-    rows, recs = layout.get("rows", []), layout.get("records", [])
-    r = int(y // max(layout.get("row_h", 1), 1))
-    if not rows or r < 0 or r >= len(rows):
+    """What is at (x, y) of the picture: the record and the moment in it (``t`` seconds, ``frac`` of the record), the contact ({} outside every record)."""
+    rec = next((q for q in layout.get("records", []) if q["x0"] <= x < q["x1"]), None)
+    if rec is None or y < 0 or y >= layout.get("height", 0):
         return {}
-    rec = next((q for q in recs if q["x0"] <= x < q["x1"]), None)
-    if rec is None:
-        return dict(contact=rows[r]["name"])
     frac = (x - rec["x0"]) / max(rec["x1"] - rec["x0"], 1)
-    return dict(contact=rows[r]["name"], record=rec["id"], t=frac * rec["duration"], frac=frac)
+    out = dict(record=rec["id"], t=frac * rec["duration"], frac=frac)
+    if layout.get("kind") == "shaft":
+        r = int(y // max(layout.get("strip_h", 1), 1))
+        rows = layout.get("rows", [])
+        if 0 <= r < len(rows):
+            out["contact"] = rows[r]["name"]
+    else:
+        out["contact"] = layout.get("name", "")
+        lane = next((ln for ln in layout.get("lanes", []) if ln["y"] <= y < ln["y"] + ln["h"]), None)
+        if lane is not None:
+            out["lane"] = lane["key"]
+    return out

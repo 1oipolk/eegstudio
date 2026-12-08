@@ -126,12 +126,7 @@ def test_quality_process_and_export_jobs(be, tmp_path):
     assert top["name"] == "B'3" and top["score"] >= 2 and "flat" in top["flagged"] and top["flat"] > 90  # the flat contact comes first
     be.setSort("name")
     assert [c["name"] for c in be.contacts] == NAMES
-    assert be.wallSource.startswith("image://seeg/wall?")
-    img, size = be.images.requestImage("wall", None)
-    assert img.width() > 100 and img.height() >= 30 * 3
-    before = be.wallSource
-    be.setWallShaft("H")
-    assert be.wallSource != before and be.images.requestImage("wall", None)[0].width() == 150 * 4
+    assert not hasattr(be, "wallSource")  # (the spectrogram wall is gone: step ①'s picture over the patient's records replaced it, 2026-12-08)
     be.setParam("outFs", 250.0)
     be.setParam("lowpass", 100.0)
     be.setParam("hfoOn", True)
