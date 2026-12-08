@@ -1,12 +1,12 @@
 """The viewer's state while the person works through the sEEG steps (Qt-free): the patient's records on one timeline, one stage per step.
 
-    S0 原始 · S1 ① 相关性（原始） · S2 ② 坏段处理后 · S3 ③ 主频带（参考前） · S5 ④ 主频带（参考后） · S6 ④ HFO（参考后）
+    S0 原始 · S1 ① 相关性（原始） · S2 ② 坏段处理后 · S3 ③ 主频带（参考前） · S4 ③ HFO（参考前） · S5 ④ 主频带（参考后） · S6 ④ HFO（参考后）
 
 S0 and S1 are the raw signal (S1 shares its pyramid; what differs is what is looked at: the contacts struck out or ticked, the stimulation windows, the assessed
-stretches); S2 is the raw signal unless the handling of the stretches changes it (zero / neighbours: then computed on demand); S3 is computed on demand for a window,
-or drawn from the stored stage after "run up to this step" (``seeg/stages.py``); S5 is the stored result when it is the current one, else computed on demand (with its
-whole-record envelope made in the background); S6 is the stored HFO band of a current result. The chain keeps its own keys for these stages (``chain.STAGE_KEYS``: S4 handled, S5 high-pass, S6 low-pass,
-S7 referenced; ``CHAIN_KEY``). The masks are one list for every stage: contacts removed (confirmed: ``removed``; ticked but not confirmed yet: ``proposed``, as
+stretches); S2 is the raw signal unless the handling of the stretches changes it (zero / neighbours: then computed on demand); S3 and S4 (S4 only with the HFO band
+on) are computed on demand for a window, or drawn from the stored stages after "run up to this step" (``seeg/stages.py``); S5 and S6 are the stored result when it is
+the current one, else computed on demand (each with its whole-record envelope made in the background). The chain keeps its own keys for these stages
+(``chain.STAGE_KEYS``: S4 handled, S6 main band, S7 referenced, H6 HFO band, H7 referenced; ``CHAIN_KEY``). The masks are one list for every stage: contacts removed (confirmed: ``removed``; ticked but not confirmed yet: ``proposed``, as
 suspect), the stimulation windows, every stretch the assessment found; the person's decisions on them (dismiss, own marks) apply on top.
 """
 from __future__ import annotations
@@ -33,7 +33,7 @@ STEP_STAGES = ("S0", "S1", "S2", "S3", "S4", "S5", "S6")
 LABELS = {"S0": "原始（单极）", "S1": "① 相关性（原始，剔除的触点）", "S2": "② 坏段处理后", "S3": "③ 滤波：主频带（参考前）", "S4": "③ 滤波：HFO（参考前）",
           "S5": "④ 重参考后：主频带", "S6": "④ 重参考后：HFO"}
 SHORT = {"S0": "原始", "S1": "①相关", "S2": "②坏段", "S3": "③主频带", "S4": "③HFO", "S5": "④参考", "S6": "④HFO"}
-CHAIN_KEY = {"S2": "S4", "S3": "S6", "S5": "S7"}  # viewer stage -> the chain's own key (``chain.window`` / ``chain.blocks``)
+CHAIN_KEY = {"S2": "S4", "S3": "S6", "S4": "H6", "S5": "S7", "S6": "H7"}  # viewer stage -> the chain's own key (``chain.window`` / ``chain.blocks``)
 MAIN_KEY, HFO_KEY = "S5", "S6"  # the stored result's two bands (the aligned view, the release of mapped files)
 
 
@@ -75,10 +75,12 @@ def record_sources(group, rid: str, cache: Path | None, raw=None) -> dict:
     out["S2"] = (ComputedSource("S2", LABELS["S2"], kept, rec.fs, rec.duration, lambda a, b: window(rec, p, removed, iv, "S4", a, b, warmup=0.0), reference=SEEG,
                                 left_out=removed, baseline=s0.baseline()[[rec.names.index(c) for c in kept]])
                  if changes_raw(p.stim_handling) or changes_raw(p.bad_handling) else _copy(s0, "S2"))
-    for key, card in (("S3", "s_filter"),):
-        fs = p.out_fs
-        f = stage_file(group, rid, card)
-        args = (key, LABELS[key], kept, fs, rec.duration, (lambda a, b, ck=CHAIN_KEY[key]: window(rec, p, removed, iv, ck, a, b)))
+    for key, fs in (("S3", p.out_fs), ("S4", p.hfo_out_fs)):  # step ③: the main band and (when on) the HFO band, before the reference
+        ck = CHAIN_KEY[key]
+        if ck == "H6" and not p.hfo_enabled:
+            continue
+        f = stage_file(group, rid, "s_filter", ck)
+        args = (key, LABELS[key], kept, fs, rec.duration, (lambda a, b, ck=ck: window(rec, p, removed, iv, ck, a, b)))
         out[key] = ComputedStagedSource(*args, reference=SEEG, left_out=removed, stage_file=f) if f is not None else ComputedSource(*args, reference=SEEG, left_out=removed)
     ref = BIPOLAR if p.montage.kind == "bipolar" else SEEG
     if s.result_state() == "fresh":
@@ -92,14 +94,18 @@ def record_sources(group, rid: str, cache: Path | None, raw=None) -> dict:
                                     cache=d / "pyramid_hfo.npz", reference=ref, left_out=left)
     else:
         rows = stage_rows(rec, p, removed, "S7")
-        out["S5"] = ComputedSource("S5", LABELS["S5"] + "（预览）", rows, p.out_fs, rec.duration, lambda a, b: window(rec, p, removed, iv, "S7", a, b), reference=ref,
-                                   left_out=set(rec.names) - set(rows) if ref != BIPOLAR else set())
-        # the final step's whole-record envelope: stored under what it is made of, or made in the background (ui/seeg_binding.py) and attached when it is there
-        sig = preview_sig(group, rid, p, removed, iv)
-        got = load_preview(preview_file(group, rid, sig))
-        if got is not None:
-            out["S5"].attach_stage(got[0], got[1], sig)
-        out["S5"].preview = dict(rid=rid, sig=sig)
+        for key, fs in (("S5", p.out_fs), ("S6", p.hfo_out_fs)):
+            ck = CHAIN_KEY[key]
+            if ck == "H7" and not p.hfo_enabled:
+                continue
+            out[key] = ComputedSource(key, LABELS[key] + "（预览）", rows, fs, rec.duration, (lambda a, b, ck=ck: window(rec, p, removed, iv, ck, a, b)), reference=ref,
+                                      left_out=set(rec.names) - set(rows) if ref != BIPOLAR else set())
+            # the final step's whole-record envelope of this band: stored under what it is made of, or made in the background (ui/seeg_binding.py) and attached
+            sig = preview_sig(group, rid, p, removed, iv, ck)
+            got = load_preview(preview_file(group, rid, sig, ck))
+            if got is not None:
+                out[key].attach_stage(got[0], got[1], sig)
+            out[key].preview = dict(rid=rid, sig=sig, key=ck)
     return out
 
 

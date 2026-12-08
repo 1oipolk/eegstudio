@@ -1,8 +1,8 @@
-"""The stored stage of the sEEG step ③ ("run up to this step", Qt-free): the whole record streamed through ``chain.blocks`` into a min/max pyramid
+"""The stored stages of the sEEG step ③ ("run up to this step", Qt-free): the whole record streamed through ``chain.blocks`` into a min/max pyramid
 (``viewer_core.envelope.StreamingEnvelope``), kept in ``<work>/seeg/<id>/work/stages/<key>.npz`` (``key``: the chain's own key, S6: the main band before the
-reference) with the signature it was made for (``stages.json``): a change of anything the step depends on makes it stale. Steps ① ② need no stored stage (the raw
-signal with the marks; ② is computed on demand when it changes the signal), ④ is the stored result itself. The final step's preview has a whole-record
-envelope of its own (below), made in the background.
+reference; H6: the HFO band before the reference, when the HFO band is on) with the signature it was made for (``stages.json``): a change of anything the step
+depends on makes it stale. Steps ① ② need no stored stage (the raw signal with the marks; ② is computed on demand when it changes the signal), ④ is the stored
+result itself. The final step's two bands (S7 main, H7 HFO) have, before a run, a whole-record envelope of their own (below), made in the background.
 """
 from __future__ import annotations
 
@@ -15,7 +15,16 @@ from ..viewer_core.source import save_stage
 from . import config as sc
 from .chain import blocks, stage_rows
 
-STAGE_OF = {"s_filter": "S6"}
+STAGE_OF = {"s_filter": "S6"}  # the step's main stage
+HFO_STAGE_OF = {"s_filter": "H6"}  # ... and its HFO stage (when the HFO band is on)
+
+
+def keys_of(group, card: str) -> list[str]:
+    """The chain's keys this step stores for the current table."""
+    keys = [STAGE_OF[card]] if card in STAGE_OF else []
+    if card in HFO_STAGE_OF and group.cfg["hfo"]["enabled"]:
+        keys.append(HFO_STAGE_OF[card])
+    return keys
 
 
 def _dir(group, rid: str) -> Path:
@@ -33,9 +42,10 @@ def _table(group, rid: str) -> dict:
         return {}
 
 
-def stage_file(group, rid: str, card: str) -> Path | None:
-    """The stored stage of this step for this record, when it is for the current parameters and decisions."""
-    key = STAGE_OF.get(card)
+def stage_file(group, rid: str, card: str, key: str | None = None) -> Path | None:
+    """The stored stage of this step for this record (``key``: the chain's key, the step's main one by default), when it is for the current parameters and
+    decisions."""
+    key = key or STAGE_OF.get(card)
     t = _table(group, rid).get(key or "")
     if not key or t is None or t.get("sig") != _sig(group, rid, card):
         return None
@@ -44,48 +54,53 @@ def stage_file(group, rid: str, card: str) -> Path | None:
 
 
 def stage_state(group, rid: str, card: str) -> str:
-    key = STAGE_OF.get(card)
-    t = _table(group, rid).get(key or "")
-    if t is None:
+    """ran: every stage the step stores is there for the current table; none: none was ever made; stale: otherwise."""
+    keys = keys_of(group, card)
+    t = _table(group, rid)
+    if not keys or all(t.get(k) is None for k in keys):
         return "none"
-    return "ran" if stage_file(group, rid, card) is not None else "stale"
+    return "ran" if all(stage_file(group, rid, card, k) is not None for k in keys) else "stale"
 
 
 def run_stage(group, rid: str, card: str, progress=None, cancelled=lambda: False) -> Path:
-    key = STAGE_OF[card]
+    """Stream the record through the step's stages (main band, and HFO band when it is on) into their stored envelopes. Returns the main stage's file."""
     s = group.sessions[rid]
     rec = s.record
     p = sc.to_params(group.cfg)
     removed = group.removed_in(rid)
-    rows = stage_rows(rec, p, removed, key)
-    env = StreamingEnvelope(len(rows), block=128)
+    keys = keys_of(group, card)
     n = rec.samples
-    done = 0
-    for blk in blocks(rec, p, removed, s.intervals(), key, 0, n, cancelled=cancelled):
-        env.feed(blk)
-        done += blk.shape[1]
-        if progress:
-            q = int(round(rec.fs / p.out_fs)) if key == "S6" else 1
-            progress(min(done * q / n, 1.0))
-    d = _dir(group, rid)
-    d.mkdir(parents=True, exist_ok=True)
-    path = d / f"{key}.npz"
-    save_stage(path, env, env.samples)
-    t = _table(group, rid)
-    t[key] = dict(sig=_sig(group, rid, card), file=path.name, rows=rows)
-    tmp = d / "stages.json.tmp"
-    tmp.write_text(json.dumps(t, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, d / "stages.json")
-    return path
+    out = None
+    for k_i, key in enumerate(keys):
+        rows = stage_rows(rec, p, removed, key)
+        env = StreamingEnvelope(len(rows), block=128)
+        done = 0
+        q = int(round(rec.fs / (p.hfo_out_fs if key.startswith("H") else p.out_fs)))
+        for blk in blocks(rec, p, removed, s.intervals(), key, 0, n, cancelled=cancelled):
+            env.feed(blk)
+            done += blk.shape[1]
+            if progress:
+                progress(min((k_i + min(done * q / n, 1.0)) / len(keys), 1.0))
+        d = _dir(group, rid)
+        d.mkdir(parents=True, exist_ok=True)
+        path = d / f"{key}.npz"
+        save_stage(path, env, env.samples)
+        t = _table(group, rid)
+        t[key] = dict(sig=_sig(group, rid, card), file=path.name, rows=rows)
+        tmp = d / "stages.json.tmp"
+        tmp.write_text(json.dumps(t, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, d / "stages.json")
+        out = out or path
+    return out
 
 
 # ---------------------------------------------------------------------------------------------- the final step's preview: its whole-record envelope, made in the background
-PREVIEW_KEY = "S7"  # the chain's key of the referenced main band (viewer stage S5 while there is no current result)
+PREVIEW_KEY = "S7"  # the chain's key of the referenced main band (viewer stage S5 while there is no current result); "H7": the HFO band (viewer stage S6)
 PREVIEW_BLOCK = 64  # samples per block of the stored envelope (at the main band's rate: 0.128 s at 500 Hz); a view up to 200 s is drawn from samples (pieces)
 PREVIEW_VERSION = 1
 
 
-def preview_sig(group, rid: str, p=None, removed=None, intervals=None) -> str:
+def preview_sig(group, rid: str, p=None, removed=None, intervals=None, key: str = PREVIEW_KEY) -> str:
     """What the final step's preview of a record is made of: the parameters of the whole chain, the contacts removed in this record, the stretches handled, the data."""
     import hashlib
     from . import marks as mk
@@ -93,13 +108,13 @@ def preview_sig(group, rid: str, p=None, removed=None, intervals=None) -> str:
     p = sc.to_params(group.cfg) if p is None else p
     removed = group.removed_in(rid) if removed is None else removed
     iv = ses.intervals() if intervals is None else intervals
-    blob = json.dumps([p.to_json(), sorted(removed), ses.record_identity(), mk.intervals_signature(iv), PREVIEW_KEY, PREVIEW_BLOCK, PREVIEW_VERSION], sort_keys=True)
+    blob = json.dumps([p.to_json(), sorted(removed), ses.record_identity(), mk.intervals_signature(iv), key, PREVIEW_BLOCK, PREVIEW_VERSION], sort_keys=True)
     return hashlib.sha1(blob.encode()).hexdigest()[:16]
 
 
-def preview_file(group, rid: str, sig: str) -> Path:
+def preview_file(group, rid: str, sig: str, key: str = PREVIEW_KEY) -> Path:
     """One file per signature (a new set of parameters makes a new file: a file a viewer still maps is never replaced, Windows could not)."""
-    return _dir(group, rid) / f"{PREVIEW_KEY}_{sig}.npz"
+    return _dir(group, rid) / f"{key}_{sig}.npz"
 
 
 def load_preview(path: Path):
@@ -112,22 +127,22 @@ def load_preview(path: Path):
         return None
 
 
-def make_preview(group, rid: str, sig: str, cancelled=lambda: False):
+def make_preview(group, rid: str, sig: str, cancelled=lambda: False, key: str = PREVIEW_KEY):
     """Stream the record through the whole chain (as the run does) into the envelope; stored under its signature; the other signatures' files of this record are
     removed when nobody maps them. Returns (levels, samples)."""
     s = group.sessions[rid]
     rec = s.record
     p = sc.to_params(group.cfg)
     removed = group.removed_in(rid)
-    rows = stage_rows(rec, p, removed, PREVIEW_KEY)
+    rows = stage_rows(rec, p, removed, key)
     env = StreamingEnvelope(len(rows), block=PREVIEW_BLOCK)
-    for blk in blocks(rec, p, removed, s.intervals(), PREVIEW_KEY, 0, rec.samples, cancelled=cancelled):
+    for blk in blocks(rec, p, removed, s.intervals(), key, 0, rec.samples, cancelled=cancelled):
         env.feed(blk)
     d = _dir(group, rid)
     d.mkdir(parents=True, exist_ok=True)
-    path = preview_file(group, rid, sig)
+    path = preview_file(group, rid, sig, key)
     save_stage(path, env, env.samples)
-    for old in d.glob(f"{PREVIEW_KEY}_*.npz"):
+    for old in d.glob(f"{key}_*.npz"):
         if old != path:
             try:
                 old.unlink()

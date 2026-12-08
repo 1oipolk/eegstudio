@@ -656,6 +656,26 @@ def main(argv: list[str]) -> int:
         ui.choose("param_hfo.preset", "快涟波")
         assert sp.session.cfg["hfo"]["preset"] == "fast_ripple"
 
+    @step("step ③ with the HFO band on, before any run: the viewer has ③'s HFO band (before the reference) and ④'s as a preview; a window of each is drawn")
+    def _():
+        ui.click("previewButton")
+        sp_idle()
+        ui.item("pages").setProperty("currentIndex", 2)
+        pump(app, 200)
+        assert wait(app, lambda: not parts["timeline"].busy, 120)
+        keys = [x["key"] for x in backend.steps]
+        assert keys == ["S0", "S1", "S2", "S3", "S4", "S5", "S6"], keys
+        assert ui.prop("stageA_S4", "text") == "S4 ③HFO" and ui.prop("stageA_S6", "text") == "S6 ④HFO"
+        s4, s6 = backend.vm.sources["S4"], backend.vm.sources["S6"]
+        assert s4.fs == 1000.0 and "预览" in s6.label
+        w4, w6 = s4.window(30.0, 31.0), s6.window(30.0, 31.0)
+        assert w4.shape[1] == 1000 and np.isfinite(w4[s4.names.index("A'1")]).all() and np.isfinite(w6).any()
+        ui.click("stageA_S4")
+        assert backend.paneKeys[0] == "S4"
+        ui.click("stageA_S0")
+        ui.item("pages").setProperty("currentIndex", 1)
+        pump(app, 100)
+
     @step("the whole run from the header: every record with the confirmed removal and the stretches out of the reference; the viewer has ④'s main band and HFO band")
     def _():
         ui.click("seegRunAll")
@@ -667,8 +687,8 @@ def main(argv: list[str]) -> int:
         pump(app, 200)
         assert wait(app, lambda: not parts["timeline"].busy, 120)
         keys = [x["key"] for x in backend.steps]
-        assert keys == ["S0", "S1", "S2", "S3", "S5", "S6"], keys
-        assert ui.prop("stageA_S5", "text") == "S5 ④参考" and ui.prop("stageA_S6", "text") == "S6 ④HFO"
+        assert keys == ["S0", "S1", "S2", "S3", "S4", "S5", "S6"], keys
+        assert ui.prop("stageA_S5", "text") == "S5 ④参考" and ui.prop("stageA_S6", "text") == "S6 ④HFO" and "预览" not in backend.vm.sources["S6"].label
         ui.click("stageA_S6")
         assert backend.paneKeys[0] == "S6"
         ui.click("stageA_S0")

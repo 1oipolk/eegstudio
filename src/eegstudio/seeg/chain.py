@@ -6,7 +6,10 @@ for a window (with a warm-up before it) or streamed over the whole record ("run 
   signal; here the high-pass (and notch) runs alone, with the same kind of filter (causal IIR, zero-phase IIR, or a linear-phase FIR with its delay taken out);
 * ``S6`` the main band before the reference, at the output rate: the same filters, in the same order, as ``process.process_record`` (so a stored run gives the same values
   as the final chain, apart from the start of a window, where the filters settle: the warm-up);
-* ``S7`` the main band with the reference (and the stretches out of the reference): the same as the stored result.
+* ``S7`` the main band with the reference (and the stretches out of the reference): the same as the stored result;
+* ``H6`` the HFO band before the reference, at the HFO rate: the run's own band-pass and decimation of the treated signal (``process.process_record``);
+* ``H7`` the HFO band with the reference: the same as the stored ``hfo.npy`` (an output sample of a lagging causal FIR belongs to the input ``lag`` samples earlier, for the
+  stretches out of the reference, as in the run).
 """
 from __future__ import annotations
 
@@ -19,7 +22,9 @@ from .process import (_Decimate, _Drop, _Fir, _FirChain, _Iir, _corner, _notch_s
                       ProcessParams)
 
 WARMUP_S = 20.0  # (the causal filters start in the steady state of the first sample: this long before a window they have settled)
-STAGE_KEYS = ("S4", "S5", "S6", "S7")
+STAGE_KEYS = ("S4", "S5", "S6", "S7", "H6", "H7")
+HFO_KEYS = ("H6", "H7")
+HFO_WARMUP_S = 2.0  # (the HFO band's filters settle within a fraction of a second: an 801-tap FIR is 0.4 s at 2 kHz)
 
 
 def changes_raw(handling: str) -> bool:
@@ -38,18 +43,21 @@ def hp_notch_sos(p: ProcessParams, fs: float, zero_phase_: bool = False) -> np.n
 
 
 def _rate(p: ProcessParams, fs: float, key: str) -> tuple[float, int]:
-    q = int(round(fs / p.out_fs))
+    q = int(round(fs / (p.hfo_out_fs if key in HFO_KEYS else p.out_fs)))
     return (fs, 1) if key in ("S4", "S5") else (fs / q, q)
 
 
 def stage_rows(record, p: ProcessParams, removed, key: str) -> list[str]:
     kept = [c for c in record.contacts if c not in set(removed)]
-    return build(p.montage, record.contacts, record.shafts, set(removed)).names if key == "S7" else kept
+    return build(p.montage, record.contacts, record.shafts, set(removed)).names if key in ("S7", "H7") else kept
 
 
 def blocks(record, p: ProcessParams, removed, intervals: dict, key: str, a0: int, b0: int, *, chunk_s: float = 30.0, cancelled=lambda: False):
     """Yields the stage ``key`` of input samples [a0, b0) block by block, at the stage's rate (``a0`` should be a multiple of q for S6 / S7: the decimation keeps the
     record's own sample grid). The filters start at ``a0`` (a window's warm-up is the caller's)."""
+    if key in HFO_KEYS:
+        yield from _hfo_blocks(record, p, removed, intervals, key, a0, b0, chunk_s=chunk_s, cancelled=cancelled)
+        return
     fs, n = record.fs, record.samples
     kept = [c for c in record.contacts if c not in set(removed)]
     iv = {c: v for c, v in (intervals or {}).items() if c in kept}
@@ -160,11 +168,92 @@ def window(record, p: ProcessParams, removed, intervals: dict, key: str, t0: flo
     of the first sample)."""
     fs, n = record.fs, record.samples
     rate, q = _rate(p, fs, key)
+    hfo = key in HFO_KEYS
+    warmup = min(warmup, HFO_WARMUP_S) if hfo else warmup
     a = max(0, int(np.floor((t0 - warmup) * fs / q)) * q)
     want_a, want_b = max(0, int(round(t0 * fs))), min(n, int(round(t1 * fs)))
-    tail = int(fs * 6) if p.main_filter == "fir" else 0  # (a linear-phase FIR needs the samples after the window: its delay, a few seconds at most)
+    # (a linear-phase FIR needs the samples after the window: its delay, a few seconds at most for the main band, 0.2 s for the HFO band)
+    tail = (int(fs * 1.0) if p.hfo_filter == "fir" else 0) if hfo else (int(fs * 6) if p.main_filter == "fir" else 0)
     b = min(n, want_b + tail)
     out = np.concatenate([blk for blk in blocks(record, p, removed, intervals, key, a, b) if blk.shape[1]], axis=1) if b > a else np.zeros((len(stage_rows(record, p, removed, key)), 0))
     i0 = (want_a - a) // q if q > 1 else want_a - a
     i1 = i0 + (-(-(want_b - want_a) // q) if q > 1 else want_b - want_a)
     return out[:, i0:i1].astype(np.float32), (a + i0 * q) / fs
+
+
+def _hfo_blocks(record, p: ProcessParams, removed, intervals: dict, key: str, a0: int, b0: int, *, chunk_s: float = 30.0, cancelled=lambda: False):
+    """``H6`` / ``H7`` of input samples [a0, b0) (see the module's description), block by block at the HFO rate."""
+    from .process import design_hfo_fir, hfo_bands, hfo_cascade
+    if not p.hfo_enabled:
+        raise ValueError("the HFO band is off")
+    fs, n = record.fs, record.samples
+    kept = [c for c in record.contacts if c not in set(removed)]
+    iv = {c: v for c, v in (intervals or {}).items() if c in kept}
+    pb, sb = hfo_bands(p)
+    q2 = int(round(fs / p.hfo_out_fs))
+    hf = p.hfo_filter
+    margin, lag = 0, 0
+    hfir = hdrop = hiir = hsos = None
+    if hf in ("fir", "fir_causal"):
+        hfir = _Fir(design_hfo_fir(fs, pb, sb), len(kept))
+        if hf == "fir":
+            hdrop = _Drop(hfir.delay)
+        else:
+            lag = hfir.delay  # (the run maps the stretches out of the reference this many input samples later)
+    elif hf == "iir":
+        hiir = _Iir(hfo_cascade(pb, fs))
+    else:
+        hsos = hfo_cascade(pb, fs, zero_phase=True)
+        margin = int(fs * margin_s(pb[0], 2.0))
+    dec2 = _Decimate(q2)
+    mont = zero_iv = excl = row_of = None
+    if key == "H7":
+        mont = build(p.montage, record.contacts, record.shafts, set(removed))
+        zero_iv, excl = mk.zero_intervals(iv), mk.excluded_intervals(iv)
+        row_of = {c: i for i, c in enumerate(kept)}
+    at_out = a0 // q2
+
+    def ref(y):
+        nonlocal at_out
+        j0, j1 = at_out, at_out + y.shape[1]
+        at_out = j1
+        if not zero_iv and not excl:
+            return mont.apply(y)
+
+        def mask(spans):
+            m = np.zeros(y.shape, bool)
+            for c, v in spans.items():
+                if c in row_of:
+                    for s_, e_ in v:
+                        a_, b_ = -(-(s_ + lag) // q2), -(-(e_ + lag) // q2)
+                        if b_ > j0 and a_ < j1:
+                            m[row_of[c], max(a_, j0) - j0:min(b_, j1) - j0] = True
+            return m
+        return mont.apply(y, mask(zero_iv), mask(excl) if excl else None)
+
+    chunk = max(int(round(chunk_s * fs)), 1)
+    first = None
+    for a in range(a0, b0, chunk):
+        if cancelled():
+            raise RuntimeError("cancelled")
+        b = min(b0, a + chunk)
+        ra, rb = max(0, a - margin), min(n, b + margin)
+        x = record.read_uv(ra, rb, kept).astype(np.float64)
+        if iv:
+            mk.treat_chunk(record, x, ra, kept, iv, record.shafts)
+        if first is None:
+            first = x[:, a - ra].copy()
+        core = slice(a - ra, b - ra)
+        xc = x[:, core]
+        if hf == "fir":
+            y = dec2.push(hdrop.push(hfir.push(xc - first[:, None])))
+        elif hf == "fir_causal":
+            y = dec2.push(hfir.push(xc - first[:, None]))
+        elif hf == "iir":
+            y = dec2.push(hiir.push(xc - first[:, None]))
+        else:
+            y = dec2.push(zero_phase(hsos, x - first[:, None])[:, core])
+        yield ref(y) if key == "H7" else y
+    if hf == "fir" and first is not None:  # (the last ``delay`` samples of the delay-compensated stream: zeros pushed through, as the run does)
+        y = dec2.push(hdrop.push(hfir.push(np.zeros((len(kept), hfir.delay)))))
+        yield ref(y) if key == "H7" else y

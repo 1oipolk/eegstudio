@@ -44,12 +44,12 @@ class _PreviewStages(QRunnable):
         from ..seeg.stages import load_preview, make_preview, preview_file
         QThread.currentThread().setPriority(QThread.Priority.LowPriority)
         stop = lambda: self.binding._stage_gen != self.gen  # noqa: E731
-        for group, rid, sig, part in self.todo:
+        for group, rid, sig, key, part in self.todo:
             if stop():
                 return
             try:
-                make_preview(group, rid, sig, cancelled=stop)
-                got = load_preview(preview_file(group, rid, sig))
+                make_preview(group, rid, sig, cancelled=stop, key=key)
+                got = load_preview(preview_file(group, rid, sig, key))
                 if got is None or stop():
                     continue
                 part.attach_stage(got[0], got[1], sig)
@@ -206,20 +206,24 @@ class SeegBinding:
         self.start_preview_stages()
 
     def start_preview_stages(self) -> None:
-        """Make, in the background, the final step's whole-record envelope of the records of the timeline that lack one (the open record first)."""
+        """Make, in the background, the final step's whole-record envelopes (main band, then HFO band when it is on) of the records of the timeline that lack one (the
+        open record first)."""
         self._stage_gen += 1
         g = self.group
-        src = self.viewer.vm.sources.get("S5")
-        if g is None or src is None:
+        if g is None:
             return
-        parts = [(seg.id, part) for seg, part in getattr(src, "parts", []) if part is not None and getattr(part, "preview", None) and getattr(part, "pyr", None) is None]
+        parts = []
+        for band, vkey in enumerate(("S5", "S6")):
+            src = self.viewer.vm.sources.get(vkey)
+            parts += [(seg.id, band, part) for seg, part in getattr(src, "parts", []) if part is not None and getattr(part, "preview", None)
+                      and getattr(part, "pyr", None) is None] if src is not None else []
         if not parts:
             return
         cur = self.current()[0].id
         order = [seg.id for seg in self.viewer.vm.timeline.segments]
         at = order.index(cur) if cur in order else 0
-        parts.sort(key=lambda x: (x[0] != cur, abs(order.index(x[0]) - at) if x[0] in order else 99))
-        todo = [(g, rid, part.preview["sig"], part) for rid, part in parts if rid in g.sessions]
+        parts.sort(key=lambda x: (x[1], x[0] != cur, abs(order.index(x[0]) - at) if x[0] in order else 99))
+        todo = [(g, rid, part.preview["sig"], part.preview.get("key", "S7"), part) for rid, _, part in parts if rid in g.sessions]
         self._stage_pool.start(_PreviewStages(self, self._stage_gen, todo))
 
     def stop_preview_stages(self) -> None:

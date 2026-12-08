@@ -90,7 +90,8 @@ CARDS: tuple[Card, ...] = (
         _p("hfo.hi", "HFO：上限", "float", 40, 990, 5, "Hz", when=("hfo.preset", "custom")),
         _p("hfo.filter", "HFO：滤波器", "choice", choices=HFO_FILTERS),
         _p("hfo.out_fs", "HFO：输出采样率", "choice", choices=(1000, 2000), help="涟波至少要 512–1024 Hz（Landré 2018）"),
-    ), "所有滤波在一起：主频带（高通、默认不开的陷波、低通 + 降采样）和 HFO 频带（从同一个坏段处理后的信号另走带通 + 降采样，存盘，在查看器里单独的阶段看）。"
+    ), "所有滤波在一起：主频带（高通、默认不开的陷波、低通 + 降采样）和 HFO 频带（从同一个坏段处理后的信号另走带通 + 降采样）。查看器里 S3 是主频带、S4 是 HFO（都在参考前；运行前按需算，“运行到此步”后整段存盘），"
+       "④ 的 S5、S6 是参考后的两个频带。"
        "默认不陷波：这批数据的触点上没有 50 Hz"),
     Card("s_ref", "④ 重参考", "S5", (), (
         _p("reference.kind", "参考方式", "choice", choices=("bipolar", "average", "laplacian", "monopolar"),

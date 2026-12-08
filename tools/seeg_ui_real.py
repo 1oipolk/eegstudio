@@ -5,7 +5,7 @@ to the records (read only: nothing is written beside the records themselves), th
 
 Opens the record and looks at contacts' pictures; step ①: the assessments over the patient's timeline from the step's button (the aids of every record, in worker
 processes; ``--aids``: aids computed before, e.g. by ``seeg_assess_real.py``, are linked instead); ①'s suggestions (correlation, negative gain) ticked and
-confirmed, then ②'s (bad-stretch shares); step ②: the stretches in the viewer; a preview of ③; ``--stages``: ③ run for every record; ``--process``: the
+confirmed, then ②'s (bad-stretch shares); step ②: the stretches in the viewer; a preview of ③; ``--hfo``: the HFO band switched on and its two stages looked at; ``--stages``: ③ run for every record; ``--process``: the
 whole run. Prints the time of every step.
 (Not part of the test suite: it needs the data.)
 """
@@ -210,8 +210,28 @@ def main(argv):
         ui.shot("r05_preview_lp")
         return f"{time.time() - t:.1f} s; a 10 s window {w.shape}"
 
+    if "--hfo" in argv:
+        @T("③ with the HFO band on: ③'s HFO band (before the reference) and ④'s preview, a 10 s window of each on demand (time)")
+        def _():
+            ui.item("pages").setProperty("currentIndex", 1)
+            u.pump(app, 100)
+            ui.click("step_s_filter")
+            if not sp.session.cfg["hfo"]["enabled"]:
+                ui.click("part_hfo.enabled")
+            ui.click("previewButton")
+            sp_idle(600)
+            s4, s6 = backend.vm.sources["S4"], backend.vm.sources["S6"]
+            t = time.time()
+            w4 = s4.window(600.0, 610.0)
+            t4 = time.time() - t
+            t = time.time()
+            w6 = s6.window(600.0, 610.0)
+            t6 = time.time() - t
+            assert np.isfinite(w4).any() and np.isfinite(w6).any() and "预览" in s6.label
+            return f"S4 {w4.shape} in {t4:.2f} s; S6 preview {w6.shape} in {t6:.2f} s (fs {s4.fs:g} Hz)"
+
     if "--stages" in argv:
-        @T("③ run for every record of the patient (stored stage pyramids; time)")
+        @T("③ run for every record of the patient (stored stage pyramids, with the HFO band when it is on; time)")
         def _():
             ui.item("pages").setProperty("currentIndex", 1)
             u.pump(app, 100)
