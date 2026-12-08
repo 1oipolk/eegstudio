@@ -193,3 +193,39 @@ def test_the_final_steps_preview_has_a_whole_record_envelope_made_once_for_what_
     g.toggle_candidate("A'3")
     g.confirm_step("s_bad", "tester")
     assert preview_sig(g, "P1") != sig  # (a contact removed)
+
+
+def test_step_threes_stages_have_a_whole_record_envelope_before_run_up_to_this_step(work):  # noqa: F811
+    """③ (S3 main band, S4 HFO band, before the reference) without a stored stage: computed on demand, with a whole-record envelope made in the background
+    (``stages.make_preview``, keys S6 / H6) and attached; its signature leaves the reference out (③ comes before it); after "run up to this step" the stored stage
+    is used instead."""
+    from eegstudio.seeg.stages import PREVIEW_BLOCK, load_preview, make_preview, preview_file, preview_sig
+    g = SeegGroupSession(work, work / "records_seeg", "p1", "tester", jobs=1)
+    g.ensure_working()
+    g.set_part("hfo.enabled", True)
+    vm = build_working_state(g)["vm"]
+    for vkey, ck in (("S3", "S6"), ("S4", "H6")):
+        part = next(p for seg, p in vm.sources[vkey].parts if seg.id == "P1")
+        assert part.pyr is None and part.preview["key"] == ck and part.preview["sig"] == preview_sig(g, "P1", key=ck)
+        levels, n = make_preview(g, "P1", part.preview["sig"], key=ck)
+        rec = g.sessions["P1"].record
+        st = np.concatenate(list(ch.blocks(rec, sc.to_params(g.cfg), set(g.removed_in("P1")), g.sessions["P1"].intervals(), ck, 0, rec.samples)), axis=1)
+        assert st.shape[1] == n
+        m = n // PREVIEW_BLOCK
+        r = st[:, :m * PREVIEW_BLOCK].reshape(st.shape[0], m, PREVIEW_BLOCK)
+        np.testing.assert_allclose(levels[0][1][:, :m], r.min(axis=2), atol=1e-4)  # (the stage's own samples)
+        np.testing.assert_allclose(levels[0][2][:, :m], r.max(axis=2), atol=1e-4)
+    vm = build_working_state(g)["vm"]
+    for vkey in ("S3", "S4"):
+        part = next(p for seg, p in vm.sources[vkey].parts if seg.id == "P1")
+        assert part.pyr is not None and part.pyramid_for(0.0, 300.0)  # (stored: attached at once)
+    sig_s6, sig_s7 = preview_sig(g, "P1", key="S6"), preview_sig(g, "P1", key="S7")
+    g.set_value("reference.kind", "average")  # (after ③: its envelope stays, the final step's does not)
+    assert preview_sig(g, "P1", key="S6") == sig_s6 and preview_sig(g, "P1", key="S7") != sig_s7
+    g.set_value("filter.lowpass_hz", 100)
+    assert preview_sig(g, "P1", key="S6") != sig_s6
+    g.set_value("filter.lowpass_hz", 120)
+    g.run_step("s_filter")
+    part = next(p for seg, p in build_working_state(g)["vm"].sources["S3"].parts if seg.id == "P1")
+    assert part.pyr is not None and not getattr(part, "preview", None)  # (the stored stage of the run; nothing to make in the background)
+    assert load_preview(preview_file(g, "P1", sig_s6, "S6")) is not None and stage_file(g, "P1", "s_filter", "S6") is not None

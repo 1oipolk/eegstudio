@@ -156,3 +156,47 @@ def test_a_moment_when_most_contacts_fail_at_once_is_an_event_of_the_recording_n
     m = asx.stretch_marks(it, ["A'1"])
     common = [x for x in m if x["reason"] == "common"]
     assert len(common) == len(NAMES) - 1 and not any(x["channel"] == "A'1" for x in common)  # marked on every contact that stays, for step ④
+
+
+def test_the_advanced_switch_makes_segments_that_fit_no_neighbour_bad_stretches_again(timeline, tmp_path):
+    """``quality.nbcorr_stretch`` (off by default): the neighbour correlation is a vote of step ② again and enough on its own (reason ``nbcorr``), as before
+    2026-12-07; the seizure-like shaft (louder, still correlated) stays good, and a good end contact next to a bad one is still not blamed."""
+    cfg = sc.defaults()
+    assert cfg["quality"]["nbcorr_stretch"] is False
+    on = sc.defaults()
+    on["quality"]["nbcorr_stretch"] = True
+    (r1, q1), (r2, q2) = timeline
+    off1, on1 = asx.assess_record(r1, q1, cfg), asx.assess_record(r1, q1, on)
+    assert off1.bad_s("A'3") < 0.05 * SEC and on1.bad_s("A'3") > 0.8 * SEC  # (fits neither neighbour all along: now a bad stretch nearly everywhere)
+    # (A'3 is also louder: the neighbour correlation is the vote that tips it -> "soft"; where it is the only evidence the reason is "nbcorr")
+    assert on1.seconds["A'3"].get("soft", 0) + on1.seconds["A'3"].get("nbcorr", 0) > 0.8 * SEC and asx.REASON_TEXT["nbcorr"] == "与邻点不相关"
+    for c in NAMES:  # (the seizure-like stretch stays good)
+        if c[0] == "B" and c != "B'2":
+            assert not spans_of(on1, c, 152.0, 178.0), (c, spans_of(on1, c, 150, 180))
+    on2 = asx.assess_record(r2, q2, on)
+    for c in ("A'5", "A'6"):  # (saturated during the stimulation: still not a fault)
+        assert not spans_of(on2, c, 199.0, 210.0)
+    tl = asx.timeline([on1, on2], on)
+    assert tl["candidates"] == ["A'3"]  # (step ②'s suggestion now too, by its bad-time share)
+    assert asx.key(["a"], on) != asx.key(["a"], cfg)  # (the switch is part of what step ② depends on)
+    d = write_seeg_record(tmp_path / "rec", "E2", fs=FS, seconds=120, signal_uv=signal(7, bad_all="A'2")[:, :int(120 * FS)], names=NAMES, seed=7)
+    rec = SeegRecord(d)
+    compute_quality(rec, tmp_path / "q")
+    it = asx.assess_record(rec, Quality(tmp_path / "q"), on)
+    assert it.bad_s("A'2") > 0.8 * 120 and it.bad_s("A'1") < 0.05 * 120  # (A'1's only neighbour fits nobody: A'2's fault, not A'1's)
+
+
+def test_with_the_switch_the_neighbour_correlation_alone_is_enough(tmp_path):
+    """A contact of the usual amplitude and spectrum (another shaft's signal) that fits neither neighbour: no evidence but the neighbour correlation. Off: nothing
+    in step ②; on: bad all along, reason ``nbcorr``; its neighbours are not blamed."""
+    x = signal(3)[:, :int(120 * FS)]
+    x[NAMES.index("B'3")] = x[NAMES.index("A'2")]
+    d = write_seeg_record(tmp_path / "rec", "N1", fs=FS, seconds=120, signal_uv=x, names=NAMES, seed=3)
+    rec = SeegRecord(d)
+    compute_quality(rec, tmp_path / "q")
+    q = Quality(tmp_path / "q")
+    on = sc.defaults()
+    on["quality"]["nbcorr_stretch"] = True
+    assert asx.assess_record(rec, q, sc.defaults()).bad_s("B'3") == 0.0
+    it = asx.assess_record(rec, q, on)
+    assert it.seconds["B'3"]["nbcorr"] == pytest.approx(120.0) and it.bad_s("B'2") == 0.0 and it.bad_s("B'4") == 0.0

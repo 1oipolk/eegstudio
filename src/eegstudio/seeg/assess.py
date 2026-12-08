@@ -8,7 +8,9 @@ Per record and contact, the bad stretches are the union of:
 * **soft outliers**, per 10 s segment: the contact is an outlier among all contacts (robust z beyond ``quality.z_limit``) for at least ``quality.min_soft`` of three
   kinds of evidence: amplitude (std or the 250-500 Hz level: both grow with the amplitude, so they are ONE vote), 50 Hz, spectral slope. **Amplitude alone never makes
   a stretch bad**: in a seizure a contact's amplitude can be 8 times its usual one (and its high frequencies with it). The neighbour correlation is not a vote here
-  any more (2026-12-07): a contact that fits none of its neighbours is step ①'s question, for the whole contact;
+  by default (2026-12-07): a contact that fits none of its neighbours is step ①'s question, for the whole contact. The advanced switch
+  ``quality.nbcorr_stretch`` (off by default) brings back the earlier rule: the neighbour correlation a fourth vote, and enough on its own (reason ``nbcorr``), where at
+  least one neighbour is itself fine and fits one of its own neighbours;
 * **short bursts**, per short window (1 s by default): the step between samples or the std is far above the contact's own usual level (robust z against its own
   windows beyond ``quality.jump_z``) AND the contact does not follow its neighbours in that window (its neighbour correlation is an outlier, below -``z_limit``/2, among
   the contacts).
@@ -32,7 +34,7 @@ from . import marks as mk
 from .quality import Quality, _neighbours, _rz
 from .record import SeegRecord
 
-SOFT_FEATURES = ("std", "line50", "slope", "hf")  # (2026-12-07: nbcorr is step ①'s)
+SOFT_FEATURES = ("std", "line50", "slope", "hf")  # (2026-12-07: nbcorr is step ①'s; step ②'s advanced switch quality.nbcorr_stretch brings it back as a vote)
 REASON_TEXT = {"saturation": "限幅", "flat": "平直", "soft": "多项特征离群", "nbcorr": "与邻点不相关", "burst": "短时突发", "common": "全部触点同时"}
 COMMON_FRACTION = 0.5  # more than this share of the contacts with a hard fault at the same moment: an event of the recording, not of a contact
 ASSESS_VERSION = 2  # 2: the neighbour correlation is no vote of step ②
@@ -137,6 +139,10 @@ def assess_record(record: SeegRecord, quality: Quality, cfg: dict) -> RecordAsse
             z = _rz(f, v)
             out_of[f] = ({"slope": np.abs(z)}.get(f, z) > lim) & np.isfinite(z)
         votes = (out_of["std"] | out_of["hf"]).astype(int) + out_of["line50"] + out_of["slope"]  # (amplitude: one vote)
+        nb_switch = bool(q.get("nbcorr_stretch", False))
+        if nb_switch:  # (the advanced switch: the neighbour correlation a vote again, and enough on its own, as before 2026-12-07)
+            z = _rz("nbcorr", np.where(in_stim[None, :], np.nan, feats["nbcorr"]))
+            out_of["nbcorr"] = (-z > lim) & np.isfinite(z)
         burst = None
         fine = quality.fine
         if fine is not None:
@@ -167,12 +173,31 @@ def assess_record(record: SeegRecord, quality: Quality, cfg: dict) -> RecordAsse
                 for k in np.flatnonzero(burst[i]):
                     spans[c].append((k * fs_, min((k + 1) * fs_, dur), "burst"))
         per = None if burst is None else max(int(round(seg_s / float(fine["fine_s"]))), 1)
-        soft = votes >= int(q["min_soft"])
+        nb_low = np.zeros_like(votes, dtype=bool)
+        if nb_switch:
+            # the neighbour correlation counts against a contact only where at least one of its neighbours is itself fine in that segment AND fits one of ITS
+            # neighbours: then not fitting that neighbour is this contact's fault. A good contact next to a bad one (an end contact has only one) does not fit it
+            # either, but that neighbour fits nobody: the fault is the neighbour's, not this one's
+            plain_bad = votes >= int(q["min_soft"])
+            if per is not None and burst.shape[1] >= nseg * per:
+                plain_bad |= burst[:, :nseg * per].reshape(len(contacts), nseg, per).any(axis=2)
+            for c, v in spans.items():  # hard faults so far
+                i = contacts.index(c)
+                for a, b, _ in v:
+                    plain_bad[i, max(int(a // seg_s), 0):min(int(b // seg_s) + 1, nseg)] = True
+            fits_some = np.zeros_like(plain_bad)
+            for i, ns in enumerate(_neighbours(contacts)):
+                for j in ns:
+                    fits_some[i] |= ~plain_bad[j] & ~out_of["nbcorr"][j]
+            nb_low = out_of["nbcorr"] & fits_some
+            votes = votes + nb_low
+        soft = (votes >= int(q["min_soft"])) | nb_low
         for i, c in enumerate(contacts):
             for k in np.flatnonzero(soft[i]):
                 if per is not None and burst[i, k * per:(k + 1) * per].any():
                     continue  # (a short burst made this segment an outlier: the burst's own seconds are marked, not the whole segment)
-                spans[c].append((k * seg_s, min((k + 1) * seg_s, dur), "soft"))
+                why = "nbcorr" if nb_low[i, k] and votes[i, k] < int(q["min_soft"]) else "soft"
+                spans[c].append((k * seg_s, min((k + 1) * seg_s, dur), why))
     out: dict[str, list] = {}
     seconds: dict[str, dict[str, float]] = {}
     for c in contacts:

@@ -47,8 +47,8 @@ class _StageSignal(QObject):
 
 
 class _PreviewStages(QRunnable):
-    """The final step's whole-record envelope of every record of the timeline that lacks one (the open record first), on a low-priority thread: made
-    (``seeg.stages.make_preview``), stored, and attached to the live source (mapped from its file), so long views of the final step are drawn at once and short ones
+    """The whole-record envelopes (final step, step ③) of every record of the timeline that lacks one (the open record first), on a low-priority thread: made
+    (``seeg.stages.make_preview``), stored, and attached to the live source (mapped from its file), so long views of these stages are drawn at once and short ones
     are never blank while their samples are made. A newer timeline, leaving the branch or a run stops it (``gen``)."""
 
     def __init__(self, binding, gen: int, todo: list):
@@ -221,14 +221,16 @@ class SeegBinding:
         self.start_preview_stages()
 
     def start_preview_stages(self) -> None:
-        """Make, in the background, the final step's whole-record envelopes (main band, then HFO band when it is on) of the records of the timeline that lack one (the
-        open record first)."""
+        """Make, in the background, the whole-record envelopes of the records of the timeline that lack one: the final step's bands (S5, S6 before a run) and step ③'s
+        (S3, S4 before "run up to this step"); the stages on screen first, then main bands before HFO; within a band the open record first."""
         self._stage_gen += 1
         g = self.group
         if g is None:
             return
         parts = []
-        for band, vkey in enumerate(("S5", "S6")):
+        shown = set(getattr(self.viewer.vm, "pane_keys", []) or [])
+        bands = sorted(("S5", "S3", "S6", "S4"), key=lambda k: k not in shown)  # (the stages on screen first; then main bands before HFO, final step before ③)
+        for band, vkey in enumerate(bands):
             src = self.viewer.vm.sources.get(vkey)
             parts += [(seg.id, band, part) for seg, part in getattr(src, "parts", []) if part is not None and getattr(part, "preview", None)
                       and getattr(part, "pyr", None) is None] if src is not None else []

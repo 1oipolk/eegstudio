@@ -4,7 +4,8 @@
 
 S0 and S1 are the raw signal (S1 shares its pyramid; what differs is what is looked at: the contacts struck out or ticked, the stimulation windows, the assessed
 stretches); S2 is the raw signal unless the handling of the stretches changes it (zero / neighbours: then computed on demand); S3 and S4 (S4 only with the HFO band
-on) are computed on demand for a window, or drawn from the stored stages after "run up to this step" (``seeg/stages.py``); S5 and S6 are the stored result when it is
+on) are computed on demand for a window, or drawn from the stored stages after "run up to this step" (``seeg/stages.py``; before that, with a whole-record
+envelope made in the background); S5 and S6 are the stored result when it is
 the current one, else computed on demand (each with its whole-record envelope made in the background). The chain keeps its own keys for these stages
 (``chain.STAGE_KEYS``: S4 handled, S6 main band, S7 referenced, H6 HFO band, H7 referenced; ``CHAIN_KEY``). The masks are one list for every stage: contacts removed (confirmed: ``removed``; ticked but not confirmed yet: ``proposed``, as
 suspect), the stimulation windows, every stretch the assessment found; the person's decisions on them (dismiss, own marks) apply on top.
@@ -81,7 +82,11 @@ def record_sources(group, rid: str, cache: Path | None, raw=None) -> dict:
             continue
         f = stage_file(group, rid, "s_filter", ck)
         args = (key, LABELS[key], kept, fs, rec.duration, (lambda a, b, ck=ck: window(rec, p, removed, iv, ck, a, b)))
-        out[key] = ComputedStagedSource(*args, reference=SEEG, left_out=removed, stage_file=f) if f is not None else ComputedSource(*args, reference=SEEG, left_out=removed)
+        if f is not None:
+            out[key] = ComputedStagedSource(*args, reference=SEEG, left_out=removed, stage_file=f)
+            continue
+        out[key] = ComputedSource(*args, reference=SEEG, left_out=removed)
+        _attach_preview(out[key], group, rid, p, removed, iv, ck)  # (no stored stage: the whole-record envelope made in the background stands in)
     ref = BIPOLAR if p.montage.kind == "bipolar" else SEEG
     if s.result_state() == "fresh":
         info = s.result_info()
@@ -100,13 +105,17 @@ def record_sources(group, rid: str, cache: Path | None, raw=None) -> dict:
                 continue
             out[key] = ComputedSource(key, LABELS[key] + "（预览）", rows, fs, rec.duration, (lambda a, b, ck=ck: window(rec, p, removed, iv, ck, a, b)), reference=ref,
                                       left_out=set(rec.names) - set(rows) if ref != BIPOLAR else set())
-            # the final step's whole-record envelope of this band: stored under what it is made of, or made in the background (ui/seeg_binding.py) and attached
-            sig = preview_sig(group, rid, p, removed, iv, ck)
-            got = load_preview(preview_file(group, rid, sig, ck))
-            if got is not None:
-                out[key].attach_stage(got[0], got[1], sig)
-            out[key].preview = dict(rid=rid, sig=sig, key=ck)
+            _attach_preview(out[key], group, rid, p, removed, iv, ck)
     return out
+
+
+def _attach_preview(src, group, rid, p, removed, iv, ck) -> None:
+    """The whole-record envelope of this band: stored under what it is made of (attached now), or made in the background (``ui/seeg_binding.py``, ``src.preview``)."""
+    sig = preview_sig(group, rid, p, removed, iv, ck)
+    got = load_preview(preview_file(group, rid, sig, ck))
+    if got is not None:
+        src.attach_stage(got[0], got[1], sig)
+    src.preview = dict(rid=rid, sig=sig, key=ck)
 
 
 def build_working_state(group, cache_dir: str | Path | None = None, *, raw: dict | None = None, results: bool = True, progress=None, only: list[str] | None = None) -> dict:

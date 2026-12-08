@@ -2,7 +2,8 @@
 (``viewer_core.envelope.StreamingEnvelope``), kept in ``<work>/seeg/<id>/work/stages/<key>.npz`` (``key``: the chain's own key, S6: the main band before the
 reference; H6: the HFO band before the reference, when the HFO band is on) with the signature it was made for (``stages.json``): a change of anything the step
 depends on makes it stale. Steps ① ② need no stored stage (the raw signal with the marks; ② is computed on demand when it changes the signal), ④ is the stored
-result itself. The final step's two bands (S7 main, H7 HFO) have, before a run, a whole-record envelope of their own (below), made in the background.
+result itself. Before a run, the final step's two bands (S7 main, H7 HFO) and, before "run up to this step", step ③'s two bands (S6, H6) have a whole-record envelope
+of their own (below), made in the background.
 """
 from __future__ import annotations
 
@@ -94,21 +95,27 @@ def run_stage(group, rid: str, card: str, progress=None, cancelled=lambda: False
     return out
 
 
-# ---------------------------------------------------------------------------------------------- the final step's preview: its whole-record envelope, made in the background
-PREVIEW_KEY = "S7"  # the chain's key of the referenced main band (viewer stage S5 while there is no current result); "H7": the HFO band (viewer stage S6)
+# ---------------------------------------------------------------------------------------------- the previews: whole-record envelopes made in the background
+PREVIEW_KEY = "S7"  # the chain's key of the referenced main band (viewer stage S5 while there is no current result); "H7": the HFO band (viewer stage S6);
+#                    "S6" / "H6": step ③'s main / HFO band before the reference (viewer stages S3 / S4, while step ③ has no stored stage)
+BEFORE_REFERENCE = ("S6", "H6")  # (their envelope does not depend on the reference: its settings are left out of their signature)
 PREVIEW_BLOCK = 64  # samples per block of the stored envelope (at the main band's rate: 0.128 s at 500 Hz); a view up to 200 s is drawn from samples (pieces)
 PREVIEW_VERSION = 1
 
 
 def preview_sig(group, rid: str, p=None, removed=None, intervals=None, key: str = PREVIEW_KEY) -> str:
-    """What the final step's preview of a record is made of: the parameters of the whole chain, the contacts removed in this record, the stretches handled, the data."""
+    """What a preview of a record is made of: the parameters of the chain (without the reference for the stages before it), the contacts removed in this record, the
+    stretches handled, the data."""
     import hashlib
     from . import marks as mk
     ses = group.sessions[rid]
     p = sc.to_params(group.cfg) if p is None else p
     removed = group.removed_in(rid) if removed is None else removed
     iv = ses.intervals() if intervals is None else intervals
-    blob = json.dumps([p.to_json(), sorted(removed), ses.record_identity(), mk.intervals_signature(iv), key, PREVIEW_BLOCK, PREVIEW_VERSION], sort_keys=True)
+    pj = p.to_json()
+    if key in BEFORE_REFERENCE:
+        pj.pop("montage", None)
+    blob = json.dumps([pj, sorted(removed), ses.record_identity(), mk.intervals_signature(iv), key, PREVIEW_BLOCK, PREVIEW_VERSION], sort_keys=True)
     return hashlib.sha1(blob.encode()).hexdigest()[:16]
 
 
