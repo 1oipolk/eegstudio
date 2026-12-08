@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import gc
 import json
+import weakref
 from pathlib import Path
 
 import numpy as np
+from PyQt6 import sip
 from PyQt6.QtCore import QObject, QRunnable, QThread, QThreadPool, pyqtSignal
 
 from ..labels.group import GroupLabels
@@ -28,7 +30,20 @@ PLACEHOLDER = "__none__"
 
 
 class _StageSignal(QObject):
+    """The background envelopes' "done" (sent from their thread). A child of the viewer, with a method of its own as the slot: when the viewer is gone (a window
+    closed, a test's application torn down) a signal still queued is dropped with it. (It was a lambda on the binding: delivered after the viewer was gone, it
+    crashed the process — once in the test suite, 2026-12-08.)"""
     done = pyqtSignal(str)
+
+    def __init__(self, binding, parent):
+        super().__init__(parent)
+        self._binding = weakref.ref(binding)
+        self.done.connect(self._on_done)
+
+    def _on_done(self, rid: str) -> None:
+        b = self._binding()
+        if b is not None and b.active and not sip.isdeleted(b.viewer):
+            b.viewer.schedule()
 
 
 class _PreviewStages(QRunnable):
@@ -43,17 +58,18 @@ class _PreviewStages(QRunnable):
     def run(self):
         from ..seeg.stages import load_preview, make_preview, preview_file
         QThread.currentThread().setPriority(QThread.Priority.LowPriority)
-        stop = lambda: self.binding._stage_gen != self.gen  # noqa: E731
-        for group, rid, sig, key, part in self.todo:
+        sig = self.binding._stage_signal
+        stop = lambda: self.binding._stage_gen != self.gen or sip.isdeleted(sig)  # noqa: E731  (a newer timeline, or the viewer is gone)
+        for group, rid, sig_, key, part in self.todo:
             if stop():
                 return
             try:
-                make_preview(group, rid, sig, cancelled=stop, key=key)
-                got = load_preview(preview_file(group, rid, sig, key))
+                make_preview(group, rid, sig_, cancelled=stop, key=key)
+                got = load_preview(preview_file(group, rid, sig_, key))
                 if got is None or stop():
                     continue
-                part.attach_stage(got[0], got[1], sig)
-                self.binding._stage_signal.done.emit(rid)
+                part.attach_stage(got[0], got[1], sig_)
+                sig.done.emit(rid)
             except Exception:  # noqa: BLE001 - (cancelled, or a record that cannot be made: its pieces are still made on demand)
                 continue
 
@@ -87,8 +103,7 @@ class SeegBinding:
         self._stage_gen = 0  # (a new timeline, leaving the branch, a run: the background envelopes of the old one stop)
         self._stage_pool = QThreadPool()
         self._stage_pool.setMaxThreadCount(1)
-        self._stage_signal = _StageSignal()
-        self._stage_signal.done.connect(lambda rid: self.viewer.schedule() if self.active else None)
+        self._stage_signal = _StageSignal(self, viewer)
 
     # ------------------------------------------------------------------ what is open
     def current(self):
