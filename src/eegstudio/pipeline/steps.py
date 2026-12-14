@@ -118,12 +118,16 @@ class Repair(Step):
         self.names, self.c, self.fs = list(names), repair_cfg, fs
         self.actions = actions if actions is not None else []  # shared with Reference, as in the legacy report
         self.counts = dict(interpolated=0, masked_placeholder=0)
+        self.dropped = None  # bool per channel: the dropped electrodes (no donors, not counted as bad; set by the pipeline)
 
     def process(self, b: Block) -> Block:
         if not self.enabled or not b.bad.any():  # switched off: bad channels are only masked (the mask is the product of S1), not replaced
             return b
         n = b.end - b.start
-        weights = spatial_weights(self.names, b.bad | b.caution, self.c) if self.c["interpolate"] else None
+        if self.dropped is None:
+            weights = spatial_weights(self.names, b.bad | b.caution, self.c) if self.c["interpolate"] else None
+        else:  # (the dropped electrodes: never donors, and they take no place of interpolation_max_bad)
+            weights = spatial_weights(self.names, b.bad | (b.caution & ~self.dropped), self.c, self.dropped) if self.c["interpolate"] else None
         if weights is not None:
             b.x[b.bad] = (weights @ b.x)[b.bad]
             method = "spatial_idw"
@@ -172,6 +176,7 @@ class Asr(Step):
             else:
                 self.ranges.append([a, b])
         self.range_index = 0
+        self.blocked = False  # (a dropped electrode: the reconstruction would mix it into the others; ASR is then not applied, as before 2026-12-09)
 
     def on_change(self, position: int) -> None:
         self.valid_after = position + self.settling
@@ -192,7 +197,7 @@ class Asr(Step):
 
     def process(self, b: Block) -> Block:
         self._input = b.x.copy()  # the filtered, un-reconstructed signal is what calibration and the next covariance use
-        if self.asr.reference is not None and not b.bad.any() and b.start >= self.valid_after:
+        if self.asr.reference is not None and not self.blocked and not b.bad.any() and b.start >= self.valid_after:
             if self.asr.active:
                 b.x = self.asr.R @ b.x
                 self.counts["asr_reconstructed"] += b.end - b.start
@@ -209,7 +214,7 @@ class Asr(Step):
         position = b.end
         if position % self.grid:
             return
-        clean = self.pending_clean and not (tracker.counts_after(position) > 0).any() and position - self.grid >= self.valid_after
+        clean = self.pending_clean and not self.blocked and not (tracker.counts_after(position) > 0).any() and position - self.grid >= self.valid_after
         while self.range_index < len(self.ranges) and self.ranges[self.range_index][1] <= position - self.grid:
             self.range_index += 1
         calibration_clean = self.range_index >= len(self.ranges) or self.ranges[self.range_index][0] > position

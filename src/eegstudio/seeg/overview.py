@@ -75,15 +75,22 @@ def parts_of(group) -> list[Part]:
 
 
 def bins_used(parts: list[Part]) -> tuple[np.ndarray, np.ndarray]:
-    """The bins drawn (those that hold something in some record) and their edges (for the frequency axis)."""
+    """The bins drawn, from the lowest to the highest that holds something in some record, and their edges (for the frequency axis). Returned as the bin to READ for
+    each drawn bin: below ~2.5 Hz the log bins are narrower than the spectrum's 0.5 Hz resolution (2 s Welch window, ``quality.py``), and a bin with no spectral point
+    reads the nearest bin that has one (by centre frequency): each point fills the range it stands for, instead of a blank row (2026-12-10)."""
     have = np.zeros(parts[0].spec.shape[2], bool)
     for p in parts:
         have |= p.have
     k = np.flatnonzero(have)
     if not len(k):
         k = np.arange(parts[0].spec.shape[2])
+        have = np.ones_like(have)
     k = np.arange(k[0], k[-1] + 1)
-    return k, parts[0].edges[k[0]:k[-1] + 2]
+    e = parts[0].edges
+    centre = np.sqrt(e[k] * e[k + 1])
+    full = k[have[k]]
+    src = full[np.argmin(np.abs(centre[:, None] - np.sqrt(e[full] * e[full + 1])[None, :]), axis=1)]
+    return src, e[k[0]:k[-1] + 2]
 
 
 def colour_range(parts: list[Part], contacts: list[str] | None = None, sample: int = 7) -> tuple[float, float]:

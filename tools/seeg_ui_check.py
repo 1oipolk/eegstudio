@@ -579,8 +579,10 @@ def main(argv: list[str]) -> int:
         ui.click("step_s_bad")
         ui.click("previewButton")
         sp_idle()
-        assert sp.workActive and set(sp.lockedStages) == {"S3"}, sp.lockedStages  # (③ comes after ②; ④'s S5 / S6 are results: never locked)
-        assert set(backend.lockedStages) == {"S3"} and backend.paneKeys == ["S1", "S2"], (backend.lockedStages, backend.paneKeys)
+        assert sp.workActive and set(sp.lockedStages) == {"S3", "S4"}, sp.lockedStages  # (③ comes after ②, its HFO band with it; ④'s S5 / S6 are results: never locked)
+        assert set(backend.lockedStages) == {"S3", "S4"} and backend.paneKeys == ["S1", "S2"], (backend.lockedStages, backend.paneKeys)
+        assert [s["key"] for s in backend.steps] == ["S0", "S1", "S2", "S3", "S4", "S5", "S6"]  # (the HFO stages are there with the HFO switch off: view only)
+        assert all(ui.item(f"stageA_{k}") is not None for k in ("S4", "S6"))
         ui.click("step_s_filter")
         ui.click("previewButton")
         sp_idle()
@@ -817,6 +819,34 @@ def main(argv: list[str]) -> int:
         r0 = next(r for r in j["records"] if r["id"] == ids[0])
         assert "B'3" in r0["contacts_removed"] and r0["handling"]["bad"] == "exclude" and r0["causality"]["items"]
 
+    @step("the export page's raw stage: click 格式转换后: the signal sets and masks go away, the export writes every record's rows as imported (a removed contact too), lossless")
+    def _():
+        out = scratch / "exported_raw"
+        seeg.setExportFolder(str(out))
+        ui.click("seegStageRaw")
+        pump(app, 100)
+        assert seeg.exportStage == "raw" and not ui.visible_on_screen(ui.item("optMain")) and not ui.visible_on_screen(ui.item("optMasks"))
+        assert "原始" in ui.prop("seegExportButton", "text")
+        ui.shot("05b_seeg_export_raw")
+        ui.click("seegExportButton")
+        assert wait(app, lambda: seeg.busy == "", 240), seeg.message
+        pump(app, 100)
+        assert "原始信号" in ui.prop("seegExportMessage", "text"), ui.prop("seegExportMessage", "text")
+        names = sorted(p.name for p in out.glob("*"))
+        assert f"{ids[0]}.edf" in names and f"{ids[0]}_hfo.edf" not in names and f"{ids[0]}_masks.tsv" not in names and f"{ids[0]}_stim.tsv" in names, names
+        j = json.loads((out / "export.json").read_text(encoding="utf-8"))
+        r0 = next(r for r in j["records"] if r["id"] == ids[0])
+        from eegstudio.io_edf import read_edf
+        from eegstudio.seeg.record import SeegRecord
+        rec0 = SeegRecord(seeg.records_dir / ids[0])
+        e = read_edf(out / f"{ids[0]}.edf")
+        assert j["stage"] == "raw" and "B'3" in r0["channels"] and r0["channels"] == rec0.names and e.fs[0] == rec0.fs and len(e.labels) == len(rec0.names)
+        k = rec0.names.index("B'2")
+        assert np.abs(e.signals[k][:rec0.samples] - rec0.read_uv(0, rec0.samples, ["B'2"])[0]).max() < 0.01
+        ui.click("seegStageFinal")
+        pump(app, 100)
+        assert seeg.exportStage == "final" and ui.visible_on_screen(ui.item("optMain"))
+
     @step("the export page and the records page still show after all this (no errors)")
     def _():
         for i in (3, 0, 1):
@@ -1051,6 +1081,26 @@ def main(argv: list[str]) -> int:
         assert wait(app, lambda: not parts["timeline"].busy, 120)
         assert not shell.exportMerged and ui.prop("branch_merged", "checked") is False and ui.prop("branch_eeg", "checked") is True
         assert ui.visible_on_screen(ui.item("exportFolder"))
+        # the EEG branch's own page at the raw stage: a record without a result can go, the masks box is off
+        ex = parts["exporter"]
+        ex.refresh()
+        pump(app, 100)
+        assert ui.prop("pick_E0", "enabled") is False  # (no result: not at the final stage)
+        ui.click("stageRaw")
+        pump(app, 100)
+        assert ex.stage == "raw" and ui.prop("pick_E0", "enabled") is True and ui.prop("optMasks", "enabled") is False
+        ui.shot("10b_eeg_export_raw")
+        ex.pickAll(True)
+        ex.setFolder(str(scratch / "eeg_raw"))
+        ui.click("exportButton")
+        assert ex.wait_idle(240000)
+        pump(app, 200)
+        assert "原始信号" in ui.prop("exportMessage", "text"), ui.prop("exportMessage", "text")
+        j = json.loads((scratch / "eeg_raw" / "export.json").read_text(encoding="utf-8"))
+        assert j["stage"] == "raw" and "E0" in [r["id"] for r in j["records"]] and (scratch / "eeg_raw" / "E0.edf").exists(), j["skipped"]
+        ui.click("stageFinal")
+        pump(app, 100)
+        assert ex.stage == "final" and ui.prop("pick_E0", "enabled") is False
         ui.click("branch_merged")
         assert shell.exportMerged and ui.visible_on_screen(ui.item("mergedFolder"))
         shell.setBranch("seeg")

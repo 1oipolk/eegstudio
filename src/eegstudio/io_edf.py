@@ -60,10 +60,24 @@ def write_edf(path: str | Path, signal: np.ndarray, names: list[str], fs: float,
     return write_edf_groups(path, [dict(signal=signal, names=names, fs=fs, prefix="EEG ", unit=unit, prefilter=prefilter)], start, annotations, recording=recording, chunk_records=chunk_records)
 
 
+def write_edf_counts(path: str | Path, counts: np.ndarray, gains, names: list[str], fs: float, start: datetime, annotations=(), *, prefilter: str = "",
+                     recording: str = "eegstudio", chunk_mb: float = 64.0) -> dict:
+    """Write int16 ADC counts (channels, samples; may be a memmap) as EDF+C WITHOUT re-quantising: the EDF digital values ARE the counts, each channel's physical
+    range is its gain (uV per count) times the full 16-bit range. The header holds 8 characters per number, so the maximum is written rounded outwards: a reader's
+    uV differ from counts x gain by less than 1e-6 of the range (about 0.0005 uV at 0.1 uV per count)."""
+    ch = counts.shape[0]
+    spr = int(round(float(fs) * _record_seconds(float(fs))))
+    per_record = max(1, ch * spr * 2)
+    chunk = max(1, min(600, int(chunk_mb * 2 ** 20 // per_record)))
+    return write_edf_groups(path, [dict(signal=counts, names=names, fs=fs, prefix="EEG ", unit="uV", prefilter=prefilter, digital_gain=np.asarray(gains, np.float64))],
+                            start, annotations, recording=recording, chunk_records=chunk)
+
+
 def write_edf_groups(path: str | Path, groups: list[dict], start: datetime, annotations=(), *, recording: str = "eegstudio", chunk_records: int = 600) -> dict:
     """EDF+C with several sets of signals of different sampling rates in ONE file (every set is a ``dict(signal, names, fs, prefix, unit, prefilter)``): EDF has a number of
     samples per data record for every signal, so a 250 Hz set and a 500 Hz set can share the record clock. The record length is the shortest whole number of seconds that holds
-    a whole number of samples of every set; a set that is shorter than the others is padded with zeros to the end."""
+    a whole number of samples of every set; a set that is shorter than the others is padded with zeros to the end. A set with ``digital_gain`` (uV per count, one per channel)
+    holds int16 counts that are written as they are (``write_edf_counts``)."""
     path = Path(path)
     gs = []
     for g in groups:
@@ -85,6 +99,13 @@ def write_edf_groups(path: str | Path, groups: list[dict], start: datetime, anno
     # physical range per channel: its own min / max (a flat channel gets +-1)
     for g in gs:
         ch = g["signal"].shape[0]
+        if g.get("digital_gain") is not None:  # counts: the full 16-bit range times the gain (outwards, as the header has it)
+            dg = np.asarray(g["digital_gain"], np.float64)
+            if dg.shape != (ch,) or not np.all(np.isfinite(dg)) or np.any(dg <= 0):
+                raise ValueError("digital_gain: one positive gain per channel")
+            g["lo"] = np.array([float(_num(v * DMIN, direction=-1)) for v in dg])
+            g["hi"] = np.array([float(_num(v * DMAX, direction=+1)) for v in dg])
+            continue
         lo, hi = np.full(ch, np.inf), np.full(ch, -np.inf)
         step = g["spr"] * chunk_records
         for a in range(0, g["n"], step):
@@ -136,6 +157,14 @@ def write_edf_groups(path: str | Path, groups: list[dict], start: datetime, anno
             blocks = []
             for g in gs:
                 ch = g["signal"].shape[0]
+                if g.get("digital_gain") is not None:
+                    d = np.zeros((ch, (r1 - r0) * g["spr"]), "<i2")
+                    part = np.asarray(g["signal"][:, r0 * g["spr"]:r1 * g["spr"]])
+                    if part.dtype.kind not in "iu" or (part.size and (part.min() < DMIN or part.max() > DMAX)):
+                        raise ValueError("digital_gain: the signal must be 16-bit counts")
+                    d[:, :part.shape[1]] = part
+                    blocks.append(d.reshape(ch, r1 - r0, g["spr"]).transpose(1, 0, 2))
+                    continue
                 x = np.zeros((ch, (r1 - r0) * g["spr"]), np.float64)
                 part = np.asarray(g["signal"][:, r0 * g["spr"]:r1 * g["spr"]], np.float64)
                 x[:, :part.shape[1]] = np.where(np.isfinite(part), part, 0.0)

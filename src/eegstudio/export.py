@@ -116,11 +116,43 @@ def _clock(start: datetime | None, t: float | None) -> str:
     return (start + timedelta(seconds=t)).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
 
+def label_rows(rid: str, start: datetime | None, lab: dict) -> list[dict]:
+    """The rows of ``labels.csv`` for one record: its final segments, the doctor's starts / ends and the model's labels."""
+    rows = []
+    for f in lab["finals"]:
+        rows.append(dict(record=rid, source="final" if f["source"] == "human" else "final_model_auto", kind=f["kind"], start_clock=_clock(start, f["start"]), end_clock=_clock(start, f["end"]),
+                         start_s=f["start"], end_s=f["end"], text=f["note"], score="", modality=norm_modality(f.get("modality")), contacts=" ".join(f.get("contacts") or [])))
+    for d in lab.get("doctor", []):
+        rows.append(dict(record=rid, source="doctor", kind=d["role"], start_clock=_clock(start, d["time"]), end_clock="", start_s=d["time"], end_s="", text=d["text"], score=""))
+    for m in lab.get("model", []):
+        rows.append(dict(record=rid, source="model", kind="span", start_clock=_clock(start, m["start"]), end_clock=_clock(start, m["end"]), start_s=m["start"], end_s=m["end"],
+                         text=m["detector"], score=f"{m['score']:.3f}"))
+    return rows
+
+
+LABEL_COLUMNS = ["record", "source", "kind", "start_clock", "end_clock", "start_s", "end_s", "text", "score", "modality", "contacts"]
+
+
+def write_labels_csv(path: Path, rows: list[dict]) -> None:
+    with open(path, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.DictWriter(f, LABEL_COLUMNS)
+        w.writeheader()
+        for r in sorted(rows, key=lambda r: (r["record"], r["start_s"] if r["start_s"] is not None else -1)):
+            w.writerow({k: ("" if r.get(k) is None else r.get(k, "")) for k in LABEL_COLUMNS})
+
+
 def export_records(project, ids: list[str], out_dir: str | Path, fmt: str = "edf", *, doctor: bool = True, model: bool = True, masks: bool = True, operator: str = "",
-                   progress=None, cancelled=None, make_store=None, channels: list[str] | None = None) -> dict:
-    """Export the given records (those that have a result) into ``out_dir``. ``make_store(record, folder)``: the label store of a record (the application's).
+                   progress=None, cancelled=None, make_store=None, channels: list[str] | None = None, stage: str = "final") -> dict:
+    """Export the given records (those that have a result) into ``out_dir``. ``stage``: ``final`` (the processed result, below) or ``raw`` (the signal as the import
+    extracted it, no result needed: ``export_raw.export_raw_eeg``; ``masks`` does not apply). ``make_store(record, folder)``: the label store of a record (the application's).
     ``channels``: write only these rows of the final signal (names of the rows: electrodes, or the pairs of a bipolar run; any case; None or empty: all of them); a record that
     has none of them is skipped with the reason, the rows left out are said in ``export.json``. Returns the summary written as ``export.json``."""
+    if stage == "raw":
+        from .export_raw import export_raw_eeg
+        return export_raw_eeg(project, ids, out_dir, fmt, doctor=doctor, model=model, operator=operator, progress=progress, cancelled=cancelled,
+                              make_store=make_store, channels=channels)
+    if stage != "final":
+        raise ValueError("stage must be 'final' or 'raw'")
     if fmt not in FORMATS:
         raise ValueError(f"format must be one of {FORMATS}")
     if make_store is None:
@@ -194,24 +226,15 @@ def export_records(project, ids: list[str], out_dir: str | Path, fmt: str = "edf
             files = [f"{rid}.npz"]
             size = (out_dir / f"{rid}.npz").stat().st_size
             resolution = None  # (float32: as processed)
-        for f in lab["finals"]:
-            rows.append(dict(record=rid, source="final" if f["source"] == "human" else "final_model_auto", kind=f["kind"], start_clock=_clock(start, f["start"]), end_clock=_clock(start, f["end"]),
-                             start_s=f["start"], end_s=f["end"], text=f["note"], score="", modality=norm_modality(f.get("modality")), contacts=" ".join(f.get("contacts") or [])))
-        for d in lab.get("doctor", []):
-            rows.append(dict(record=rid, source="doctor", kind=d["role"], start_clock=_clock(start, d["time"]), end_clock="", start_s=d["time"], end_s="", text=d["text"], score=""))
-        for m in lab.get("model", []):
-            rows.append(dict(record=rid, source="model", kind="span", start_clock=_clock(start, m["start"]), end_clock=_clock(start, m["end"]), start_s=m["start"], end_s=m["end"],
-                             text=m["detector"], score=f"{m['score']:.3f}"))
-        done.append(dict(id=rid, files=files, bytes=size, fs=out_fs, channels=names, channels_left_out=[n for n in in_result if n not in names], resolution_uv=resolution, start_local=e.start_local, seconds=sig.shape[1] / out_fs, result=res.name,
+        rows += label_rows(rid, start, lab)
+        drop = (json.loads(report_file.read_text(encoding="utf-8")) if report_file.exists() else {}).get("dropped")
+        done.append(dict(id=rid, files=files, bytes=size, fs=out_fs, channels=names, channels_left_out=[n for n in in_result if n not in names],
+                         channels_dropped=dict(drop) if drop else None, resolution_uv=resolution, start_local=e.start_local, seconds=sig.shape[1] / out_fs, result=res.name,
                          result_state=state, seizure_status=lab["seizure_status"], review_complete=lab["review_complete"], final_segments=len(lab["finals"]),
                          unfinished_segments=lab["unfinished"], parameters=fitted["config"], reference=fitted["config"]["processing"].get("reference", "preserve"),
                          reference_derivation=derivation))
-    with open(out_dir / "labels.csv", "w", encoding="utf-8-sig", newline="") as f:
-        w = csv.DictWriter(f, ["record", "source", "kind", "start_clock", "end_clock", "start_s", "end_s", "text", "score", "modality", "contacts"])
-        w.writeheader()
-        for r in sorted(rows, key=lambda r: (r["record"], r["start_s"] if r["start_s"] is not None else -1)):
-            w.writerow({k: ("" if v is None else v) for k, v in r.items()})
-    summary = dict(format="eegstudio_export_v1", file_format=fmt, created=datetime.now(timezone.utc).isoformat(timespec="seconds"), operator=operator, records=done,
+    write_labels_csv(out_dir / "labels.csv", rows)
+    summary = dict(format="eegstudio_export_v1", branch="eeg", stage="final", file_format=fmt, created=datetime.now(timezone.utc).isoformat(timespec="seconds"), operator=operator, records=done,
                    skipped=skipped, contents=dict(doctor=doctor, model=model, masks=masks, channels=[c for c in (channels or []) if c.strip()] or "all"),
                    note="seizure_status: 'seizure' = has final segments; 'none' = review complete without final segments; 'unknown' = not reviewed completely "
                         "(no label does NOT mean no seizure). Final segments come only from a person (or an explicitly enabled model auto decision, marked so).")

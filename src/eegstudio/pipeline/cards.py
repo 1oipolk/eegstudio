@@ -25,6 +25,7 @@ ORDERS: dict[str, tuple[str, ...]] = {
 }
 NOTCH_CHOICES = {"50 Hz": [50], "60 Hz": [60], "不陷波": []}
 CHOICE_LABELS = {"preserve": "保留系统参考", "average": "平均参考（健康通道）", "robust": "稳健平均参考（因果）", "bipolar": "双极（输出电极对）",
+                 "filtered": "原信号照常滤波", "interpolate": "用其余通道插值", "zero": "置零",
                  **{k: v[0] for k, v in mt.PRESETS.items()}}  # (how the page names the choices of a parameter)
 
 
@@ -77,15 +78,24 @@ CARDS: tuple[Card, ...] = (
         Param("quality.robust_z", "稳健 z 阈值", "float", 2, 12, 0.5, "", advanced=True, help="与其余通道比较时的离群阈值（偏离中位数的稳健标准差倍数）；越小越敏感"),
     ), "只产生掩码，不改信号；掩码是之后每一步的输入"),
     Card("repair", "② 坏道置零 / 插值", "S2", (("repair.enabled", "修复坏道"),), (
-        Param("repair.interpolate", "用相邻通道插值（否则置零）", "bool"),
+        Param("repair.interpolate", "用相邻通道插值（否则置零）", "bool",
+              help="开：坏道段用同一时刻其余好通道按 10-20 位置的距离平方倒数加权补出来；关：置零。同时坏的通道太多或好通道不够时也置零（见更多设置）。两种都带掩码"),
         Param("repair.dropped_channels", "不进入下一步的通道", "channels",
-              help="写通道名，用逗号或空格分开（如 C3, T3）；留空＝全部进入。这里的通道从 S3 起所有步骤、最终信号和导出里都没有了（S1、S2 里还看得到）；它们不进平均参考的平均、不作插值供体、不进 ASR。哪个通道有问题，在“检查”页和坏道清单里看；要保留一个通道的位置并补上它，用上面的插值而不是这里"),
+              help="点通道划掉；留空＝全部进入。划掉的通道从 S3 起不进平均参考的平均、不作插值供体、不进 ASR（有划掉的通道时不做 ASR）；"
+                   "但它们的行仍在每一步、最终信号和导出里（所有记录、所有人导出的通道都一样），整条带掩码“invalid / dropped”；双极里用到它的对也照常输出、带掩码。"
+                   "这一行装什么，由下面的“划掉的通道输出”决定。哪个通道有问题，在“检查”页和坏道清单里看"),
+        Param("repair.dropped_fill", "划掉的通道输出", "choice", choices=mt.DROPPED_FILL,
+              help="原信号照常滤波：它自己的信号照常走高通、陷波、低通、降采样（平均参考时减去其余好通道的平均）；"
+                   "用其余通道插值：整条记录用保留的电极按 10-20 位置的距离平方倒数加权补出来（看起来像正常信号，只有掩码说明它是合成的；保留的电极少于“至少需要的好通道数”时改为置零）；"
+                   "置零：整条为 0（双极里用到它的对就成了另一个电极的单极信号）"),
         Param("repair.interpolation_max_bad", "同时可插值的最多坏道数", "int", 1, 8, 1, "", advanced=True, help="同一时刻坏的通道超过这个数就不插值，改为置零（坏得太多时邻居也不可信）"),
         Param("repair.interpolation_min_good", "至少需要的好通道数", "int", 2, 19, 1, "", advanced=True, help="剩下的健康通道少于这个数就不插值，改为置零"),
-    ), "被掩码的通道在此步之后不再携带原始坏数据"),
+    ), "被掩码的通道在此步之后不再携带原始坏数据；划掉的通道仍在输出里，整条带掩码"),
     Card("hp_notch", "③ 高通 + 工频陷波", "S3", (("processing.highpass_enabled", "高通"), ("processing.notch_enabled", "工频陷波")), (
-        Param("processing.highpass_hz", "高通截止", "float", 0.05, 2.0, 0.05, "Hz"),
-        Param("processing.notch_hz", "工频陷波", "choice", choices=tuple(NOTCH_CHOICES)),
+        Param("processing.highpass_hz", "高通截止", "float", 0.05, 2.0, 0.05, "Hz",
+              help="因果 Butterworth 高通（阶数见更多设置）：去掉直流和慢漂移。高于 1 Hz 会削弱慢波和部分发作起始的慢成分；默认 0.5 Hz"),
+        Param("processing.notch_hz", "工频陷波", "choice", choices=tuple(NOTCH_CHOICES),
+              help="工频（中国 50 Hz）；默认连倍频一起陷（更多设置）。“不陷波”时工频污染留在信号里"),
         Param("processing.highpass_order", "高通阶数", "int", 1, 4, 1, "", advanced=True, help="高通滤波器的阶数；越高过渡越陡，起始瞬变越长"),
         Param("processing.notch_q", "陷波 Q 值", "float", 5, 100, 5, "", advanced=True, help="陷波的锐度；越大陷得越窄，对邻近频率的影响越小，但恢复越慢"),
         Param("processing.notch_harmonics", "同时陷波倍频", "bool", advanced=True, help="除了 50 Hz，也陷掉它的整数倍（100、150 Hz…，直到低通频率以下）"),
@@ -104,13 +114,18 @@ CARDS: tuple[Card, ...] = (
               help="默认按文献：双香蕉 18 对（epilepsy2bids）或 TCP 22 对（TUH、DINO-EEG，需要 A1/A2）；也可以自定义"),
         Param("processing.bipolar_pairs", "双极：自定义的对", "pairs", when=(("processing.reference", "bipolar"), ("processing.bipolar_preset", "custom")),
               help="写成 Fp1-F3，用逗号、空格或换行分开；前一个电极减后一个。缺电极的对会被丢弃并列出"),
-        Param("processing.robust_window_seconds", "稳健参考：判定窗口", "float", 2, 60, 1, "s", when=("processing.reference", "robust")),
-        Param("processing.robust_z", "稳健参考：z 阈值", "float", 2, 12, 0.5, "", when=("processing.reference", "robust")),
-        Param("processing.robust_iterations", "稳健参考：迭代次数", "int", 1, 6, 1, "", when=("processing.reference", "robust")),
+        Param("processing.robust_window_seconds", "稳健参考：判定窗口", "float", 2, 60, 1, "s", when=("processing.reference", "robust"),
+              help="每秒用过去这么长的数据判一次哪些通道不进平均（只用过去的数据）"),
+        Param("processing.robust_z", "稳健参考：z 阈值", "float", 2, 12, 0.5, "", when=("processing.reference", "robust"),
+              help="一个通道减去平均之后的标准差，比各通道的中位数高出这么多个稳健标准差，就不进平均；越小排除得越多"),
+        Param("processing.robust_iterations", "稳健参考：迭代次数", "int", 1, 6, 1, "", when=("processing.reference", "robust"),
+              help="排除离群通道、用剩下的重算平均、再判一次，重复这么多轮；剩下的好通道少于一半时一个也不排除"),
     ), "同一次发作在不同参考下看起来可以很不同；在检查页可随时切换导联"),
     Card("lp_decimate", "⑥ 低通 + 降采样", "S6", (("processing.lowpass_enabled", "低通"), ("processing.resample_enabled", "降采样")), (
-        Param("processing.output_hz", "输出采样率", "choice", choices=(125, 250, 500)),
-        Param("processing.lowpass_pass_hz", "低通通带边", "float", 20, 100, 1, "Hz"),
+        Param("processing.output_hz", "输出采样率", "choice", choices=(125, 250, 500),
+              help="低通之后整数倍抽取到这个采样率（要能整除原采样率）；低通的阻带边不能高于它的一半，否则高频会混叠进来"),
+        Param("processing.lowpass_pass_hz", "低通通带边", "float", 20, 100, 1, "Hz",
+              help="低于它的频率几乎不衰减（通带损失见更多设置），到阻带边之间逐渐压低；默认 40 Hz"),
         Param("processing.lowpass_stop_hz", "低通阻带边", "float", 40, 250, 5, "Hz", advanced=True, help="从这个频率起必须被压低（抗混叠）；离通带边越近滤波器越陡、越长"),
         Param("processing.pass_loss_db", "通带损失", "float", 0.1, 3, 0.1, "dB", advanced=True, help="通带边允许的最大衰减；越小通带越平，滤波器越长"),
         Param("processing.stop_attenuation_db", "阻带衰减", "float", 30, 120, 5, "dB", advanced=True, help="阻带内要压低多少；越大混叠越少，滤波器越长"),
@@ -293,8 +308,11 @@ def validate(cfg: dict, fs: float, samples: int | None = None, n_channels: int |
         gone = [n for n in dropped if n.upper() not in have]
         if gone:
             out.append(Issue("warning", "repair", f"“不进入下一步的通道”里的 {'、'.join(gone)} 不在这条记录里（忽略）"))
-        if len([n for n in names if n.upper() not in {d.upper() for d in dropped}]) < 2:
+        left = [n for n in names if n.upper() not in {d.upper() for d in dropped}]
+        if len(left) < 2:
             out.append(Issue("error", "repair", "不进入下一步的通道太多：至少要留 2 个通道"))
+        elif r.get("dropped_fill", "filtered") == "interpolate" and len(left) < int(r["interpolation_min_good"]):
+            out.append(Issue("warning", "repair", f"划掉的通道选了“用其余通道插值”，但只留下 {len(left)} 个电极（少于至少需要的 {r['interpolation_min_good']} 个）：它们会被置零"))
     if r["interpolate"] and r["interpolation_min_good"] > (n_channels or 99) - 1:
         out.append(Issue("error", "repair", "至少需要的好通道数超过了通道总数"))
     if samples is not None and r["asr"] and r["asr_calibration_seconds"] * fs >= samples:

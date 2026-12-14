@@ -210,6 +210,27 @@ def main(argv):
         ui.shot("r05_preview_lp")
         return f"{time.time() - t:.1f} s; a 10 s window {w.shape}"
 
+    @T("the HFO band with its switch off (view only, 2026-12-10): chips ③HFO / ④HFO there, a 10 s window of each on demand (time)")
+    def _():
+        ui.item("pages").setProperty("currentIndex", 1)
+        u.pump(app, 100)
+        ui.click("step_s_filter")
+        assert not sp.session.cfg["hfo"]["enabled"]
+        ui.click("previewButton")
+        sp_idle(600)
+        keys = [s["key"] for s in backend.steps]
+        assert "S4" in keys and "S6" in keys, keys
+        s4, s6 = backend.vm.sources["S4"], backend.vm.sources["S6"]
+        assert "仅查看" in s4.label and "仅查看" in s6.label, (s4.label, s6.label)
+        t = time.time()
+        w4 = s4.window(600.0, 610.0)
+        t4 = time.time() - t
+        t = time.time()
+        w6 = s6.window(600.0, 610.0)
+        t6 = time.time() - t
+        assert np.isfinite(w4).any() and np.isfinite(w6).any()
+        return f"chips {keys}; S4 {w4.shape} in {t4:.2f} s; S6 {w6.shape} in {t6:.2f} s"
+
     if "--hfo" in argv:
         @T("③ with the HFO band on: ③'s HFO band (before the reference) and ④'s preview, a 10 s window of each on demand (time)")
         def _():

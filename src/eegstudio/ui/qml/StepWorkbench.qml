@@ -84,7 +84,7 @@ Column {
                 text: (modelData.level === "error" ? "错误：" : modelData.level === "warning" ? "注意：" : "说明：") + modelData.text } } }
 
     Column { width: parent.width; spacing: 2; opacity: wb.card && wb.card.hasSwitch && !wb.card.enabled ? 0.45 : 1.0
-        Repeater { model: wb.card ? wb.card.key : []; ParamRow { p: modelData; be: wb.be; compact: wb.compact; enabled: !wb.be.running } } }
+        Repeater { model: wb.card ? wb.card.key : []; ParamRow { p: modelData; be: wb.be; showHelp: true; compact: wb.compact; enabled: !wb.be.running } } }
     // ---------------------------------------------------------------- rarely needed: the other parameters of the step
     CB { objectName: "moreSettings"; text: wb.showMore ? "▾ 更多设置" : "▸ 更多设置"; onClicked: wb.showMore = !wb.showMore }
     Column { width: parent.width; spacing: 4; visible: wb.showMore

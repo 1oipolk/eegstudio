@@ -7,6 +7,7 @@ of their own (below), made in the background.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ from pathlib import Path
 from ..viewer_core.envelope import StreamingEnvelope
 from ..viewer_core.source import save_stage
 from . import config as sc
-from .chain import blocks, stage_rows
+from .chain import HFO_KEYS, blocks, stage_rows
 
 STAGE_OF = {"s_filter": "S6"}  # the step's main stage
 HFO_STAGE_OF = {"s_filter": "H6"}  # ... and its HFO stage (when the HFO band is on)
@@ -115,6 +116,11 @@ def preview_sig(group, rid: str, p=None, removed=None, intervals=None, key: str 
     pj = p.to_json()
     if key in BEFORE_REFERENCE:
         pj.pop("montage", None)
+    if key in HFO_KEYS:  # (the HFO band looks the same whether the run stores it or it is only viewed: the switch is not part of what it is made of)
+        pj["hfo_enabled"] = True
+    else:  # (the main band does not depend on the HFO band's settings)
+        for k in [k for k in pj if k.startswith("hfo_")]:
+            pj.pop(k)
     blob = json.dumps([pj, sorted(removed), ses.record_identity(), mk.intervals_signature(iv), key, PREVIEW_BLOCK, PREVIEW_VERSION], sort_keys=True)
     return hashlib.sha1(blob.encode()).hexdigest()[:16]
 
@@ -140,6 +146,8 @@ def make_preview(group, rid: str, sig: str, cancelled=lambda: False, key: str = 
     s = group.sessions[rid]
     rec = s.record
     p = sc.to_params(group.cfg)
+    if key in HFO_KEYS and not p.hfo_enabled:  # (an HFO band that is only viewed: made all the same)
+        p = dataclasses.replace(p, hfo_enabled=True)
     removed = group.removed_in(rid)
     rows = stage_rows(rec, p, removed, key)
     env = StreamingEnvelope(len(rows), block=PREVIEW_BLOCK)

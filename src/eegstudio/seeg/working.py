@@ -2,7 +2,8 @@
 
     S0 原始 · S1 ① 相关性（原始） · S2 ② 坏段处理后 · S3 ③ 主频带（参考前） · S4 ③ HFO（参考前） · S5 ④ 主频带（参考后） · S6 ④ HFO（参考后）
 
-S0 and S1 are the raw signal (S1 shares its pyramid; what differs is what is looked at: the contacts struck out or ticked, the stimulation windows, the assessed
+The HFO stages (S4, S6) are always there: with the HFO switch of step ③ off they are made for the viewer only, from the card's HFO settings (labelled "view only":
+a run neither makes nor stores them). S0 and S1 are the raw signal (S1 shares its pyramid; what differs is what is looked at: the contacts struck out or ticked, the stimulation windows, the assessed
 stretches); S2 is the raw signal unless the handling of the stretches changes it (zero / neighbours: then computed on demand); S3 and S4 (S4 only with the HFO band
 on) are computed on demand for a window, or drawn from the stored stages after "run up to this step" (``seeg/stages.py``; before that, with a whole-record
 envelope made in the background); S5 and S6 are the stored result when it is
@@ -13,6 +14,7 @@ suspect), the stimulation windows, every stretch the assessment found; the perso
 from __future__ import annotations
 
 import copy
+import dataclasses
 from pathlib import Path
 
 import numpy as np
@@ -36,6 +38,7 @@ LABELS = {"S0": "原始（单极）", "S1": "① 相关性（原始，剔除的�
 SHORT = {"S0": "原始", "S1": "①相关", "S2": "②坏段", "S3": "③主频带", "S4": "③HFO", "S5": "④参考", "S6": "④HFO"}
 CHAIN_KEY = {"S2": "S4", "S3": "S6", "S4": "H6", "S5": "S7", "S6": "H7"}  # viewer stage -> the chain's own key (``chain.window`` / ``chain.blocks``)
 MAIN_KEY, HFO_KEY = "S5", "S6"  # the stored result's two bands (the aligned view, the release of mapped files)
+VIEW_ONLY = "（仅查看，不存盘）"  # (the HFO stages while the switch of step 3 is off: made for the viewer only)
 
 
 def _copy(src, key: str):
@@ -68,6 +71,10 @@ def record_sources(group, rid: str, cache: Path | None, raw=None) -> dict:
     s = group.sessions[rid]
     rec = s.record
     p = sc.to_params(group.cfg)
+    # the HFO band is always there to be LOOKED at (2026-12-10): with the switch of step 3 off it is made from the card's HFO settings on demand, only for the viewer
+    # (not stored by a run, not exported: "view only"); the switch decides whether the run makes and stores it
+    pv = p if p.hfo_enabled else dataclasses.replace(p, hfo_enabled=True)
+    view_only = "" if p.hfo_enabled else VIEW_ONLY
     removed = group.removed_in(rid)
     kept = [c for c in rec.contacts if c not in set(removed)]
     iv = s.intervals()
@@ -76,17 +83,17 @@ def record_sources(group, rid: str, cache: Path | None, raw=None) -> dict:
     out["S2"] = (ComputedSource("S2", LABELS["S2"], kept, rec.fs, rec.duration, lambda a, b: window(rec, p, removed, iv, "S4", a, b, warmup=0.0), reference=SEEG,
                                 left_out=removed, baseline=s0.baseline()[[rec.names.index(c) for c in kept]])
                  if changes_raw(p.stim_handling) or changes_raw(p.bad_handling) else _copy(s0, "S2"))
-    for key, fs in (("S3", p.out_fs), ("S4", p.hfo_out_fs)):  # step ③: the main band and (when on) the HFO band, before the reference
+    for key, fs in (("S3", p.out_fs), ("S4", pv.hfo_out_fs)):  # step ③: the main band and the HFO band, before the reference
         ck = CHAIN_KEY[key]
-        if ck == "H6" and not p.hfo_enabled:
-            continue
+        q = pv if ck == "H6" else p
         f = stage_file(group, rid, "s_filter", ck)
-        args = (key, LABELS[key], kept, fs, rec.duration, (lambda a, b, ck=ck: window(rec, p, removed, iv, ck, a, b)))
+        label = LABELS[key] + (view_only if ck == "H6" else "")
+        args = (key, label, kept, fs, rec.duration, (lambda a, b, ck=ck, q=q: window(rec, q, removed, iv, ck, a, b)))
         if f is not None:
             out[key] = ComputedStagedSource(*args, reference=SEEG, left_out=removed, stage_file=f)
             continue
         out[key] = ComputedSource(*args, reference=SEEG, left_out=removed)
-        _attach_preview(out[key], group, rid, p, removed, iv, ck)  # (no stored stage: the whole-record envelope made in the background stands in)
+        _attach_preview(out[key], group, rid, q, removed, iv, ck)  # (no stored stage: the whole-record envelope made in the background stands in)
     ref = BIPOLAR if p.montage.kind == "bipolar" else SEEG
     if s.result_state() == "fresh":
         info = s.result_info()
@@ -97,15 +104,19 @@ def record_sources(group, rid: str, cache: Path | None, raw=None) -> dict:
         if info.get("hfo") and (d / "hfo.npy").exists():
             out["S6"] = ArraySource("S6", LABELS["S6"], info["rows"], info["hfo"]["out_fs"], np.load(d / "hfo.npy", mmap_mode="r"), first_block=16,
                                     cache=d / "pyramid_hfo.npz", reference=ref, left_out=left)
+        else:  # (a result without the HFO band: the band computed on demand for the viewer, from the same chain and reference)
+            out["S6"] = ComputedSource("S6", LABELS["S6"] + VIEW_ONLY, info["rows"], pv.hfo_out_fs, rec.duration, (lambda a, b: window(rec, pv, removed, iv, "H7", a, b)),
+                                       reference=ref, left_out=left)
+            _attach_preview(out["S6"], group, rid, pv, removed, iv, "H7")
     else:
         rows = stage_rows(rec, p, removed, "S7")
-        for key, fs in (("S5", p.out_fs), ("S6", p.hfo_out_fs)):
+        for key, fs in (("S5", p.out_fs), ("S6", pv.hfo_out_fs)):
             ck = CHAIN_KEY[key]
-            if ck == "H7" and not p.hfo_enabled:
-                continue
-            out[key] = ComputedSource(key, LABELS[key] + "（预览）", rows, fs, rec.duration, (lambda a, b, ck=ck: window(rec, p, removed, iv, ck, a, b)), reference=ref,
+            q = pv if ck == "H7" else p
+            out[key] = ComputedSource(key, LABELS[key] + "（预览）" + (view_only if ck == "H7" else ""), rows, fs, rec.duration,
+                                      (lambda a, b, ck=ck, q=q: window(rec, q, removed, iv, ck, a, b)), reference=ref,
                                       left_out=set(rec.names) - set(rows) if ref != BIPOLAR else set())
-            _attach_preview(out[key], group, rid, p, removed, iv, ck)
+            _attach_preview(out[key], group, rid, q, removed, iv, ck)
     return out
 
 

@@ -16,10 +16,12 @@ POSITIONS = dict(Fp1=(-.31,.95),Fp2=(.31,.95),F7=(-.81,.59),F8=(.81,.59),
 POSITIONS.update(T7=POSITIONS['T3'],T8=POSITIONS['T4'],P7=POSITIONS['T5'],P8=POSITIONS['T6'])
 
 
-def spatial_weights(names,bad,config):
+def spatial_weights(names,bad,config,not_donors=None):
+    # not_donors: channels that are no donor but no target either (they do not count against interpolation_max_bad: the dropped electrodes)
     bad=np.asarray(bad,dtype=bool)
     targets=np.flatnonzero(bad)
-    donors=[i for i,n in enumerate(names) if not bad[i] and n in POSITIONS]
+    skip=bad if not_donors is None else bad|np.asarray(not_donors,dtype=bool)
+    donors=[i for i,n in enumerate(names) if not skip[i] and n in POSITIONS]
     if not len(targets) or len(targets)>config['interpolation_max_bad'] or len(donors)<config['interpolation_min_good']:
         return None
     if any(names[i] not in POSITIONS for i in targets):return None

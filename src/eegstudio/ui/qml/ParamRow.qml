@@ -8,15 +8,17 @@ Item {
     property var p
     property var be: prep  // the step backend the edits go to
     property bool compact: false
-    property bool showHelp: false  // the folded-away parameters: the one-line explanation is written under the row (no need to hover)
+    property bool showHelp: false  // the explanation is written under the row in small text (no need to hover); the step page shows it for every parameter that has one
     readonly property string err: p.error
     readonly property bool isText: p.kind === "pairs"  // a list written as text (electrode pairs)
     // the channels of a record are buttons: a click leaves one out (red, struck through), another click puts it back
     readonly property real extraH: isText ? 44 : (p.kind === "channels" || p.kind === "candidates") && chipsLoader.item ? Math.max(0, chipsLoader.item.height - 26) : 0
     readonly property int base: compact ? 46 : 30
     readonly property real helpH: showHelp && p.help !== "" ? helpText.contentHeight + 2 : 0
+    // where the small text starts: under the editor (a check box is taller than the other editors: the text would run into it)
+    readonly property real helpY: Math.max(base + extraH - 2, p.kind === "bool" && chipsLoader.item ? chipsLoader.y + chipsLoader.item.height - 4 : 0)
     width: parent ? parent.width : 300
-    height: base + extraH + helpH + (err !== "" ? 16 : 0)
+    height: helpY + 2 + helpH + (err !== "" ? 16 : 0)
 
     component CB: Button { font.pixelSize: 12; implicitHeight: 26; implicitWidth: 26; topPadding: 2; bottomPadding: 2; leftPadding: 2; rightPadding: 2 }
 
@@ -66,6 +68,6 @@ Item {
                 background: Rectangle { color: "white"; border.color: row.err !== "" ? "#d0364a" : "#9fb0bf"; radius: 2 }
                 onEditingFinished: { var r = row, k = r.p.key; r.be.setParam(k, text); if (r && r.p) text = Number(r.p.value).toString() } }  // (the rows are rebuilt by the edit: this one may be gone)
             CB { text: "＋"; onClicked: row.be.setParam(row.p.key, row.p.value + row.p.step) } } }
-    Text { id: helpText; objectName: "paramHelp"; visible: row.helpH > 0; x: 0; y: row.base + row.extraH - 2; width: row.width; font.pixelSize: 10; color: "#6b7a89"; wrapMode: Text.WordWrap; text: row.p.help }
-    Text { visible: row.err !== ""; x: row.compact ? 0 : 210; y: row.base + row.extraH + row.helpH; width: row.width - (row.compact ? 0 : 210); font.pixelSize: 10; color: "#d0364a"; wrapMode: Text.WordWrap; text: row.err }
+    Text { id: helpText; objectName: "paramHelp"; visible: row.helpH > 0; x: 0; y: row.helpY; width: row.width; font.pixelSize: 10; color: "#6b7a89"; wrapMode: Text.WordWrap; text: row.p.help }
+    Text { visible: row.err !== ""; x: row.compact ? 0 : 210; y: row.helpY + 2 + row.helpH; width: row.width - (row.compact ? 0 : 210); font.pixelSize: 10; color: "#d0364a"; wrapMode: Text.WordWrap; text: row.err }
 }

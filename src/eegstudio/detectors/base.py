@@ -189,7 +189,9 @@ class ResultReader:
         self.samples = self.sig.shape[1]
         self.duration = self.samples / self.fs
         self.record = SimpleNamespace(names=self.names, samples=self.samples, fs=self.fs)
-        self.masks = integrity_masks(masks)
+        # (a dropped electrode's row, kept in the result since 2026-12-09 with a whole-record "dropped" mask, is read as NaN: what the model got before, when the row
+        # was missing. The raw branch (BranchReader) does not take this mask: it read the raw electrode before and still does)
+        self.masks = integrity_masks(masks) + [m for m in masks if "dropped" in str(m.get("reason", "")).split(";")]
         self._by_channel: dict[str, list[tuple[float, float]]] = {}
         for m in self.masks:
             self._by_channel.setdefault(m["channel"], []).append((m["start"], m["end"]))

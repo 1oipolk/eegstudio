@@ -220,7 +220,8 @@ class PrepBackend(QObject):
         sel = next((i for i, c in enumerate(cs) if c["name"] == self._selected), 0)
         frontier = next((i for i, c in enumerate(cs) if c["enabled"] and not c["confirmed"]), len(cs))
         reach = max(sel, frontier)
-        return [c["snapshot"] for i, c in enumerate(cs) if i > reach and c["enabled"] and c["snapshot"] not in self.cs.never_locked]
+        out = [c["snapshot"] for i, c in enumerate(cs) if i > reach and c["enabled"] and c["snapshot"] not in self.cs.never_locked]
+        return out + [k for s in out for k in getattr(self.cs, "companions", {}).get(s, ())]
 
     def external_change(self) -> None:
         """Something outside the page changed what the preview depends on (a stretch marked bad in the viewer): refresh the status and the preview."""

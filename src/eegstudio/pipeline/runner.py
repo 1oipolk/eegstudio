@@ -17,8 +17,9 @@ import numpy as np
 from .engine.channel_quality import ClipTracker, ResidualChannelHandler, classify_rows, common_mode_flags, estimate_clip_limits, final_quality, intervals, raw_detector, stuck_channels
 from .masks import QC_VERSION
 from .engine.quality import CausalQuality, initial_rows
+from .engine.repair import spatial_weights
 from .engine.signal import output_rate, split_design
-from .montage import kept_names, output_names, pairing_of, stage_names
+from .montage import dropped_masks, kept_names, output_names, pairing_of, stage_names
 from .steps import Asr, Block, HpNotch, LpDecimate, MaskTracker, Reference, Repair, Step
 
 SNAPSHOTS = {"S1": "原始（质量掩码为叠加层）", "S2": "坏道置零/插值", "S3": "高通 + 陷波", "S4": "去伪迹 (ASR)", "S5": "重参考",
@@ -155,7 +156,32 @@ class Pipeline:
         self.actions: list[dict] = []
         self.filter_resets: list[dict] = []
         n = len(names)
+        # the electrodes the person does not trust for the whole record (repair.dropped_channels): their rows go through the chain and stay in every snapshot and in the
+        # result (the same rows for every person), but nothing else leans on them: not in the mean of the reference, no interpolation donor, no ASR (noref, caution,
+        # Asr.blocked); their own masks do not make them "bad" (they would take a place of interpolation_max_bad from the channels that are repaired). What their rows
+        # carry: repair.dropped_fill (their own filtered signal, the others interpolated, or zero), applied from S3 on.
+        self.kept = kept_names(config, self.names)
+        self.dropped_idx = [i for i, nm in enumerate(self.names) if nm not in self.kept]
+        if self.dropped_idx:
+            masks = [m for m in masks if not m.get("channel") or m["channel"] in self.kept]
         self.tracker = MaskTracker(fs, names, masks, calibration)
+        for i in self.dropped_idx:
+            self.tracker.caution_counts[i] += 1
+            self.tracker.noref_counts[i] += 1
+        self.fill_mode = config["repair"].get("dropped_fill", "filtered") if self.dropped_idx else None
+        self.fill_used = self.fill_mode
+        self.fill = None  # (rows of the dropped electrodes: what they are made of, from S3 on)
+        if self.fill_mode in ("interpolate", "zero"):
+            self.fill = np.zeros((len(self.dropped_idx), n))
+            if self.fill_mode == "interpolate":
+                bad = np.zeros(n, bool)
+                bad[self.dropped_idx] = True
+                rep = dict(config["repair"], interpolation_max_bad=len(self.dropped_idx))
+                w = spatial_weights(self.names, bad, rep)
+                if w is None:  # (too few electrodes with a position left, or a dropped one without a position): zero
+                    self.fill_used = "zero"
+                else:
+                    self.fill = w[self.dropped_idx]
         self.repair = Repair(names, config["repair"], fs, self.actions)
         self.repair.enabled = bool(config["repair"].get("enabled", True))
         self.hp = HpNotch(pre, n)
@@ -167,19 +193,16 @@ class Pipeline:
                                p.get("robust_iterations", 3))
         self.lp = LpDecimate(post, n, factor, p["reference"])
         self.lp.enabled = len(post) > 0 or factor > 1
+        if self.asr is not None and self.dropped_idx:
+            self.asr.blocked = True
+        if self.dropped_idx:
+            self.repair.dropped = np.zeros(n, bool)
+            self.repair.dropped[self.dropped_idx] = True
         self.order = list(p.get("order", DEFAULT_ORDER))
         problems = order_problems(self.order, bool(self.asr))
         if problems:
             raise ValueError("; ".join(problems))
-        # the electrodes the person chose not to let go on after the repair step: the chain still has their rows (the steps are made for all the channels), but they are
-        # masked from the first sample on (never a donor, not in the mean of the reference, not in the ASR) and every snapshot from S3 on and the result leave them out
-        self.kept = kept_names(config, self.names)
-        self.keep_idx = np.array([i for i, n in enumerate(self.names) if n in self.kept], int)
-        for i, n in enumerate(self.names):
-            if n not in self.kept:
-                self.tracker.counts[i] += 1
-                self.tracker.last_bad[i] = True  # (no "change" at the start: nothing to reset)
-        self.pairing = pairing_of(config, self.names)  # bipolar: the S5 / S6 snapshots and the result are pairs of the electrodes that go on (montage.py)
+        self.pairing = pairing_of(config, self.names)  # bipolar: the S5 / S6 snapshots and the result are the preset's pairs (montage.py)
         if self.pairing is not None:
             if self.order != list(DEFAULT_ORDER):
                 raise ValueError("双极参考只能用默认的步骤顺序（参考在去伪迹之后）")
@@ -201,9 +224,17 @@ class Pipeline:
         """How many rows the snapshot ``key`` has: the electrodes, or the pairs of a bipolar run from S5 on."""
         return len(stage_names(self.cfg, self.names, key))
 
+    def _filled(self, x: np.ndarray) -> np.ndarray:
+        """The rows of the dropped electrodes as repair.dropped_fill makes them (a copy; the chain's own state is untouched)."""
+        if self.fill is None:
+            return x
+        y = x.copy()
+        y[self.dropped_idx] = self.fill @ x
+        return y
+
     def _tap(self, key: str, x: np.ndarray) -> None:
-        if key not in ("S1", "S2") and len(self.keep_idx) != len(self.names):  # (from S3 on: only the electrodes that go on)
-            x = x[self.keep_idx]
+        if key not in ("S1", "S2"):  # (from S3 on: the rows of the dropped electrodes as the table says)
+            x = self._filled(x)
         if self.pairing is not None and key in ("S5", "S6"):
             x = self.pairing.apply(x)
         if key in self.taps:
@@ -240,10 +271,10 @@ class Pipeline:
             if not stopped:
                 y = self.lp.process(b)
                 self._tap("S6", y)
-                out.append(y[self.keep_idx])
+                out.append(self._filled(y))
             if self.asr:
                 self.asr.observe(b, self.tracker)
-        return np.concatenate(out, axis=1) if out else np.empty((len(self.kept), 0))
+        return np.concatenate(out, axis=1) if out else np.empty((len(self.names), 0))
 
     def snapshot(self, key: str) -> np.ndarray:
         parts = self.taps[key]
@@ -254,9 +285,11 @@ class Pipeline:
         if self.asr:
             counts.update(self.asr.counts)
         robust = dict(zip(self.names, (self.reref.excluded_samples / self.fs).tolist())) if self.reref.mode == "robust" else None
+        dropped = None if not self.dropped_idx else dict(channels=[self.names[i] for i in self.dropped_idx], fill=self.fill_mode, fill_used=self.fill_used,
+                                                         asr_applied=False if self.asr is not None else None)
         derivation = None if self.pairing is None else dict(self.pairing.to_json(), kind="bipolar", made="after the residual check, from the electrode signal",
                                                             residual_check_on="electrodes", preset=self.cfg["processing"].get("bipolar_preset", "banana"))
-        return dict(methods=self.cfg, seconds={k: v / self.fs for k, v in counts.items()}, actions=self.actions, robust_reference_excluded_seconds=robust,
+        return dict(methods=self.cfg, seconds={k: v / self.fs for k, v in counts.items()}, actions=self.actions, robust_reference_excluded_seconds=robust, dropped=dropped,
                     reference_derivation=derivation,
                     asr_masks=self.asr.masks if self.asr else [], filter_resets=self.filter_resets,
                     filter_settling_seconds=self.settling_seconds, causal=self.causal, steps=self.describe(),
@@ -362,11 +395,13 @@ def run_record(read, samples: int, fs: float, names: list[str], config: dict, *,
     protected = []
     if protect_residual:
         protected = [dict(x, end=x["end"] + settling) for x in qc.masks]
-    stage = ResidualStage(pipe.kept, config, protected, max(p["warmup_seconds"], settling) if protect_residual else 0.0, out_fs=output_rate(p, fs))
+    whole = dropped_masks(config, names, samples / fs)
+    protected += whole  # (the residual check does not judge the rows of the dropped electrodes: they are masked as a whole)
+    stage = ResidualStage(pipe.names, config, protected, max(p["warmup_seconds"], settling) if protect_residual else 0.0, out_fs=output_rate(p, fs))
     factor = pipe.factor
     n_out = (samples + factor - 1) // factor
     # a bipolar run works on electrodes to the end and makes the pairs from the finished signal (montage.py): the result is then written below
-    final = np.empty((len(pipe.kept), n_out), np.float32) if pipe.pairing is not None or out is None else out
+    final = np.empty((len(pipe.names), n_out), np.float32) if pipe.pairing is not None or out is None else out
     pos = 0
     for a in range(0, samples, chunk):
         y = stage.process(pipe.process(read(a, min(samples, a + chunk))))
@@ -387,9 +422,9 @@ def run_record(read, samples: int, fs: float, names: list[str], config: dict, *,
     duration = samples / fs
     warmup = max(p["warmup_seconds"], settling)
     classify_rows(stage.rows)  # as the legacy Stage 3 did before summarising: the warm-up rows have no severity yet
-    masks, flags = final_quality(pipe.kept, [], duration, qc.masks, stage.rows, dict(report, actions=report["actions"] + stage.handler.actions), warmup, qc.flags)
+    masks, flags = final_quality(pipe.names, [], duration, qc.masks + whole, stage.rows, dict(report, actions=report["actions"] + stage.handler.actions), warmup, qc.flags)
     fitted = Fitted(list(names), fs, copy.deepcopy(config), qc.masks, qc.calibration, pipe.asr.fitted_state() if pipe.asr else None, QC_VERSION,
-                    list(pipe.pairing.names) if pipe.pairing is not None else (list(pipe.kept) if len(pipe.kept) != len(names) else None), qc.flags)
+                    list(pipe.pairing.names) if pipe.pairing is not None else None, qc.flags)
     report["quality_clip"] = qc.clip
     res = RunResult(final, fitted, report, masks, flags, stage.rows)
     res.taps = {k: pipe.snapshot(k) for k in taps}  # type: ignore[attr-defined]

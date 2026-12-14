@@ -77,8 +77,16 @@ def _stim_annotations(record: SeegRecord) -> list[tuple[float, float | None, str
 
 
 def export_records(entries: list[tuple[SeegRecord, SeegSession]], out_dir: str | Path, fmt: str = "edf", *, signals=("main", "hfo"), doctor: bool = True, masks: bool = True,
-                   stim: bool = True, operator: str = "", progress=None, cancelled=None, make_store=None, channels: list[str] | None = None) -> dict:
-    """``entries``: (record, session). Records without a result are skipped with the reason. ``channels``: only these rows (names as in the result; any case)."""
+                   stim: bool = True, operator: str = "", progress=None, cancelled=None, make_store=None, channels: list[str] | None = None, stage: str = "final") -> dict:
+    """``entries``: (record, session). Records without a result are skipped with the reason. ``channels``: only these rows (names as in the result; any case).
+    ``stage``: ``final`` (the stored result) or ``raw`` (every extracted row as recorded, no result needed: ``export_raw.export_raw_seeg``; ``signals`` and ``masks`` do
+    not apply)."""
+    if stage == "raw":
+        from ..export_raw import export_raw_seeg
+        return export_raw_seeg(entries, out_dir, fmt, doctor=doctor, stim=stim, operator=operator, progress=progress, cancelled=cancelled, make_store=make_store,
+                               channels=channels)
+    if stage != "final":
+        raise ValueError("stage must be 'final' or 'raw'")
     if fmt not in FORMATS:
         raise ValueError(f"format must be one of {FORMATS}")
     bad = [s for s in signals if s not in SETS]
@@ -154,23 +162,8 @@ def export_records(entries: list[tuple[SeegRecord, SeegSession]], out_dir: str |
             files.append(f"{rec.id}.npz")
             sizes["npz"] = (out_dir / f"{rec.id}.npz").stat().st_size
         if stim:
-            with open(out_dir / f"{rec.id}_stim.tsv", "w", encoding="utf-8", newline="") as f:
-                w = csv.writer(f, delimiter="\t")
-                w.writerow(["start_s", "end_s", "contact_a", "contact_b", "mA", "text"])
-                for s in rec.stim_events:
-                    w.writerow(["" if s["start"] is None else f"{s['start']:.3f}", "" if s["end"] is None else f"{s['end']:.3f}", s["contacts"][0], s["contacts"][1], s["ma"], s["text"]])
-            files.append(f"{rec.id}_stim.tsv")
-        for f in lab["finals"]:
-            rows.append(dict(record=rec.id, modality=norm_modality(f.get("modality")) if f.get("modality") else "seeg", source="final" if f["source"] == "human" else "final_model_auto", kind=f["kind"], start_clock=_clock(start, f["start"]),
-                             end_clock=_clock(start, f["end"]), start_s=f["start"], end_s=f["end"], contacts=" ".join(f.get("contacts") or []), text=f["note"], score=""))
-        for dm in lab.get("doctor", []):
-            rows.append(dict(record=rec.id, modality="seeg", source="doctor", kind=dm["role"], start_clock=_clock(start, dm["time"]), end_clock="", start_s=dm["time"], end_s="",
-                             contacts="", text=dm["text"], score=""))
-        if stim:
-            for s in rec.stim_events:
-                t = s["start"] if s["start"] is not None else s["end"]
-                rows.append(dict(record=rec.id, modality="seeg", source="stim", kind="span" if s["start"] is not None and s["end"] is not None else "mark", start_clock=_clock(start, t),
-                                 end_clock=_clock(start, s["end"]), start_s=t, end_s=s["end"], contacts=" ".join(s["contacts"]), text=s["text"], score=""))
+            files.append(write_stim_tsv(out_dir, rec))
+        rows += label_rows(rec, start, lab, stim)
         gains = sorted({c.get("uv_per_count") for c in rec.channels if c["kind"] == "seeg" and c["name"] in info["kept"]})
         done.append(dict(id=rec.id, modality="seeg", files=files, bytes=sizes, sets={k: dict(fs=v[1], samples=int(v[0].shape[1])) for k, v in sets.items()}, channels=out_names,
                          contacts_removed=info["left_out"], rows_without=info["dropped"], reference=info["montage"], uv_per_count=gains, gain_rule=rec.meta.get("gain_rule"),
@@ -179,7 +172,7 @@ def export_records(entries: list[tuple[SeegRecord, SeegSession]], out_dir: str |
                          causal=dict(main=info["main"]["causal"], hfo=None if not info.get("hfo") else info["hfo"]["causal"], overall=info.get("causal_overall")), causality=info.get("causality"),
                          preset=info.get("preset", ""), handling=hd))
     _write_labels(out_dir / "labels.csv", rows)
-    summary = dict(format="eegstudio_export_v1", branch="seeg", file_format=fmt, created=datetime.now(timezone.utc).isoformat(timespec="seconds"), operator=operator, records=done,
+    summary = dict(format="eegstudio_export_v1", branch="seeg", stage="final", file_format=fmt, created=datetime.now(timezone.utc).isoformat(timespec="seconds"), operator=operator, records=done,
                    skipped=skipped, contents=dict(signals=list(signals), doctor=doctor, masks=masks, stim=stim, channels=[c for c in (channels or []) if c.strip()] or "all"),
                    note="seizure_status: 'seizure' = has final segments; 'none' = review complete without final segments; 'unknown' = not reviewed completely "
                         "(no label does NOT mean no seizure). The HFO set is retrospective by the delay of its linear-phase filter (causal=false).")
@@ -187,6 +180,34 @@ def export_records(entries: list[tuple[SeegRecord, SeegSession]], out_dir: str |
     if progress:
         progress(1.0, "完成")
     return summary
+
+
+def write_stim_tsv(out_dir: Path, rec: SeegRecord) -> str:
+    """``<id>_stim.tsv``: the record's stimulation marks. Returns the file's name."""
+    name = f"{rec.id}_stim.tsv"
+    with open(Path(out_dir) / name, "w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f, delimiter="\t")
+        w.writerow(["start_s", "end_s", "contact_a", "contact_b", "mA", "text"])
+        for s in rec.stim_events:
+            w.writerow(["" if s["start"] is None else f"{s['start']:.3f}", "" if s["end"] is None else f"{s['end']:.3f}", s["contacts"][0], s["contacts"][1], s["ma"], s["text"]])
+    return name
+
+
+def label_rows(rec: SeegRecord, start, lab: dict, stim: bool) -> list[dict]:
+    """The rows of ``labels.csv`` for one record: final events, the doctor's marks, the stimulations (``stim``)."""
+    rows = []
+    for f in lab["finals"]:
+        rows.append(dict(record=rec.id, modality=norm_modality(f.get("modality")) if f.get("modality") else "seeg", source="final" if f["source"] == "human" else "final_model_auto", kind=f["kind"], start_clock=_clock(start, f["start"]),
+                         end_clock=_clock(start, f["end"]), start_s=f["start"], end_s=f["end"], contacts=" ".join(f.get("contacts") or []), text=f["note"], score=""))
+    for dm in lab.get("doctor", []):
+        rows.append(dict(record=rec.id, modality="seeg", source="doctor", kind=dm["role"], start_clock=_clock(start, dm["time"]), end_clock="", start_s=dm["time"], end_s="",
+                         contacts="", text=dm["text"], score=""))
+    if stim:
+        for s in rec.stim_events:
+            t = s["start"] if s["start"] is not None else s["end"]
+            rows.append(dict(record=rec.id, modality="seeg", source="stim", kind="span" if s["start"] is not None and s["end"] is not None else "mark", start_clock=_clock(start, t),
+                             end_clock=_clock(start, s["end"]), start_s=t, end_s=s["end"], contacts=" ".join(s["contacts"]), text=s["text"], score=""))
+    return rows
 
 
 HANDLED_TEXT = {"exclude": "kept, out of reference", "zero": "zero, out of reference", "neighbours": "interpolated, out of reference", "hold": "hold", "linear": "linear"}

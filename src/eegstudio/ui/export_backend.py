@@ -1,4 +1,5 @@
-"""Qt side of the export page (④): the records with their state, the format (EDF+ / NPZ) and what goes with the signal, the export on a worker thread."""
+"""Qt side of the export page (④): the records with their state, the stage (the final result, or the raw signal as imported), the format (EDF+ / NPZ) and what goes
+with the signal, the export on a worker thread."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -43,8 +44,10 @@ class ExportBackend(QObject):
         self.operator = operator
         self._folder = str(Path(project.work_root) / "export")
         self._format, self._doctor, self._model, self._masks = "edf", True, True, True
+        self._stage = "final"  # final: the processed result; raw: the signal as the import extracted it (no result needed)
         self._channels: list[str] = []  # the rows to write (empty: all of them)
         self._row_names: dict[str, list[str]] = {}  # record id -> the rows of its stored result (read when the page is refreshed, never in a getter)
+        self._raw_names: dict[str, list[str]] = {}  # record id -> the rows of the record itself (those with a gain: what a raw export writes)
         self._rows: list[dict] = []
         self._picked: set[str] = set()
         self._busy, self._progress, self._label, self._message = False, 0.0, "", ""
@@ -76,21 +79,26 @@ class ExportBackend(QObject):
                 session = self.project.open_session(e.id, rec)
                 state = session.state()
                 self._row_names[e.id] = self._result_rows(session) if session.has_result() else []
+                self._raw_names[e.id] = [c["name"] for c in rec.channels if c.get("uv_per_count")]
                 store = self.make_store(rec, self.project.work_dir(e.id) / "labels")
                 finals = store.finals()
                 rows.append(dict(id=e.id, clock=e.start_local[5:16].replace("T", " "), hours=round(e.hours, 1), state=state, stateText=STATE_TEXT.get(state, state),
-                                 canExport=session.has_result(), finals=len(finals), status=store.seizure_status(), statusText=STATUS_TEXT.get(store.seizure_status(), ""),
-                                 unfinished=len(store.unfinished()), picked=(e.id in self._picked) if self._picked else session.has_result()))
+                                 hasResult=session.has_result(), finals=len(finals), status=store.seizure_status(), statusText=STATUS_TEXT.get(store.seizure_status(), ""),
+                                 unfinished=len(store.unfinished())))
         except Exception as ex:  # never raise from a slot
             self._message = f"读取记录失败：{type(ex).__name__}: {ex}"
         self._rows = rows
         if not self._picked:
-            self._picked = {r["id"] for r in rows if r["canExport"]}
+            self._picked = {r["id"] for r in rows if self._can(r)}
         self.changed.emit()
+
+    def _can(self, row: dict) -> bool:
+        """A record can be exported at this stage: the final stage needs a result, the raw stage only the record."""
+        return self._stage == "raw" or row["hasResult"]
 
     @pyqtProperty("QVariantList", notify=changed)
     def rows(self):
-        return [dict(r, picked=r["id"] in self._picked) for r in self._rows]
+        return [dict(r, canExport=self._can(r), picked=r["id"] in self._picked and self._can(r)) for r in self._rows]
 
     @pyqtSlot(str, bool)
     def setPicked(self, rid, on):
@@ -99,7 +107,7 @@ class ExportBackend(QObject):
 
     @pyqtSlot(bool)
     def pickAll(self, on):
-        self._picked = {r["id"] for r in self._rows if r["canExport"]} if on else set()
+        self._picked = {r["id"] for r in self._rows if self._can(r)} if on else set()
         self.changed.emit()
 
     # ------------------------------------------------------------------ options
@@ -115,6 +123,19 @@ class ExportBackend(QObject):
     @pyqtSlot(str)
     def setFolderUrl(self, url):
         self.setFolder(QUrl(url).toLocalFile() or url)
+
+    @pyqtProperty(str, notify=changed)
+    def stage(self):
+        return self._stage
+
+    @pyqtSlot(str)
+    def setStage(self, stage):
+        """final | raw. The rows differ between the two (the result's rows, or the record's own), so the channel choice starts again from "all"."""
+        if stage in ("final", "raw") and stage != self._stage:
+            self._stage = stage
+            self._channels = []
+            self._picked = {r["id"] for r in self._rows if self._can(r)}  # (as on opening the page: every record that can go at this stage)
+            self.changed.emit()
 
     @pyqtProperty(str, notify=changed)
     def format(self):
@@ -139,9 +160,10 @@ class ExportBackend(QObject):
     def _options(self) -> list[str]:
         """The rows the picked records have (the first one's order, then the others')."""
         out: list[str] = []
+        names = self._raw_names if self._stage == "raw" else self._row_names
         for r in self._rows:
-            if r["id"] in self._picked and r["canExport"]:
-                out += [n for n in self._row_names.get(r["id"], []) if n not in out]
+            if r["id"] in self._picked and self._can(r):
+                out += [n for n in names.get(r["id"], []) if n not in out]
         return out
 
     @pyqtProperty("QVariantList", notify=changed)
@@ -211,9 +233,9 @@ class ExportBackend(QObject):
     def run(self):
         if self._busy:
             return
-        ids = [r["id"] for r in self._rows if r["id"] in self._picked and r["canExport"]]
+        ids = [r["id"] for r in self._rows if r["id"] in self._picked and self._can(r)]
         if not ids:
-            self._message = "没有选中可导出的记录（只有处理过的记录能导出）"
+            self._message = "没有选中可导出的记录" + ("" if self._stage == "raw" else "（最终结果只有处理过的记录才有；原始信号可以选“格式转换后”）")
             self.changed.emit()
             return
         if not self._folder:
@@ -221,12 +243,13 @@ class ExportBackend(QObject):
             self.changed.emit()
             return
         project, folder, fmt, opts, op, ms = self.project, self._folder, self._format, (self._doctor, self._model, self._masks), self.operator, self.make_store
-        chans = list(self._channels)
+        chans, stage = list(self._channels), self._stage
         self._busy, self._progress, self._label, self._message = True, 0.0, "开始导出", ""
         self._flag["cancel"] = False
         self.changed.emit()
         self._pool.start(_Job(lambda progress, cancelled: export_records(project, ids, folder, fmt, doctor=opts[0], model=opts[1], masks=opts[2], operator=op,
-                                                                         progress=progress, cancelled=cancelled, make_store=ms, channels=chans), self._sig, self._flag))
+                                                                         progress=progress, cancelled=cancelled, make_store=ms, channels=chans, stage=stage),
+                             self._sig, self._flag))
 
     @pyqtSlot()
     def cancel(self):
@@ -240,9 +263,10 @@ class ExportBackend(QObject):
         self._busy = False
         n = len(summary["records"])
         mb = sum(r["bytes"] for r in summary["records"]) / 2 ** 20
-        stale = [r["id"] for r in summary["records"] if r["result_state"] != "fresh"]
+        stale = [r["id"] for r in summary["records"] if r.get("result_state", "fresh") != "fresh"]
+        raw = summary.get("stage") == "raw"
         unknown = sum(1 for r in summary["records"] if r["seizure_status"] == "unknown")
-        self._message = (f"已导出 {n} 个记录（{'EDF+' if self._format == 'edf' else 'NPZ'}，{mb:.0f} MB）到 {self._folder}，另有 labels.csv 和 export.json"
+        self._message = (f"已导出 {n} 个记录（{'格式转换后的原始信号，' if raw else ''}{'EDF+' if summary['file_format'] == 'edf' else 'NPZ'}，{mb:.0f} MB）到 {self._folder}，另有 labels.csv 和 export.json"
                          + (f"；只写了 {len(self._channels)} 个选定的通道" if self._channels else "")
                          + (f"；{len(summary['skipped'])} 个记录没导出：{summary['skipped'][0]['reason']}" if summary["skipped"] else "")
                          + (f"；{len(stale)} 个记录的结果已过期（按旧参数）" if stale else "") + (f"；{unknown} 个记录还没审阅完（状态“未知”）" if unknown else ""))

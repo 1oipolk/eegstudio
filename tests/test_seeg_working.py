@@ -116,7 +116,8 @@ def test_with_the_hfo_band_on_step_three_stores_it_too_and_both_final_bands_have
     seg = s6.parts[0][1] if hasattr(s6, "parts") else s6
     assert getattr(seg, "preview", {}).get("key") == "H7"
     g.set_part("hfo.enabled", False)
-    assert g.stage_state("s_filter") in ("ran", "stale") and "S4" not in build_working_state(g)["vm"].sources  # (off: no HFO stage)
+    off = build_working_state(g)["vm"].sources
+    assert g.stage_state("s_filter") in ("ran", "stale") and "仅查看" in off["S4"].label and "仅查看" in off["S6"].label  # (off: the HFO band only viewed)
     g.set_part("hfo.enabled", True)
     g.run()
     vm = build_working_state(g)["vm"]
@@ -128,7 +129,7 @@ def test_the_working_state_has_a_stage_per_step_and_the_masks_of_the_steps(work)
     g.ensure_working()
     st = build_working_state(g)
     vm = st["vm"]
-    assert list(vm.sources) == ["S0", "S1", "S2", "S3", "S5"] and st["records"] == ["P1", "P2"]  # (S4 / S6: the HFO band, only when it is on and with a current result)
+    assert list(vm.sources) == ["S0", "S1", "S2", "S3", "S4", "S5", "S6"] and st["records"] == ["P1", "P2"]  # (S4 / S6: the HFO band, always there to look at)
     reasons = {(m["channel"], m["reason"]) for m in vm.masks_raw}
     assert not any(r in ("removed", "proposed") for _, r in reasons)  # (a suggestion is not ticked: nothing struck out)
     g.toggle_candidate("A'3")
@@ -229,3 +230,42 @@ def test_step_threes_stages_have_a_whole_record_envelope_before_run_up_to_this_s
     part = next(p for seg, p in build_working_state(g)["vm"].sources["S3"].parts if seg.id == "P1")
     assert part.pyr is not None and not getattr(part, "preview", None)  # (the stored stage of the run; nothing to make in the background)
     assert load_preview(preview_file(g, "P1", sig_s6, "S6")) is not None and stage_file(g, "P1", "s_filter", "S6") is not None
+
+
+
+def test_the_hfo_band_can_be_looked_at_with_its_switch_off_and_is_not_stored(work):  # noqa: F811
+    """2026-12-10: the HFO stages (S4 before the reference, S6 after it) are always in the viewer. With the switch of step 3 off they are made from the card's HFO
+    settings for the viewer only ("view only"): the same samples as with the switch on, their whole-record envelope made the same way and shared; a run neither
+    makes nor stores them, the export has no HFO file."""
+    from eegstudio.seeg.stages import load_preview, make_preview, preview_file, preview_sig
+    g = SeegGroupSession(work, work / "records_seeg", "p1", "tester", jobs=1)
+    g.ensure_working()
+    assert g.cfg["hfo"]["enabled"] is False
+    vm = build_working_state(g)["vm"]
+    s4, s6 = vm.sources["S4"], vm.sources["S6"]
+    assert "仅查看" in s4.label and "仅查看" in s6.label and s4.fs == 1000.0 and s6.fs == 1000.0
+    w_off4, w_off6 = s4.window(30.0, 31.0), s6.window(30.0, 31.0)
+    assert np.isfinite(w_off4[s4.names.index("B'1")]).all() and w_off6.shape[1] == 1000
+    sig_off, sig7_off = preview_sig(g, "P1", key="H6"), preview_sig(g, "P1", key="S7")
+    g.set_part("hfo.enabled", True)
+    assert preview_sig(g, "P1", key="S7") == sig7_off  # (nor is it part of the main band's)
+    on = build_working_state(g)["vm"].sources
+    assert "仅查看" not in on["S4"].label and preview_sig(g, "P1", key="H6") == sig_off  # (the switch is not part of what the band is made of)
+    np.testing.assert_allclose(on["S4"].window(30.0, 31.0), w_off4, atol=1e-5)
+    np.testing.assert_allclose(on["S6"].window(30.0, 31.0), w_off6, atol=1e-5)
+    g.set_part("hfo.enabled", False)
+    levels, n = make_preview(g, "P1", sig_off, key="H6")  # (the background envelope of a band that is only viewed)
+    assert n == 120 * 1000 and load_preview(preview_file(g, "P1", sig_off, "H6")) is not None
+    part = next(p for seg, p in build_working_state(g)["vm"].sources["S4"].parts if seg.id == "P1")
+    assert part.pyr is not None
+    g.run()
+    st = build_working_state(g)
+    s6 = st["vm"].sources["S6"]
+    assert "仅查看" in s6.label and np.isfinite(s6.window(st["timeline"].segment("P1").offset + 30.0, st["timeline"].segment("P1").offset + 31.0)).any()
+    info = g.sessions["P1"].result_info()
+    assert not info.get("hfo") and not (g.sessions["P1"].result_dir / "hfo.npy").exists()  # (the run did not make it)
+
+
+def test_step_threes_hfo_stage_is_locked_with_its_main_band():
+    from eegstudio.seeg.cards import SeegCards
+    assert SeegCards.companions == {"S3": ("S4",)} and "S6" in SeegCards.never_locked

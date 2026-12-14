@@ -45,8 +45,8 @@ clip_channel_min_seconds = 0.5 # episode policy: the clipping of a single channe
 clip_episode_blind = true # the model of S8 reads nothing inside an episode of clipping (NaN); false: it reads the signal as it is. (A swing of the common signal blinds nothing: it cancels in every reference a model makes.)
 
 [repair]
-drop_manual_bad_channels = false
-dropped_channels = [] # electrodes that do not go on after the repair step (S2): left out of every step and snapshot from S3 on, of the final signal and of the export; they are not in the mean of the reference, not donors, not in the ASR
+dropped_channels = [] # electrodes the person does not trust for the whole record (chosen at the repair step, S2): from S3 on they are not in the mean of the reference, not interpolation donors, not in the ASR (with one of them ASR is not applied); their rows STAY in every snapshot, the final signal and the export (the same rows for every record and person), with a whole-record mask "invalid / dropped"
+dropped_fill = "filtered" # what the rows of the dropped electrodes carry: filtered = their own signal through the same filters (and reference) | interpolate = the electrodes that go on, inverse squared distance on the 10-20 positions, for the whole record | zero
 enabled = true # false: bad channels are only masked, not replaced
 interpolate = true # a bad channel is replaced by its neighbours when there are few of them at once (interpolation_max_bad), else zeroed
 asr = false

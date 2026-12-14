@@ -92,6 +92,7 @@ class SeegBackend(QObject):
         self._flag = {"cancel": False}
         self._export_dir = str(self.work_root / "export")
         self._export_fmt = "edf"
+        self._export_stage = "final"  # final: the stored results; raw: every record's rows as the import extracted them (no result needed)
         self._export_opts = dict(main=True, hfo=True, doctor=True, masks=True, stim=True)
         self._snap: dict = {}
         self._focus = ""
@@ -685,7 +686,7 @@ class SeegBackend(QObject):
             self._changed("处理完成（" + self.resultSummary + "）")
             self.resultReady.emit()
         elif name == "export":
-            self._changed(f"导出完成：{result['records'] and len(result['records'])} 条记录 → {self._export_dir}" + (f"；跳过 {len(result['skipped'])} 条（{result['skipped'][0]['reason']}）" if result["skipped"] else ""))
+            self._changed(f"导出完成：{len(result['records'])} 条记录{'（格式转换后的原始信号）' if result.get('stage') == 'raw' else ''} → {self._export_dir}" + (f"；跳过 {len(result['skipped'])} 条（{result['skipped'][0]['reason']}）" if result["skipped"] else ""))
         else:
             self._changed()
 
@@ -1086,6 +1087,16 @@ class SeegBackend(QObject):
             self._export_fmt = f
             self.changed.emit()
 
+    @pyqtProperty(str, notify=changed)
+    def exportStage(self):
+        return self._export_stage
+
+    @pyqtSlot(str)
+    def setExportStage(self, stage):
+        if stage in ("final", "raw"):
+            self._export_stage = stage
+            self.changed.emit()
+
     @pyqtProperty("QVariantMap", notify=changed)
     def exportOptions(self):
         return dict(self._export_opts)
@@ -1098,15 +1109,16 @@ class SeegBackend(QObject):
 
     @pyqtSlot()
     def exportAll(self):
-        """Export every record of the folder that has a result."""
+        """Export every record of the folder that has a result (stage final), or every record as imported (stage raw)."""
         if not self._export_dir:
             self._set_message("先填导出文件夹")
             return
         o, fmt, out, op = dict(self._export_opts), self._export_fmt, Path(self._export_dir), self.operator
+        stage = self._export_stage
         sets = tuple(k for k in ("main", "hfo") if o[k])
-        if not sets:
+        if not sets and stage == "final":
             self._set_message("至少选一个信号集（主频带或 HFO）")
             return
         entries = self.entries()
-        self._start("export", "导出…", lambda: export_records(entries, out, fmt, signals=sets, doctor=o["doctor"], masks=o["masks"], stim=o["stim"], operator=op,
+        self._start("export", "导出…", lambda: export_records(entries, out, fmt, signals=sets, doctor=o["doctor"], masks=o["masks"], stim=o["stim"], operator=op, stage=stage,
                                                                progress=lambda f, m: self._sig.progress.emit(float(f), m), cancelled=lambda: self._flag["cancel"]))

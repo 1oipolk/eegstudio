@@ -265,12 +265,13 @@ def _cmd_export(a) -> int:
     from .export import export_records
     from .project import Project
     project = Project(a.records, a.work)
-    ids = a.ids or [e.id for e in project.entries() if e.record_type in ("eeg_only", "seeg_with_scalp") and project.open_session(e.id).has_result()]
+    ids = a.ids or [e.id for e in project.entries() if e.record_type in ("eeg_only", "seeg_with_scalp") and (a.stage == "raw" or project.open_session(e.id).has_result())]
     s = export_records(project, ids, a.out, a.format, doctor=not a.no_doctor, model=not a.no_model, masks=not a.no_masks, operator=a.by,
-                       progress=lambda f, m: print(f"\r{f * 100:5.1f} %  {m}", end="", flush=True))
+                       progress=lambda f, m: print(f"\r{f * 100:5.1f} %  {m}", end="", flush=True), channels=a.channels, stage=a.stage)
     print()
     for r in s["records"]:
-        print(f"{r['id']}  {', '.join(r['files'])}  {r['bytes'] / 2 ** 20:.0f} MB  {r['seizure_status']}  {r['final_segments']} final segment(s)")
+        print(f"{r['id']}  {', '.join(r['files'])}  {r['bytes'] / 2 ** 20:.0f} MB  {r['seizure_status']}  {r['final_segments']} final segment(s)"
+              + ("" if not r.get("channels_without_gain") else f"  left out (no gain): {', '.join(r['channels_without_gain'])}"))
     for r in s["skipped"]:
         print(f"{r['id']}  skipped: {r['reason']}")
     print(f"labels.csv and export.json in {a.out}")
@@ -410,12 +411,15 @@ def main(argv=None) -> int:
     sa.add_argument("--size", type=parse_size, default=(1400, 860))
     sa.add_argument("--gpu", default=None)
     sa.set_defaults(fn=_cmd_seeg_app)
-    ex = sub.add_parser("export", help="export the final signal of the records (EDF+ or NPZ) with their labels, a labels.csv and an export.json")
+    ex = sub.add_parser("export", help="export the final signal (or, --stage raw, the signal as imported) of the records (EDF+ or NPZ) with their labels, a labels.csv and an export.json")
     ex.add_argument("records", help="the folder of extracted records")
     ex.add_argument("--work", required=True)
     ex.add_argument("--out", required=True, help="folder to write into")
     ex.add_argument("--format", choices=("edf", "npz"), default="edf")
-    ex.add_argument("--ids", nargs="*", help="only these records (default: every record that has a result)")
+    ex.add_argument("--stage", choices=("final", "raw"), default="final",
+                    help="final: the processed result (default); raw: the signal as the import extracted it (ADC counts x gain, no processing; no result needed, no masks)")
+    ex.add_argument("--ids", nargs="*", help="only these records (default: every record that has a result; with --stage raw every record)")
+    ex.add_argument("--channels", nargs="*", help="only these rows (any case; default: all)")
     ex.add_argument("--no-doctor", action="store_true", help="leave out the doctor's seizure starts / ends")
     ex.add_argument("--no-model", action="store_true", help="leave out the model's labels")
     ex.add_argument("--no-masks", action="store_true", help="leave out the quality masks")

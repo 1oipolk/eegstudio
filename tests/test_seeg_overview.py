@@ -85,3 +85,21 @@ def test_each_record_has_its_own_clock():
     t = ov.time_ticks("2026-01-01T10:07:00", 3600.0, 0, 600)  # (600 px for an hour: a label every 10 minutes, on the round clock times)
     assert [x["label"] for x in t] == ["10:07", "10:20", "10:30", "10:40", "10:50", "11:00"] and t[0]["x"] == 0 and t[1]["x"] == 130
     assert [x["label"] for x in ov.time_ticks("", 120.0, 40, 90)] == ["0 min"]  # (too narrow: the start only; no clock: minutes)
+
+
+def test_bins_narrower_than_the_spectrums_resolution_show_the_nearest_point_not_a_blank_row(timeline):
+    """Below ~2.5 Hz the 48 log bins are narrower than the 0.5 Hz resolution of the aids' spectrum (2 s Welch window): some hold no spectral point (NaN in
+    ``spectro.npy``). The picture reads, for such a bin, the nearest bin that has a point (by centre frequency): no blank rows (2026-12-10)."""
+    g, parts, corr = timeline
+    have = parts[0].have
+    first, last = np.flatnonzero(have)[[0, -1]]
+    empty = [j for j in range(first, last + 1) if not have[j]]
+    assert empty and max(parts[0].edges[j + 1] for j in empty) < 4.0  # (the case: empty bins, all at the low end; up to 3.5 Hz at this 500 Hz test rate, 2.4 Hz at 2000 Hz)
+    src, edges = ov.bins_used(parts)
+    assert len(src) == last - first + 1 and len(edges) == len(src) + 1 and all(have[s] for s in src)
+    centre = np.sqrt(parts[0].edges[:-1] * parts[0].edges[1:])
+    full = np.flatnonzero(have)
+    for j, s in zip(range(first, last + 1), src):
+        assert s == (j if have[j] else full[np.argmin(np.abs(centre[full] - centre[j]))])
+    rows = ov._tf_rows(parts[0], parts[0].row_of["A'2"], src, 200, len(src))
+    assert np.isfinite(rows).all()  # (every row of the picture has a value)

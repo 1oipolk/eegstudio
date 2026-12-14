@@ -140,7 +140,7 @@ def cmd_export(a) -> int:
     out = Path(a.out)
     target = out / "seeg" if a.eeg_export else out
     summary = export_records(entries, target, a.format, signals=tuple(a.signals), doctor=not a.no_doctor, masks=not a.no_masks, stim=not a.no_stim, operator=a.operator,
-                             channels=a.channels)
+                             channels=a.channels, stage=a.stage)
     print(f"exported {len(summary['records'])} record(s) to {target}; skipped {[(x['id'], x['reason']) for x in summary['skipped']] or 'none'}")
     if a.eeg_export:
         eeg_target = out / "eeg"
@@ -202,7 +202,9 @@ def add_parsers(sub) -> None:
     ex.add_argument("--out", required=True)
     ex.add_argument("--format", choices=["edf", "npz"], default="edf")
     ex.add_argument("--ids", nargs="*")
-    ex.add_argument("--signals", nargs="+", choices=["main", "hfo"], default=["main", "hfo"])
+    ex.add_argument("--stage", choices=["final", "raw"], default="final",
+                    help="final: the stored results (default); raw: every contact and aux row as the import extracted it (ADC counts x gain; no result needed; no masks)")
+    ex.add_argument("--signals", nargs="+", choices=["main", "hfo"], default=["main", "hfo"], help="the result's signal sets (stage final only)")
     ex.add_argument("--channels", nargs="*", help="only these rows of the result (names as in the viewer)")
     ex.add_argument("--no-doctor", action="store_true")
     ex.add_argument("--no-masks", action="store_true")

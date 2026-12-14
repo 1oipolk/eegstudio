@@ -168,6 +168,7 @@ class PrepSession:
         if f is None:
             return "none"
         same = not cards.changed_keys(f.config, self.cfg) and f.config["processing"]["channels"] == self.names and f.qc_version == QC_VERSION  # (masks of other rules are not fresh)
+        same = same and f.rows == self.final_rows()  # (a result made before 2026-12-09 left the dropped electrodes out: it has other rows than the table makes now)
         try:
             used = (self.result_dir / "overrides_sig.txt").read_text(encoding="utf-8")
         except OSError:

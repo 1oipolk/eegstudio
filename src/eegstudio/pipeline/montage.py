@@ -109,44 +109,54 @@ def build(pairs: list[str], names: list[str]) -> Pairing:
     return Pairing(kept, matrix, dropped, [n for i, n in enumerate(names) if i not in used])
 
 
+DROPPED_FILL = ("filtered", "interpolate", "zero")  # what the row of a dropped electrode carries (``repair.dropped_fill``)
+
+
 def dropped_of(config: dict) -> set[str]:
-    """The electrodes the person chose not to let go on after the repair step (``repair.dropped_channels``), upper case."""
+    """The electrodes the person does not trust for the whole record (``repair.dropped_channels``), upper case."""
     return {str(n).strip().upper() for n in config.get("repair", {}).get("dropped_channels", []) if str(n).strip()}
 
 
 def kept_names(config: dict, names: list[str]) -> list[str]:
-    """The electrodes that go on to the steps after the repair, in the record's order. Fewer than two cannot make a signal: then nothing is left out (the card refuses the
-    table, see ``cards.validate``)."""
+    """The electrodes the steps after the repair TRUST (the mean of the reference, the interpolation donors, the ASR), in the record's order. The rows of the snapshots and
+    of the result are every electrode all the same (``stage_names``, ``output_names``: the same rows for every record and person). Fewer than two cannot make a reference:
+    then nothing is left out (the card refuses the table, see ``cards.validate``)."""
     drop = dropped_of(config)
     kept = [n for n in names if n.upper() not in drop]
     return kept if len(kept) >= 2 else list(names)
 
 
 def pairing_of(config: dict, names: list[str]) -> Pairing | None:
-    """The pairing of a configuration (None unless it is bipolar): over the electrodes that go on (the dropped ones have no pairs)."""
+    """The pairing of a configuration (None unless it is bipolar): the preset's pairs over every electrode of the record (2026-12-09: a dropped electrode keeps its pairs,
+    masked, so the pairs are the same for every person; only an electrode the record lacks drops a pair)."""
     p = config["processing"]
-    return build(pairs_of(p), kept_names(config, names)) if p.get("reference") == "bipolar" else None
+    return build(pairs_of(p), list(names)) if p.get("reference") == "bipolar" else None
 
 
 def output_names(config: dict, names: list[str]) -> list[str]:
-    """The rows of the final signal: the electrodes that go on, or the pairs of a bipolar run. A table with no usable pair makes no signal at all (the run is refused with the
-    reason, see ``cards.validate``); the electrodes stand in for its rows so nothing downstream has to deal with a stage of no rows."""
-    kept = kept_names(config, names)
+    """The rows of the final signal: every electrode, or the pairs of a bipolar run (dropped electrodes included: their rows are masked). A table with no usable pair makes
+    no signal at all (the run is refused with the reason, see ``cards.validate``); the electrodes stand in for its rows so nothing downstream has to deal with a stage of
+    no rows."""
     try:
         pairing = pairing_of(config, names)
     except ValueError:  # (a custom list that does not parse)
-        return kept
-    return kept if pairing is None or not pairing.names else list(pairing.names)
+        return list(names)
+    return list(names) if pairing is None or not pairing.names else list(pairing.names)
 
 
 def stage_names(config: dict, names: list[str], key: str) -> list[str]:
-    """The rows of the snapshot ``key``: S1 (the signal as it is read) and S2 (the repair, where the person's choice is made) have every electrode; from S3 on the electrodes
-    that go on (S5, S6 and the final signal: the pairs of them in a bipolar run)."""
-    if key in ("S1", "S2"):
-        return list(names)
+    """The rows of the snapshot ``key``: every electrode (S5, S6 and the final signal: the pairs in a bipolar run). Dropped electrodes keep their rows."""
     if key in ("S5", "S6", "S7"):
         return output_names(config, names)
-    return kept_names(config, names)
+    return list(names)
+
+
+def dropped_masks(config: dict, names: list[str], duration: float) -> list[dict]:
+    """One whole-record mask per dropped electrode (``invalid / dropped``): the row is in the result, its content is not to be trusted (``repair.dropped_fill`` says what it
+    carries); a pair that uses it is masked through ``pair_masks``."""
+    kept = set(kept_names(config, names))
+    fill = config.get("repair", {}).get("dropped_fill", "filtered")
+    return [dict(channel=n, start=0.0, end=float(duration), reason="dropped", status="invalid", fill=fill, lead=0.0) for n in names if n not in kept]
 
 
 def split_pair(name: str) -> tuple[str, str] | None:
